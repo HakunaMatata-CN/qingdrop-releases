@@ -9,16 +9,16 @@
 ## 轻传做了哪些调整
 
 - **界面与图标**　采用轻系列图标和浅色、深色配色，调整标题栏、系统托盘和资源管理器菜单。具体改动见 [Windows 补丁](windows.patch) 和 [主题文件](qingdrop.nekotheme)。
-- **版本与更新**　轻传跟随 NekoDrop 正式版，沿用对应版本号。完整版只从[轻传发布页](https://github.com/HakunaMatata-CN/qingdrop-releases/releases)检查更新。
+- **版本与更新**　轻传跟随 NekoDrop 正式版，沿用对应版本号。轻传只从[轻传发布页](https://github.com/HakunaMatata-CN/qingdrop-releases/releases)检查更新。
 
-## Windows 安装方式
+## 在 Windows 上使用
 
-| 使用场景 | 安装方式 | 更新与卸载 |
-| --- | --- | --- |
-| 保留原版做功能对照 | 安装同版本的「轻传（对照测试）」，从开始菜单分别启动两个界面 | 先卸载对照版，再更新或卸载原版。原版升级后需换用匹配的对照包 |
-| 独立使用轻传 | 选择完整安装包，由它安装服务和驱动 | 完整包与原版完整包不能并存。切换完整包前请备份设置及传输记录 |
+双击一个安装包即可。轻传与原版可按任意顺序安装，版本无需相同。文件传完后，从系统托盘退出当前应用，再启动另一款。
 
-对照版沿用原版的服务、设备身份、设置和传输记录。请等文件传完，从系统托盘退出当前程序，再打开另一版。关闭窗口可能仍会常驻托盘。对照版不接管开机启动、资源管理器菜单、协议关联或原版更新。具体差异见[对照补丁](compare.patch)和[安装脚本](Compare.iss)。
+- 两款应用各有安装目录、卸载项、快捷方式、设置、设备身份、记录和更新渠道。接收文件仍会保存在你选择的文件夹。轻传使用独立的经典右键菜单，保留原版的系统分享入口和插件关联。
+- AirDrop 共用一套 Windows 服务、驱动和网卡。先装原版时，轻传复用原版组件。先装轻传时，轻传负责安装，之后安装原版会接管系统组件。原版更新可能短暂中断 AirDrop，服务不可用时请查看轻传内的提示。
+- 卸载轻传时会保留原版管理的服务和驱动。若卸载原版导致 AirDrop 不可用，可重新运行轻传安装程序修复。
+- 安装和启动适配见[安装程序](Desktop.iss)、[系统组件](platform.patch)、[本地配置](data.patch)、[启动与系统菜单](shell.patch)、[诊断](report.patch)和[服务状态提示](notice.patch)。早期对照包及其组合安装工具仅供查阅，当前构建不再使用。
 
 轻传由本仓库独立适配和维护，未使用 NekoDrop 官方代码签名。如遇轻传界面或安装问题，欢迎[在此反馈](https://github.com/HakunaMatata-CN/qingdrop-releases/issues)。
 
@@ -34,4 +34,4 @@ GitHub Actions 每小时检查一次上游已发布的 Windows 正式版，跳�
 
 测试安装包及对应源码经加密后作为构建附件保留 30 天。解密方法见[测试说明](Unlock.md)。仓库仅保存测试收件人的公开证书。测试通过并经维护者确认后才会发布正式版。
 
-本地复现可在 Windows x64 上参照[构建配置](.github/workflows/windows.yml)安装工具，将对应的原版提交检出至空目录 `U`。应用补丁前关闭 Git 自动换行转换。运行 `python Prepare.py Build 版本号 上游提交哈希` 和 `./Build.ps1`。对照版将两处 `Build` 换为 `Compare`。随附的 `source.zip` 中 `U` 已应用补丁，可直接运行对应的 PowerShell 构建脚本，版本及提交见 `resolved.json`。
+本地复现可在 Windows x64 上参照[构建配置](.github/workflows/windows.yml)安装工具，将对应的原版提交检出至空目录 `U`。应用补丁前关闭 Git 自动换行转换。运行 `python Prepare.py Build 版本号 上游提交哈希` 和 `./Build.ps1`。随附的 `source.zip` 中 `U` 已应用补丁，可直接运行对应的 PowerShell 构建脚本，版本及提交见 `resolved.json`。

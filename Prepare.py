@@ -6,10 +6,58 @@ ROOT = Path(__file__).resolve().parent
 UP = ROOT / 'U'
 import os, zipfile
 from Resolve import VERSION, SHA, UPSTREAM
-EXTRA = {
-    'rust/crates/nekodrop-gpui/build.rs',
-    *('rust/crates/nekodrop-gpui/src/'+f+'.rs' for f in ['about','compare','general','live','main','preferences','shell']),
-    *('rust/crates/nekodrop-win-shell/src/'+f+'.rs' for f in ['single_instance','toast'])
+ISOLATION = {
+    'data.patch': {
+        'rust/crates/nekodrop-airdrop/src/identity.rs',
+        'rust/crates/nekodrop-airdrop/src/receiver.rs',
+        'rust/crates/nekodrop-core/src/airdrop_engine.rs',
+        'rust/crates/nekodrop-core/src/appleid.rs',
+        'rust/crates/nekodrop-core/src/modules.rs',
+        'rust/crates/nekodrop-core/src/networking.rs',
+        'rust/crates/nekodrop-core/src/persistence.rs',
+        'rust/crates/nekodrop-core/src/plugin_installer.rs',
+        'rust/crates/nekodrop-core/src/system.rs',
+        'rust/crates/nekodrop-core/src/transport.rs',
+        'rust/crates/nekodrop-core/src/xiaomi_account.rs',
+        'rust/crates/nekodrop-desktop/src/desktop/notifications.rs',
+        'rust/crates/nekodrop-desktop/src/desktop/selftests.rs',
+        'rust/crates/nekodrop-flclash-link/src/lib.rs',
+        'rust/crates/nekodrop-flclash-link/src/link_store.rs',
+        'rust/crates/nekodrop-flclash-link/src/win_lifecycle.rs',
+        'rust/crates/nekodrop-flclash-shim/src/main.rs',
+        'rust/crates/nekodrop-gpui/src/live/mcp.rs',
+        'rust/crates/nekodrop-huaweishare/src/identity.rs',
+        'rust/crates/nekodrop-localsend/src/cli.rs',
+        'rust/crates/nekodrop-media/src/preview.rs',
+        'rust/crates/nekodrop-xiaomi/src/lyra/runner.rs',
+    },
+    'shell.patch': {
+        'rust/crates/nekodrop-gpui/build.rs',
+        'rust/crates/nekodrop-gpui/src/main.rs',
+        'rust/crates/nekodrop-gpui/src/shell.rs',
+        'rust/crates/nekodrop-win-shell/src/host.rs',
+        'rust/crates/nekodrop-win-shell/src/shell_reg.rs',
+        'rust/crates/nekodrop-win-shell/src/single_instance.rs',
+        'rust/crates/nekodrop-win-shell/src/toast.rs',
+    },
+    'platform.patch': {
+        'installer/install.ps1',
+        'installer/uninstall.ps1',
+    },
+    'report.patch': {
+        'installer/report.ps1',
+    },
+    'notice.patch': {
+        'rust/crates/nekodrop-gpui/src/radar.rs',
+        'rust/crates/nekodrop-gpui/src/wireless.rs',
+    },
+    'links.patch': {
+        'rust/crates/nekodrop-desktop/src/desktop.rs',
+        'rust/crates/nekodrop-desktop/src/desktop/notifications.rs',
+    },
+    'restore.patch': {
+        'installer/restore.ps1',
+    },
 }
 ALLOWED = {
     'app/shellext/shell.cpp','installer/nekodrop.iss','installer/sparse/AppxManifest.xml',
@@ -47,7 +95,7 @@ def snapshot():
         z.write('resolved.json')
 
 def main(task,version,sha):
-    require(task in ('Build','Compare','Test') and VERSION.fullmatch(version) and SHA.fullmatch(sha),'Incorrect build parameters')
+    require(task in ('Build','Test') and VERSION.fullmatch(version) and SHA.fullmatch(sha),'Incorrect build parameters')
     require(git('rev-parse','HEAD')==sha, 'Checkout the resolved release first')
     require(not git('status','--porcelain'), 'Upstream source must be clean')
     for file,expected in [('installer/nekodrop.iss',f'#define AppVersion "{version}"'),
@@ -65,9 +113,18 @@ def main(task,version,sha):
     git('add','--force','--',*ASSETS.values())
     expected=ALLOWED|set(ASSETS.values())
     require(set(git('diff','--cached','--name-only').splitlines())==expected,'Review UI delta')
-    if task=='Compare':
-        apply('compare.patch',EXTRA)
-        require(set(git('diff','--cached','--name-only').splitlines())==expected|EXTRA,'Review comparison delta')
+    for name,targets in ISOLATION.items():
+        apply(name,targets)
+        expected |= targets
+    installer=UP/'installer/nekodrop.iss'
+    setup=installer.read_text(encoding='utf-8')
+    require('AppId={{6C1F2E7A-4B8E-4E57-9C61-5E2B1D0A9F31}' in setup,'Review new upstream installer identity')
+    languages=setup[setup.index('[Languages]'):setup.index('[Tasks]')]
+    template=(ROOT/'Desktop.iss').read_text(encoding='utf-8')
+    require(template.count('@VERSION@')==template.count('@LANGUAGES@')==1,'Review installer template')
+    installer.write_bytes(template.replace('@VERSION@',version).replace('@LANGUAGES@',languages).encode())
+    git('add','--','installer/nekodrop.iss')
+    require(set(git('diff','--cached','--name-only').splitlines())==expected,'Review isolation delta')
     git('diff','--cached','--check')
     require(not git('diff','--name-only'),'Unstaged changes')
     src=(UP/'rust/crates/nekodrop-core/src/updater.rs').read_text(encoding='utf-8').split('#[cfg(test)]')[0]

@@ -1,0 +1,59 @@
+diff --git a/rust/crates/nekodrop-gpui/src/radar.rs b/rust/crates/nekodrop-gpui/src/radar.rs
+index 6633495141e9c933ac3b1c26ab502ee3e26e2b54..1920fc8c055d07fa1ccb1e95f2b62a590465a495 100644
+--- a/rust/crates/nekodrop-gpui/src/radar.rs
++++ b/rust/crates/nekodrop-gpui/src/radar.rs
+@@ -1,5 +1,23 @@
+ // SPDX-License-Identifier: GPL-2.0-only
++// QingDrop, modified 2026-12-27 for shared AirDrop service status text. See GPUI.md.
+ use super::*;
++// The existing service snapshot cannot distinguish a stopped service from an
++// incompatible one. Keep this in the empty state and clear it on reconnect.
++pub(super) fn service_hint() -> &'static str {
++    match L::code() {
++        "zh" => "共享服务可能缺失、未启动或不兼容。仍可使用局域网传输。",
++        "zh-Hant" => "共用服務可能缺失、未啟動或不相容。仍可透過區域網路傳輸。",
++        "fr" => "Service absent, arrêté ou incompatible. Transfert sur le réseau local possible.",
++        "es" => "El servicio puede faltar, estar detenido o ser incompatible. La LAN sigue disponible.",
++        "ko" => "공유 서비스가 없거나 중지되었거나 호환되지 않을 수 있습니다. LAN 전송은 가능합니다.",
++        "ja" => "共有サービスが未導入、停止中、または非対応の可能性があります。LAN 転送は利用できます。",
++        "ru" => "Возможно, служба отсутствует, остановлена или несовместима. Передача по LAN доступна.",
++        "uk" => "Можливо, служба відсутня, зупинена або несумісна. Передача через LAN доступна.",
++        "th" => "บริการอาจขาดหาย หยุดทำงาน หรือไม่รองรับ ยังส่งไฟล์ผ่าน LAN ได้",
++        _ => "The shared service may be missing, stopped or incompatible. LAN transfers still work.",
++    }
++}
++
+ pub(super) fn disc(x: f32, y: f32, r: f32, c: u32) -> Div {
+     at(x - r, y - r, r * 2., r * 2.).rounded_full().bg(rgb(c))
+ }
+@@ -760,7 +778,7 @@ impl Ui {
+             return Some((L::t("status.off"), L::t("radar.offHint"), SUB));
+         }
+         if radio == Some("service_stopped") || (wifi.is_null() && self.state.version > 0) {
+-            return Some((L::t("status.noService"), L::t("radar.serviceHint"), RED));
++            return Some((L::t("lan.noAir"), service_hint().to_owned(), SUB));
+         }
+         if radio == Some("error") {
+             let detail = wifi["detail"]
+diff --git a/rust/crates/nekodrop-gpui/src/wireless.rs b/rust/crates/nekodrop-gpui/src/wireless.rs
+index 36fca4be73f75a79253c140cbc70b1ef5817cd1b..0c003cb9819bf2ba1200e717d5da80b2560161dc 100644
+--- a/rust/crates/nekodrop-gpui/src/wireless.rs
++++ b/rust/crates/nekodrop-gpui/src/wireless.rs
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0-only
++// QingDrop, modified 2026-12-27 for shared AirDrop service status text. See GPUI.md.
+ use super::*;
+ use live::Action;
+ use serde_json::json;
+@@ -270,7 +271,10 @@ impl Ui {
+                 .unwrap_or_default()
+                 .is_empty();
+         if wifi.is_null() {
+-            return pane(d.child(center(276., 145., 470., L::t("status.noService"), 14., SUB)),200.);
++            return pane(d.child(center(276., 120., 470., L::t("lan.noAir"), 14., INK))
++                .child(at(26., 140., 500., 40.)
++                    .text_size(px(12.)).line_height(px(17.)).text_center()
++                    .text_color(rgb(SUB)).child(radar::service_hint())), 200.);
+         }
+         if !retained && (wifi["mode"] != "concurrent" || cannot) {
+             let note = if cannot { L::t("wifi.cardNoConcurrent") } else { L::t("wifi.needConcurrent") };

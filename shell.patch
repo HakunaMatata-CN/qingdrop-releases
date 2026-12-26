@@ -1,0 +1,622 @@
+diff --git a/rust/crates/nekodrop-gpui/build.rs b/rust/crates/nekodrop-gpui/build.rs
+index 0c18377940abf4e37ea4a24dc9151dce7a8fb53b..9e71bdcf4ee249f581d738a5df70eee84bdb1e5f 100644
+--- a/rust/crates/nekodrop-gpui/build.rs
++++ b/rust/crates/nekodrop-gpui/build.rs
+@@ -1,3 +1,4 @@
++// QingDrop, modified 2026-12-27 for separate Windows registration and startup. See GPUI.md.
+ // QingDrop: modified 2026-12-26 for Windows UI and distribution. See GPUI.md.
+ fn main() {
+     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+@@ -18,7 +19,7 @@ fn main() {
+             .set_icon(ICON)
+             .set("ProductName", "轻传 QingDrop")
+             .set("FileDescription", "轻传 QingDrop")
+-            .set("OriginalFilename", "nekodrop.exe")
++            .set("OriginalFilename", "nekodrop-gpui.exe")
+             .set("FileVersion", version)
+             .set("ProductVersion", version)
+             .set_version_info(VersionInfo::FILEVERSION, numeric)
+diff --git a/rust/crates/nekodrop-gpui/src/main.rs b/rust/crates/nekodrop-gpui/src/main.rs
+index 8f861fd237e5cf49b28bc999b390ac37ecf2ae0f..cab4509994ec98a3c58c0ebf9fbbab392231a36f 100644
+--- a/rust/crates/nekodrop-gpui/src/main.rs
++++ b/rust/crates/nekodrop-gpui/src/main.rs
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0-only
++// QingDrop, modified 2026-12-27 for separate Windows registration and startup. See GPUI.md.
+ // QingDrop UI, modified 2026-12-26. Display changes only. GPUI exception: docs/GPUI.md.
+ #![windows_subsystem = "windows"]
+ use gpui::{prelude::*, *};
+@@ -743,40 +744,44 @@ fn main() {
+         Ok(true) => return,
+         Ok(false) => {}
+         Err(e) => {
+-            eprintln!("NekoDrop: {e}");
++            eprintln!("QingDrop: {e}");
+             std::process::exit(1)
+         }
+     }
+     if launch.is_empty() {
+         launch.extend(nekodrop_win_shell::shell_reg::shared_files())
+     }
+-    let from_toast = launch.iter().any(|a| a.starts_with("nekodrop:"));
++    let from_toast = launch.iter().any(|a| a.starts_with("qingdrop:"));
+     let background = from_toast || launch.iter().any(|a| a == "--background");
+-    let mut args = vec![String::from("nekodrop")];
++    let mut args = vec![String::from("qingdrop")];
+     args.extend(launch);
+     let mut ui = Ui::new(&args);
+     let (tx, rx) = std::sync::mpsc::channel();
+     let mut engine = None;
+-    let mut guard = None;
+-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+-    if !ui.demo && !args.iter().any(|a| a == "--local") {
+-        use nekodrop_win_shell::single_instance::*;
+-        match acquire_or_forward(&args[1..]) {
+-            Ok(SingleInstanceOutcome::Primary(g)) => guard = Some(g),
+-            Ok(SingleInstanceOutcome::ForwardedToExisting) => return,
+-            Err(e) => {
+-                if !background {
+-                    rfd::MessageDialog::new()
+-                        .set_title("轻传")
+-                        .set_description(L::f("err.singleInstance", &[&e]))
+-                        .show();
+-                }
+-                return;
++    use nekodrop_win_shell::single_instance::*;
++    let guard = match acquire_or_forward(&args[1..]) {
++        Ok(SingleInstanceOutcome::Primary(g)) => g,
++        Ok(SingleInstanceOutcome::ForwardedToExisting) => return,
++        Err(e) => {
++            if !args.iter().any(|a| a == "--background") {
++                let message = if e.kind() == std::io::ErrorKind::AlreadyExists {
++                    "NekoDrop 或轻传正在运行。请等待传输完成，从系统托盘退出当前应用，再打开轻传。".to_owned()
++                } else {
++                    L::f("err.singleInstance", &[&e])
++                };
++                rfd::MessageDialog::new()
++                    .set_title("轻传")
++                    .set_description(message)
++                    .show();
+             }
++            return;
+         }
++    };
++    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
++    if !ui.demo && !args.iter().any(|a| a == "--local") {
+         let (l, thread) = live::Live::start();
+         let launch = tx.clone();
+-        spawn_arg_pipe_listener(default_pipe_name(), stop.clone(), move |args| {
++        spawn_arg_pipe_listener(guard.pipe_name.clone(), stop.clone(), move |args| {
+             let _ = launch.send(nekodrop_win_shell::contract::ShellEvent::SecondInstanceArgs(args));
+         });
+         ui.live = Some(l.clone());
+diff --git a/rust/crates/nekodrop-gpui/src/shell.rs b/rust/crates/nekodrop-gpui/src/shell.rs
+index f1324ddd5eeac57584875f18792ed9db88cc0620..e31f99f034c11ff81fbcbb0386b731a14bce1449 100644
+--- a/rust/crates/nekodrop-gpui/src/shell.rs
++++ b/rust/crates/nekodrop-gpui/src/shell.rs
+@@ -1,3 +1,4 @@
++// QingDrop, modified 2026-12-27 for separate Windows registration and startup. See GPUI.md.
+ // QingDrop: modified 2026-12-26 for Windows UI and distribution. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ use super::*;
+@@ -139,8 +140,7 @@ pub fn start(
+     use nekodrop_win_shell::shell_reg;
+     shell_reg::set_identity();
+     if std::env::current_exe().is_ok_and(|exe| {
+-        exe.with_file_name("nekodrop-engine.exe").is_file()
+-            || exe.with_file_name("nekodrop-service-rs.exe").is_file()
++        exe.with_file_name("qingdrop-engine.exe").is_file()
+     }) {
+         shell_reg::register_shell(settings.start_with_windows, L::code(), &L::t("verb"));
+         shell_reg::register_identity();
+@@ -200,8 +200,7 @@ async fn drive(
+                     }
+                     if settings.start_with_windows != s.start_with_windows || language_changed {
+                         if let Ok(exe)=std::env::current_exe(){
+-                            if exe.with_file_name("nekodrop-engine.exe").is_file() ||
+-                               exe.with_file_name("nekodrop-service-rs.exe").is_file(){
++                            if exe.with_file_name("qingdrop-engine.exe").is_file(){
+                                 if language_changed {
+                                     nekodrop_win_shell::shell_reg::register_shell(s.start_with_windows, L::code(), &L::t("verb"));
+                                 } else {
+@@ -274,7 +273,7 @@ async fn drive(
+  }
+  }
+  E::SecondInstanceArgs(args)=>{
+- if let Some(uri)=args.iter().find(|a|a.starts_with("nekodrop:")){
++ if let Some(uri)=args.iter().find(|a|a.starts_with("qingdrop:")){
+      match toast_action(uri,&settings) {
+          Some(ToastAction::Answer(token,accept,always))=>l.send(Action::Transfer("answer_toast",json!({"token":token,"accept":accept,"alwaysAccept":always}))),
+          Some(ToastAction::Link(url))=>{let _=cx.update(|cx|cx.open_url(&url));}
+@@ -387,14 +386,14 @@ enum ToastAction {
+ 
+ fn toast_action(uri: &str, settings: &Settings) -> Option<ToastAction> {
+     // Read persisted history, including on a cold launch before the first actor snapshot.
+-    let history = if uri.starts_with("nekodrop:openurl?") || uri.starts_with("nekodrop:copy?") || uri.starts_with("nekodrop:folder?") {
++    let history = if uri.starts_with("qingdrop:openurl?") || uri.starts_with("qingdrop:copy?") || uri.starts_with("qingdrop:folder?") {
+         TransferHistory::load(&AppPaths::discover().ok()?.history)
+     } else { Vec::new() };
+     resolve_action(uri, &history, &settings.effective_save_folder())
+ }
+ 
+ fn resolve_action(uri: &str, history: &[TransferRecord], inbox: &std::path::Path) -> Option<ToastAction> {
+-    let rest = uri.strip_prefix("nekodrop:")?;
++    let rest = uri.strip_prefix("qingdrop:")?;
+     let (path, query) = rest.split_once('?').unwrap_or((rest,""));
+     let param = |key: &str| query.split('&').filter_map(|kv| kv.split_once('='))
+         .find(|(k,_)| *k == key).map(|(_,v)| percent_decode(v));
+@@ -545,21 +544,22 @@ mod activation_tests {
+         let item = TransferRecord { id: "a-b".into(), url: "https://example.com/ok".into(), ..Default::default() };
+         let rows = [item.clone()];
+         let resolve = |uri| resolve_action(uri, &rows, Path::new("unused"));
+-        assert_eq!(resolve("nekodrop:openurl?id=a%2Db"), Some(ToastAction::Link(item.url.clone())));
+-        assert_eq!(resolve("nekodrop:copy?id=a-b"), Some(ToastAction::Copy(item)));
+-        assert_eq!(resolve("nekodrop:openurl?id=missing&url=https://example.com"), None);
+-        assert_eq!(resolve("nekodrop:folder?path=C%3A%5CWindows"), None);
+-        assert_eq!(resolve("nekodrop:answer?id=x&accept=1&always=1"), Some(ToastAction::Answer("x".into(),true,true)));
+-        assert_eq!(resolve("nekodrop:answer?id=x&accept=0&always=1"), Some(ToastAction::Answer("x".into(),false,false)));
+-        assert_eq!(resolve("nekodrop:answer?id=x"), None);
++        assert_eq!(resolve("nekodrop:openurl?id=a%2Db"), None);
++        assert_eq!(resolve("qingdrop:openurl?id=a%2Db"), Some(ToastAction::Link(item.url.clone())));
++        assert_eq!(resolve("qingdrop:copy?id=a-b"), Some(ToastAction::Copy(item)));
++        assert_eq!(resolve("qingdrop:openurl?id=missing&url=https://example.com"), None);
++        assert_eq!(resolve("qingdrop:folder?path=C%3A%5CWindows"), None);
++        assert_eq!(resolve("qingdrop:answer?id=x&accept=1&always=1"), Some(ToastAction::Answer("x".into(),true,true)));
++        assert_eq!(resolve("qingdrop:answer?id=x&accept=0&always=1"), Some(ToastAction::Answer("x".into(),false,false)));
++        assert_eq!(resolve("qingdrop:answer?id=x"), None);
+     }
+ 
+     #[test]
+     fn copy_keeps_every_path_and_folder_is_scoped() {
+         let folder = tempfile::tempdir().unwrap();
+         let row = TransferRecord { id: "files".into(), paths: vec!["1.jpg".into(),"2.mov".into()], ..Default::default() };
+-        let uri = format!("nekodrop:folder?path={}",folder.path().display());
++        let uri = format!("qingdrop:folder?path={}",folder.path().display());
+         assert_eq!(resolve_action(&uri, &[], folder.path()), Some(ToastAction::Folder(folder.path().into())));
+-        assert_eq!(resolve_action("nekodrop:copy?id=files",std::slice::from_ref(&row),folder.path()),Some(ToastAction::Copy(row)));
++        assert_eq!(resolve_action("qingdrop:copy?id=files",std::slice::from_ref(&row),folder.path()),Some(ToastAction::Copy(row)));
+     }
+ }
+diff --git a/rust/crates/nekodrop-win-shell/src/host.rs b/rust/crates/nekodrop-win-shell/src/host.rs
+index aecd95b3514a4a60e1acbcf8c31728ec7055d773..9dece6ef5552b31d81166facb5b55d04f7f452d4 100644
+--- a/rust/crates/nekodrop-win-shell/src/host.rs
++++ b/rust/crates/nekodrop-win-shell/src/host.rs
+@@ -1,3 +1,4 @@
++// QingDrop, modified 2026-12-27 for separate Windows registration and startup. See GPUI.md.
+ //! Dedicated STA: tray, native layered panels and OLE stay alive without any WebView.
+ use crate::{
+     chrome::*,
+@@ -68,7 +69,7 @@ impl NativeHost {
+         let (probe, measure) = mpsc::channel();
+         let (ready, start) = mpsc::sync_channel(1);
+         std::thread::Builder::new()
+-            .name("nekodrop-shell".into())
++            .name("qingdrop-shell".into())
+             .spawn(move || {
+                 if let Err(e) = run(
+                     settings,
+@@ -944,12 +945,12 @@ fn run(
+     unsafe {
+         OleInitialize(None)?;
+         let env = D2dEnv::new()?;
+-        let class = HSTRING::from("NekoDrop.Shell.Native");
++        let class = HSTRING::from("QingDrop.Shell.Native");
+         register_window_class_hstring(&class, Some(proc));
+         let hwnd = CreateWindowExW(
+             WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+             &class,
+-            w!("NekoDrop"),
++            w!("轻传"),
+             WS_POPUP,
+             0,
+             0,
+diff --git a/rust/crates/nekodrop-win-shell/src/shell_reg.rs b/rust/crates/nekodrop-win-shell/src/shell_reg.rs
+index 77bc278b505dfc05876a689a3eb36192ed431cf3..59d753cf9a42a48a0d30229461a231e3faab696f 100644
+--- a/rust/crates/nekodrop-win-shell/src/shell_reg.rs
++++ b/rust/crates/nekodrop-win-shell/src/shell_reg.rs
+@@ -1,8 +1,8 @@
++// QingDrop, modified 2026-12-27 for separate Windows registration and startup. See GPUI.md.
+ // QingDrop: modified 2026-12-26 for Windows UI and distribution. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+-//! Windows shell integration: AUMID, `nekodrop:` / `.nekoplugin` registry,
+-//! Run/Startup shortcut with readback verification, SendTo, sparse MSIX `nekodrop.shell`
+-//! reconciliation, `--unregister`, and Share target extraction (`app/client/Shell.cs`).
++//! QingDrop has its own AUMID, protocol, Run/Startup, SendTo and classic menu.
++//! Leave the .nekoplugin association and the sparse Explorer package to NekoDrop.
+ 
+ use crate::d2d::ensure_com_sta;
+ use crate::ole_drop::{picture_extension, write_shared_temp};
+@@ -26,15 +26,15 @@ use windows_sys::Win32::System::Registry::{
+     RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ,
+ };
+ 
+-pub const AUMID: &str = "nekodrop.app";
+-pub const MENU_PACKAGE: &str = "nekodrop.shell";
++pub const AUMID: &str = "QingDrop.app";
++pub const MENU_PACKAGE: &str = "QingDrop.shell";
+ pub const REQUIRED_MENU_PACKAGE_MINOR: u16 = 4;
+-const IDENTITY_KEY: &str = "Software\\Classes\\AppUserModelId\\nekodrop.app";
++const IDENTITY_KEY: &str = "Software\\Classes\\AppUserModelId\\QingDrop.app";
+ 
+ static CONTEXT_MENU_GATE: Mutex<()> = Mutex::new(());
+ 
+ fn exe_path() -> PathBuf {
+-    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("nekodrop.exe"))
++    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("nekodrop-gpui.exe"))
+ }
+ 
+ pub fn set_identity() {
+@@ -68,18 +68,16 @@ pub fn register_shell(start_with_windows: bool, language: &str, send_menu_title:
+     let exe_str = exe.to_string_lossy().into_owned();
+ 
+     register_protocol(&exe_str);
+-    register_plugin_files(&exe_str);
+ 
+-    let _ = hkcu_set_sz("Software\\nekodrop", "Language", language);
+-    let _ = hkcu_set_sz("Software\\nekodrop", "SendMenuTitle", send_menu_title);
++    let _ = hkcu_set_sz("Software\\QingDrop", "Language", language);
++    let _ = hkcu_set_sz("Software\\QingDrop", "SendMenuTitle", send_menu_title);
+ 
+     register_startup(&exe_str, start_with_windows);
+ 
+     if let Some(send_to) = known_folder(&FOLDERID_SendTo) {
+         let lnk = send_to.join("轻传.lnk");
+-        if !lnk.exists() {
+-            let _ = create_shortcut(&lnk, &exe, "--send");
+-        }
++        // Refresh the target when upgrading from a different executable name.
++        let _ = create_shortcut(&lnk, &exe, "--send");
+     }
+ 
+     reconcile_live_context_menu(&exe_str, send_menu_title);
+@@ -87,41 +85,16 @@ pub fn register_shell(start_with_windows: bool, language: &str, send_menu_title:
+ 
+ pub fn register_protocol(exe: &str) {
+     let command = format!("\"{exe}\" \"%1\"");
+-    if hkcu_get_sz("Software\\Classes\\nekodrop", "URL Protocol").is_some()
+-        && hkcu_get_sz("Software\\Classes\\nekodrop\\shell\\open\\command", "").as_deref()
++    if hkcu_get_sz("Software\\Classes\\qingdrop", "URL Protocol").is_some()
++        && hkcu_get_sz("Software\\Classes\\qingdrop\\shell\\open\\command", "").as_deref()
+             == Some(command.as_str())
+     {
+         return;
+     }
+-    let _ = hkcu_set_sz("Software\\Classes\\nekodrop", "", "URL:nekodrop");
+-    let _ = hkcu_set_sz("Software\\Classes\\nekodrop", "URL Protocol", "");
+-    let _ = hkcu_set_sz(
+-        "Software\\Classes\\nekodrop\\shell\\open\\command",
+-        "",
+-        &command,
+-    );
+-}
+-
+-pub fn register_plugin_files(exe: &str) {
+-    let command = format!("\"{exe}\" --install-plugin \"%1\"");
+-    if hkcu_get_sz(
+-        "Software\\Classes\\nekodrop.plugin\\shell\\open\\command",
+-        "",
+-    )
+-    .as_deref()
+-        == Some(command.as_str())
+-    {
+-        return;
+-    }
+-    let _ = hkcu_set_sz("Software\\Classes\\.nekoplugin", "", "nekodrop.plugin");
+-    let _ = hkcu_set_sz("Software\\Classes\\nekodrop.plugin", "", "nekodrop plugin");
++    let _ = hkcu_set_sz("Software\\Classes\\qingdrop", "", "URL:qingdrop");
++    let _ = hkcu_set_sz("Software\\Classes\\qingdrop", "URL Protocol", "");
+     let _ = hkcu_set_sz(
+-        "Software\\Classes\\nekodrop.plugin\\DefaultIcon",
+-        "",
+-        &format!("\"{exe}\",0"),
+-    );
+-    let _ = hkcu_set_sz(
+-        "Software\\Classes\\nekodrop.plugin\\shell\\open\\command",
++        "Software\\Classes\\qingdrop\\shell\\open\\command",
+         "",
+         &command,
+     );
+@@ -131,18 +104,16 @@ pub fn register_startup(exe: &str, on: bool) {
+     let command = format!("\"{exe}\" --background");
+     let run_key = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+     if on {
+-        let _ = hkcu_set_sz(run_key, "nekodrop", &command);
++        let _ = hkcu_set_sz(run_key, "QingDrop", &command);
+     } else {
+-        hkcu_delete_value(run_key, "nekodrop");
++        hkcu_delete_value(run_key, "QingDrop");
+     }
+ 
+-    let in_run = hkcu_get_sz(run_key, "nekodrop").as_deref() == Some(command.as_str());
++    let in_run = hkcu_get_sz(run_key, "QingDrop").as_deref() == Some(command.as_str());
+     if let Some(startup) = known_folder(&FOLDERID_Startup) {
+-        let link = startup.join("nekodrop.lnk");
++        let link = startup.join("轻传.lnk");
+         if on && !in_run {
+-            if !link.exists() {
+-                let _ = create_shortcut(&link, Path::new(exe), "--background");
+-            }
++            let _ = create_shortcut(&link, Path::new(exe), "--background");
+             if link.exists() {
+                 tracing::info!("startup: Run value did not stick; using Startup folder shortcut");
+             } else {
+@@ -384,8 +355,8 @@ impl ContextMenuEnv for LiveContextMenuEnv {
+ 
+     fn write_classic_menu(&mut self) {
+         for target in [
+-            "Software\\Classes\\*\\shell\\nekodrop",
+-            "Software\\Classes\\Directory\\shell\\nekodrop",
++            "Software\\Classes\\*\\shell\\QingDrop",
++            "Software\\Classes\\Directory\\shell\\QingDrop",
+         ] {
+             let _ = hkcu_set_sz(target, "", &self.verb);
+             let _ = hkcu_set_sz(target, "Icon", &format!("\"{}\",0", self.exe));
+@@ -396,8 +367,8 @@ impl ContextMenuEnv for LiveContextMenuEnv {
+     }
+ 
+     fn remove_classic_menu(&mut self) {
+-        hkcu_delete_tree("Software\\Classes\\*\\shell\\nekodrop");
+-        hkcu_delete_tree("Software\\Classes\\Directory\\shell\\nekodrop");
++        hkcu_delete_tree("Software\\Classes\\*\\shell\\QingDrop");
++        hkcu_delete_tree("Software\\Classes\\Directory\\shell\\QingDrop");
+     }
+ 
+     fn log(&mut self, msg: String) {
+@@ -454,40 +425,27 @@ fn reconcile_live_context_menu(exe: &str, send_menu_title: &str) {
+         exe: exe.to_string(),
+         verb: send_menu_title.to_string(),
+     };
+-    let _ = reconcile_context_menu(&mut env);
++    // Never mount, update or remove NekoDrop's sparse package.
++    env.write_classic_menu();
+ }
+ 
+ pub fn unregister_shell() {
+-    hkcu_delete_tree("Software\\Classes\\*\\shell\\nekodrop");
+-    hkcu_delete_tree("Software\\Classes\\Directory\\shell\\nekodrop");
+-    hkcu_delete_tree("Software\\Classes\\nekodrop");
+-    hkcu_delete_tree("Software\\Classes\\nekodrop.plugin");
++    hkcu_delete_tree("Software\\Classes\\*\\shell\\QingDrop");
++    hkcu_delete_tree("Software\\Classes\\Directory\\shell\\QingDrop");
++    hkcu_delete_tree("Software\\Classes\\qingdrop");
+     hkcu_delete_tree(IDENTITY_KEY);
+-    if hkcu_get_sz("Software\\Classes\\.nekoplugin", "").as_deref() == Some("nekodrop.plugin") {
+-        hkcu_delete_tree("Software\\Classes\\.nekoplugin");
+-    }
+-    hkcu_delete_tree("Software\\nekodrop");
++    hkcu_delete_tree("Software\\QingDrop");
+     hkcu_delete_value(
+         "Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+-        "nekodrop",
++        "QingDrop",
+     );
+ 
+     if let Some(startup) = known_folder(&FOLDERID_Startup) {
+-        let _ = fs::remove_file(startup.join("nekodrop.lnk"));
++        let _ = fs::remove_file(startup.join("轻传.lnk"));
+     }
+     if let Some(send_to) = known_folder(&FOLDERID_SendTo) {
+         let _ = fs::remove_file(send_to.join("轻传.lnk"));
+     }
+-
+-    if let Ok(pkgs) = list_registered_menu_packages() {
+-        if let Ok(pm) = PackageManager::new() {
+-            for p in pkgs {
+-                if let Ok(op) = pm.RemovePackageAsync(&HSTRING::from(p.full_name)) {
+-                    let _ = op.get();
+-                }
+-            }
+-        }
+-    }
+ }
+ 
+ /// Extracts shared files/URLs/text when launched via Windows Share Target (`nekodrop.shell`).
+diff --git a/rust/crates/nekodrop-win-shell/src/single_instance.rs b/rust/crates/nekodrop-win-shell/src/single_instance.rs
+index 4a7c287b549cbc5a60ae40f8df19b4c3e20279ab..869f15b260a6cdce089e0c88e11b429291a34a46 100644
+--- a/rust/crates/nekodrop-win-shell/src/single_instance.rs
++++ b/rust/crates/nekodrop-win-shell/src/single_instance.rs
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+-//! Single-instance mutex (`Local\nekodrop-ui`), `nekodrop-ui-<SID>` NamedPipe forwarding,
++// QingDrop, modified 2026-12-27 for separate Windows registration and startup. See GPUI.md.
++//! Single-instance mutex (`Local\nekodrop-ui`), `qingdrop-ui-<SID>` NamedPipe forwarding,
+ //! and `AllowSetForegroundWindow(ASFW_ANY)` (`app/client/App.cs`).
+ 
+ use std::ffi::c_void;
+@@ -110,11 +111,11 @@ pub fn current_user_sid() -> Option<String> {
+ 
+ pub fn default_pipe_name() -> String {
+     let sid = current_user_sid().unwrap_or_else(|| "default".to_string());
+-    format!("nekodrop-ui-{sid}")
++    format!("qingdrop-ui-{sid}")
+ }
+ 
+ /// Acquires `Local\nekodrop-ui` and `Global\nekodrop-ui`, forwarding `args` over
+-/// `nekodrop-ui-<SID>` when another instance is already running in this session,
++/// `qingdrop-ui-<SID>` when another instance is already running in this session,
+ /// or returning `ErrorKind::AlreadyExists` when another Windows session owns the
+ /// machine-wide `Global\nekodrop-ui` mutex (#598).
+ pub fn acquire_or_forward(args: &[String]) -> io::Result<SingleInstanceOutcome> {
+@@ -143,7 +144,10 @@ pub fn acquire_or_forward_with_global(
+         }
+         if GetLastError() == ERROR_ALREADY_EXISTS {
+             CloseHandle(handle);
+-            let _ = forward_args_to_pipe(pipe_name, args);
++            // NekoDrop shares the mutex, but never our file and notification pipe.
++            // A missing listener means we cannot safely hand off to this session.
++            forward_args_to_pipe(pipe_name, args)
++                .map_err(|e| io::Error::new(io::ErrorKind::AlreadyExists, e))?;
+             return Ok(SingleInstanceOutcome::ForwardedToExisting);
+         }
+         let global_handle = if let Some(global_name) = global_mutex_name {
+@@ -244,7 +248,7 @@ where
+     F: Fn(Vec<String>) + Send + 'static,
+ {
+     thread::Builder::new()
+-        .name("nekodrop-arg-pipe".to_string())
++        .name("qingdrop-arg-pipe".to_string())
+         .spawn(move || {
+             let full_pipe = format!("\\\\.\\pipe\\{pipe_name}");
+             let pipe_w: Vec<u16> = full_pipe.encode_utf16().chain(Some(0)).collect();
+@@ -365,6 +369,10 @@ mod tests {
+             SingleInstanceOutcome::ForwardedToExisting => panic!("unexpected forward"),
+         };
+ 
++        // Simulate an upstream instance holding the mutex without a QingDrop pipe.
++        assert!(default_pipe_name().starts_with("qingdrop-ui-"));
++        let other_app = acquire_or_forward_with_global(&local_a, Some(&global), &pipe, &[]);
++        assert!(matches!(other_app, Err(ref e) if e.kind() == io::ErrorKind::AlreadyExists));
+         let second = acquire_or_forward_with_global(&local_b, Some(&global), &pipe, &[]);
+         assert!(
+             matches!(second, Err(ref e) if e.kind() == io::ErrorKind::AlreadyExists),
+diff --git a/rust/crates/nekodrop-win-shell/src/toast.rs b/rust/crates/nekodrop-win-shell/src/toast.rs
+index c47860427644fb480829d0b9f5b3ce4824dd4379..868ddf721c6e3949208d1feda817d526e09c9cae 100644
+--- a/rust/crates/nekodrop-win-shell/src/toast.rs
++++ b/rust/crates/nekodrop-win-shell/src/toast.rs
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0-only
++// QingDrop, modified 2026-12-27 for separate Windows registration and startup. See GPUI.md.
+ //! WinRT XML Toast notifications (`Windows.UI.Notifications`) (`app/client/Shell.cs`).
+ 
+ use crate::contract::ToastPayload;
+@@ -16,7 +17,7 @@ pub fn blocked_reason(setting: NotificationSetting) -> Option<&'static str> {
+     match setting {
+         NotificationSetting::Enabled => None,
+         NotificationSetting::DisabledForApplication => {
+-            Some("nekodrop's notifications are turned off in Windows Settings")
++            Some("QingDrop's notifications are turned off in Windows Settings")
+         }
+         NotificationSetting::DisabledForUser => {
+             Some("notifications are turned off in Windows Settings")
+@@ -96,9 +97,9 @@ pub fn build_toast_xml(payload: &ToastPayload) -> (String, Option<String>, Optio
+             ..
+         } => {
+             let eid = percent_encode_component(id);
+-            let accept = xml_escape(&format!("nekodrop:answer?id={eid}&accept=1"));
+-            let always = xml_escape(&format!("nekodrop:answer?id={eid}&accept=1&always=1"));
+-            let decline = xml_escape(&format!("nekodrop:answer?id={eid}&accept=0"));
++            let accept = xml_escape(&format!("qingdrop:answer?id={eid}&accept=1"));
++            let always = xml_escape(&format!("qingdrop:answer?id={eid}&accept=1&always=1"));
++            let decline = xml_escape(&format!("qingdrop:answer?id={eid}&accept=0"));
+             let always_xml = if *allow_always {
+                 format!(
+                     "<action content=\"{}\" arguments=\"{always}\" activationType=\"protocol\"/>",
+@@ -109,7 +110,7 @@ pub fn build_toast_xml(payload: &ToastPayload) -> (String, Option<String>, Optio
+             };
+             let hero = hero_xml(hero_image_path.as_deref());
+             let xml = format!(
+-                "<toast scenario=\"reminder\" launch=\"nekodrop:open\" activationType=\"protocol\">\n\
++                "<toast scenario=\"reminder\" launch=\"qingdrop:open\" activationType=\"protocol\">\n\
+                  <visual><binding template=\"ToastGeneric\">\n\
+                    <text>{}</text>\n\
+                    <text>{}</text>{hero}\n\
+@@ -135,13 +136,13 @@ pub fn build_toast_xml(payload: &ToastPayload) -> (String, Option<String>, Optio
+             ..
+         } => {
+             let xml = format!(
+-                "<toast launch=\"nekodrop:update\" activationType=\"protocol\">\n\
++                "<toast launch=\"qingdrop:update\" activationType=\"protocol\">\n\
+                  <visual><binding template=\"ToastGeneric\">\n\
+                    <text>{}</text>\n\
+                    <text>{}</text>\n\
+                  </binding></visual>\n\
+                  <actions>\n\
+-                   <action content=\"{}\" arguments=\"nekodrop:update\" activationType=\"protocol\"/>\n\
++                   <action content=\"{}\" arguments=\"qingdrop:update\" activationType=\"protocol\"/>\n\
+                    <action content=\"{}\" arguments=\"dismiss\" activationType=\"system\"/>\n\
+                  </actions>\n\
+                 </toast>",
+@@ -160,10 +161,10 @@ pub fn build_toast_xml(payload: &ToastPayload) -> (String, Option<String>, Optio
+         } => {
+             let launch = match folder {
+                 Some(f) => format!(
+-                    "nekodrop:folder?path={}",
++                    "qingdrop:folder?path={}",
+                     percent_encode_component(&f.to_string_lossy())
+                 ),
+-                None => "nekodrop:open".to_string(),
++                None => "qingdrop:open".to_string(),
+             };
+             let xml = format!(
+                 "<toast launch=\"{}\" activationType=\"protocol\">\n\
+@@ -196,16 +197,16 @@ pub fn build_toast_xml(payload: &ToastPayload) -> (String, Option<String>, Optio
+             let folder_s = folder.to_string_lossy();
+             let launch = if *is_link {
+                 if let Some(ref rid) = record_id {
+-                    format!("nekodrop:openurl?id={}", percent_encode_component(rid))
++                    format!("qingdrop:openurl?id={}", percent_encode_component(rid))
+                 } else {
+                     format!(
+-                        "nekodrop:folder?path={}",
++                        "qingdrop:folder?path={}",
+                         percent_encode_component(&folder_s)
+                     )
+                 }
+             } else {
+                 format!(
+-                    "nekodrop:folder?path={}",
++                    "qingdrop:folder?path={}",
+                     percent_encode_component(&folder_s)
+                 )
+             };
+@@ -218,12 +219,12 @@ pub fn build_toast_xml(payload: &ToastPayload) -> (String, Option<String>, Optio
+             };
+             let actions_xml = if let Some(ref rid) = record_id {
+                 let copy_arg = if let Some(ref bid) = batch_id {
+-                    format!("nekodrop:copy?batch={}", percent_encode_component(bid))
++                    format!("qingdrop:copy?batch={}", percent_encode_component(bid))
+                 } else {
+-                    format!("nekodrop:copy?id={}", percent_encode_component(rid))
++                    format!("qingdrop:copy?id={}", percent_encode_component(rid))
+                 };
+                 if *is_link {
+-                    let open_arg = format!("nekodrop:openurl?id={}", percent_encode_component(rid));
++                    let open_arg = format!("qingdrop:openurl?id={}", percent_encode_component(rid));
+                     format!(
+                         "<actions>\n\
+                            <action content=\"{}\" arguments=\"{}\" activationType=\"protocol\"/>\n\
+@@ -236,7 +237,7 @@ pub fn build_toast_xml(payload: &ToastPayload) -> (String, Option<String>, Optio
+                     )
+                 } else {
+                     let folder_arg = format!(
+-                        "nekodrop:folder?path={}",
++                        "qingdrop:folder?path={}",
+                         percent_encode_component(&folder_s)
+                     );
+                     format!(
+@@ -273,7 +274,7 @@ pub fn build_toast_xml(payload: &ToastPayload) -> (String, Option<String>, Optio
+             body,
+         } => {
+             let xml = format!(
+-                "<toast launch=\"nekodrop:open\" activationType=\"protocol\">\n\
++                "<toast launch=\"qingdrop:open\" activationType=\"protocol\">\n\
+                  <visual><binding template=\"ToastGeneric\">\n\
+                    <text>{}</text>\n\
+                    <text>{}</text>\n\
+@@ -288,7 +289,7 @@ pub fn build_toast_xml(payload: &ToastPayload) -> (String, Option<String>, Optio
+         }
+         ToastPayload::Copied { title, body } => {
+             let xml = format!(
+-                "<toast launch=\"nekodrop:open\" activationType=\"protocol\">\n\
++                "<toast launch=\"qingdrop:open\" activationType=\"protocol\">\n\
+                  <visual><binding template=\"ToastGeneric\">\n\
+                    <text>{}</text>\n\
+                    <text>{}</text>\n\
+@@ -323,7 +324,7 @@ fn remove_tag(ask_tag: &str) {
+     if let Ok(hist) = ToastNotificationManager::History() {
+         let _ = hist.RemoveGroupedTagWithId(
+             &HSTRING::from(ask_tag),
+-            &HSTRING::from("nekodrop"),
++            &HSTRING::from("QingDrop"),
+             &HSTRING::from(AUMID),
+         );
+     }
+@@ -343,7 +344,7 @@ fn show_xml(xml: &str, tag: Option<&str>) -> Option<String> {
+     };
+     if let Some(t) = tag {
+         let _ = toast.SetTag(&HSTRING::from(t));
+-        let _ = toast.SetGroup(&HSTRING::from("nekodrop"));
++        let _ = toast.SetGroup(&HSTRING::from("QingDrop"));
+     }
+     let notifier = match ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))
+     {

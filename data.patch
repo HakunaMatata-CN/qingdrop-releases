@@ -1,0 +1,567 @@
+diff --git a/rust/crates/nekodrop-airdrop/src/identity.rs b/rust/crates/nekodrop-airdrop/src/identity.rs
+index 9bbfe78..8266b83 100644
+--- a/rust/crates/nekodrop-airdrop/src/identity.rs
++++ b/rust/crates/nekodrop-airdrop/src/identity.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! The TLS identity: a self-signed certificate (made here, no OpenSSL needed)
+ //! or, for Contacts Only, the Apple ID AirDrop identity in NEKODROP_IDENTITY.
+@@ -32,7 +33,7 @@ pub fn default_keys_dir() -> PathBuf {
+         .map(PathBuf::from)
+         .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+         .unwrap_or_else(|| PathBuf::from("."));
+-    base.join("winawdl").join("keys")
++    base.join("QingDrop").join("winawdl").join("keys")
+ }
+ 
+ #[allow(deprecated)]
+diff --git a/rust/crates/nekodrop-airdrop/src/receiver.rs b/rust/crates/nekodrop-airdrop/src/receiver.rs
+index 630e997..7510607 100644
+--- a/rust/crates/nekodrop-airdrop/src/receiver.rs
++++ b/rust/crates/nekodrop-airdrop/src/receiver.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! AirDrop HTTPS receiver: binds on awdl0 (or ::1 in loopback mode), announces
+ //! `_airdrop._tcp.local` over mDNS, and streams `/Discover`, `/Ask`, `/Upload`
+@@ -215,7 +216,7 @@ fn save_preview_icon(ask: &plist::Dictionary, key: &str) -> String {
+     } else {
+         return String::new();
+     };
+-    let root = std::env::temp_dir().join("nekodrop-previews");
++    let root = std::env::temp_dir().join("qingdrop-previews");
+     if std::fs::create_dir_all(&root).is_err() {
+         return String::new();
+     }
+diff --git a/rust/crates/nekodrop-core/src/airdrop_engine.rs b/rust/crates/nekodrop-core/src/airdrop_engine.rs
+index a99086a..b9ffb9a 100644
+--- a/rust/crates/nekodrop-core/src/airdrop_engine.rs
++++ b/rust/crates/nekodrop-core/src/airdrop_engine.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! AirDrop child-process supervisor managing `nekodrop-airdrop.exe`, mirroring
+ //! `app/NekoDrop.Core/Protocols/Engine.cs`.
+@@ -145,12 +146,14 @@ pub fn has_apple_identity(identity_dir: &Path) -> bool {
+         })
+ }
+ 
+-/// Returns `true` when `binary` is the unified multi-call `nekodrop-engine` executable.
++/// Returns `true` when `binary` is a supported unified multi-call executable.
+ pub fn is_multi_call_engine(binary: &Path) -> bool {
+     binary
+         .file_stem()
+         .and_then(|s| s.to_str())
+-        .is_some_and(|s| s.eq_ignore_ascii_case("nekodrop-engine"))
++        .is_some_and(|s| {
++            s.eq_ignore_ascii_case("qingdrop-engine") || s.eq_ignore_ascii_case("nekodrop-engine")
++        })
+ }
+ 
+ /// Checks the installed binary, then release and debug builds relative to
+@@ -158,6 +161,7 @@ pub fn is_multi_call_engine(binary: &Path) -> bool {
+ pub fn find_engine_binary(app_root: &Path) -> Option<PathBuf> {
+     let checkout = app_root.join("../../../../../rust/target");
+     [
++        app_root.join("qingdrop-engine.exe"),
+         app_root.join("nekodrop-engine.exe"),
+         app_root.join("nekodrop-airdrop.exe"),
+         app_root.join("rust/target/release/nekodrop-engine.exe"),
+@@ -707,6 +711,9 @@ mod tests {
+         fs::create_dir_all(&root).unwrap();
+         assert_eq!(find_engine_binary(&root), None);
+ 
++        assert!(is_multi_call_engine(&root.join("QingDrop-Engine.EXE")));
++        assert!(is_multi_call_engine(&root.join("nekodrop-engine.exe")));
++        assert!(!is_multi_call_engine(&root.join("nekodrop-airdrop.exe")));
+         // Add candidates from lowest to highest priority.
+         for candidate in [
+             repo.join("rust/target/debug/nekodrop-airdrop.exe"),
+@@ -714,6 +721,8 @@ mod tests {
+             root.join("rust/target/debug/nekodrop-airdrop.exe"),
+             root.join("rust/target/release/nekodrop-airdrop.exe"),
+             root.join("nekodrop-airdrop.exe"),
++            root.join("nekodrop-engine.exe"),
++            root.join("qingdrop-engine.exe"),
+         ] {
+             fs::create_dir_all(candidate.parent().unwrap()).unwrap();
+             fs::write(&candidate, b"").unwrap();
+diff --git a/rust/crates/nekodrop-core/src/appleid.rs b/rust/crates/nekodrop-core/src/appleid.rs
+index 33b2d04..cca3217 100644
+--- a/rust/crates/nekodrop-core/src/appleid.rs
++++ b/rust/crates/nekodrop-core/src/appleid.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! Apple ID identity, Mac certificate/key import, and sign-in/ADI helpers.
+ //! Mirrors `AppleIdentity.cs`, `PemKey.cs`, `MacImport.cs`, and `AppleIdSession.cs`.
+@@ -37,7 +38,7 @@ impl AppleIdentity {
+         let base = std::env::var_os("LOCALAPPDATA")
+             .map(PathBuf::from)
+             .unwrap_or_else(std::env::temp_dir);
+-        crate::identity::apple_profile(&base.join("nekodrop"))
++        crate::identity::apple_profile(&base.join("QingDrop"))
+     }
+ 
+     pub fn dir(out_dir: &Path) -> PathBuf {
+diff --git a/rust/crates/nekodrop-core/src/modules.rs b/rust/crates/nekodrop-core/src/modules.rs
+index a413104..09276fc 100644
+--- a/rust/crates/nekodrop-core/src/modules.rs
++++ b/rust/crates/nekodrop-core/src/modules.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! Built-in module configuration and plugin dialogs.
+ 
+@@ -202,7 +203,7 @@ impl EnabledModules {
+ // Per-module settings store (`ModuleSettings.cs`)
+ // ---------------------------------------------------------------------------
+ 
+-/// Per-module settings repository (`%LocalAppData%\nekodrop\module-settings\<id>.json`).
++/// Per-module settings repository (`%LocalAppData%\QingDrop\module-settings\<id>.json`).
+ /// Values marked `secret` are encrypted via [`DpapiCipher`] and stored as `"dpapi:<base64>"`.
+ pub struct ModuleSettingsStore {
+     folder: PathBuf,
+@@ -224,7 +225,7 @@ impl ModuleSettingsStore {
+         let base = std::env::var_os("LOCALAPPDATA")
+             .map(PathBuf::from)
+             .unwrap_or_else(std::env::temp_dir);
+-        base.join("nekodrop").join("module-settings")
++        base.join("QingDrop").join("module-settings")
+     }
+ 
+     pub fn folder(&self) -> &Path {
+diff --git a/rust/crates/nekodrop-core/src/networking.rs b/rust/crates/nekodrop-core/src/networking.rs
+index 069a348..d36e680 100644
+--- a/rust/crates/nekodrop-core/src/networking.rs
++++ b/rust/crates/nekodrop-core/src/networking.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! LAN IPv4 address selection and Clash TUN detection, mirroring
+ //! `app/NekoDrop.Core/Networking/LanAddress.cs` and
+@@ -424,7 +425,7 @@ impl ClashTun {
+     pub const AUTO: &'static str = "auto";
+     pub const OFF: &'static str = "off";
+     pub const RUN_KEY: &'static str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+-    pub const RUN_NAME: &'static str = "nekodrop-clash-egress";
++    pub const RUN_NAME: &'static str = "qingdrop-clash-egress";
+     pub const WATCHER_EXE: &'static str = "nekodrop-flclash-link.exe";
+ 
+     /// True when the adapter is up and described by mihomo/Clash as `"Meta Tunnel"`
+diff --git a/rust/crates/nekodrop-core/src/persistence.rs b/rust/crates/nekodrop-core/src/persistence.rs
+index abd1c9d..4b79d20 100644
+--- a/rust/crates/nekodrop-core/src/persistence.rs
++++ b/rust/crates/nekodrop-core/src/persistence.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! Paths shared with the desktop client and atomic per-user JSON storage.
+ use crate::media_and_folders::ReceiveFolders;
+@@ -24,7 +25,7 @@ impl AppPaths {
+         }
+     }
+ 
+-    /// The desktop client's per-user data folder (`%LOCALAPPDATA%\nekodrop`).
++    /// The desktop client's per-user data folder (`%LOCALAPPDATA%\QingDrop`).
+     pub fn data_dir() -> io::Result<PathBuf> {
+         let local = env::var_os("LOCALAPPDATA")
+             .map(PathBuf::from)
+@@ -33,7 +34,7 @@ impl AppPaths {
+             .ok_or_else(|| {
+                 io::Error::new(io::ErrorKind::NotFound, "missing user data directory")
+             })?;
+-        Ok(local.join("nekodrop"))
++        Ok(local.join("QingDrop"))
+     }
+ 
+     pub fn discover() -> io::Result<Self> {
+diff --git a/rust/crates/nekodrop-core/src/plugin_installer.rs b/rust/crates/nekodrop-core/src/plugin_installer.rs
+index 9b73154..d438af8 100644
+--- a/rust/crates/nekodrop-core/src/plugin_installer.rs
++++ b/rust/crates/nekodrop-core/src/plugin_installer.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! Plugin installation, update, removal, and per-user cleanup (`--plugin-op`).
+ //! Mirrors `app/NekoDrop.Core/Modules/PluginInstaller.cs` and `ModuleCleanup`.
+@@ -516,7 +517,7 @@ impl ModuleCleanup {
+         let base = std::env::var_os("LOCALAPPDATA")
+             .map(PathBuf::from)
+             .unwrap_or_else(std::env::temp_dir);
+-        base.join("nekodrop").join("plugins")
++        base.join("QingDrop").join("plugins")
+     }
+ 
+     pub fn forget(
+diff --git a/rust/crates/nekodrop-core/src/system.rs b/rust/crates/nekodrop-core/src/system.rs
+index 6f65265..2ff323e 100644
+--- a/rust/crates/nekodrop-core/src/system.rs
++++ b/rust/crates/nekodrop-core/src/system.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! System-level helpers matching `Wake.cs`, `WifiPortal.cs`, `QuickModeSelection.cs`,
+ //! and `ClashTun.cs` in `app/NekoDrop.Core`.
+@@ -126,7 +127,7 @@ pub mod clash_tun {
+     use super::*;
+ 
+     pub const WATCHER_EXE: &str = "nekodrop-flclash-link.exe";
+-    pub const RUN_VALUE_NAME: &str = "nekodrop-clash-egress";
++    pub const RUN_VALUE_NAME: &str = "qingdrop-clash-egress";
+ 
+     pub fn watcher_path(app_dir: &Path) -> Option<PathBuf> {
+         let p = app_dir.join(WATCHER_EXE);
+diff --git a/rust/crates/nekodrop-core/src/transport.rs b/rust/crates/nekodrop-core/src/transport.rs
+index f33e594..f2d8a29 100644
+--- a/rust/crates/nekodrop-core/src/transport.rs
++++ b/rust/crates/nekodrop-core/src/transport.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! Supervised protocol processes. Only fixed application binaries are launched here.
+ use crate::{
+@@ -76,15 +77,15 @@ impl Launch {
+         self.resolve_command().0
+     }
+ 
+-    /// Resolves `(executable, prefix_args)`. Prefers the unified multi-call
+-    /// `nekodrop-engine.exe` for GPL-2.0 built-ins; keeps `nekodrop-huaweishare.exe`
+-    /// (GPL-3.0) and `nekodrop-plugin-host.exe` standalone, and falls back to
+-    /// standalone `nekodrop-<stem>.exe` when `nekodrop-engine.exe` is absent.
++    /// For GPL-2.0 built-ins prefer the adjacent QingDrop engine, then the upstream
++    /// build name and standalone workers. Huawei and plugin hosts stay standalone.
+     pub fn resolve_command(&self) -> (PathBuf, Vec<String>) {
+         if let Some(applet) = self.applet_name() {
+-            let unified = self.app.join("nekodrop-engine.exe");
+-            if unified.is_file() {
+-                return (unified, vec![applet.to_string()]);
++            for name in ["qingdrop-engine.exe", "nekodrop-engine.exe"] {
++                let unified = self.app.join(name);
++                if unified.is_file() {
++                    return (unified, vec![applet.to_string()]);
++                }
+             }
+         }
+         let stem = if self.plugin.is_some() {
+@@ -697,6 +698,10 @@ mod tests {
+             let applet = name.trim_end_matches("-lyra");
+             assert_eq!(launch.resolve_command(), (engine.clone(), vec![applet.into()]));
+         }
++        let private = app.join("qingdrop-engine.exe");
++        std::fs::write(&private, b"fixture").unwrap();
++        launch.name = "airdrop".into();
++        assert_eq!(launch.resolve_command(), (private, vec!["airdrop".into()]));
+         launch.name = "huaweishare".into();
+         assert_eq!(launch.resolve_command(), (app.join("nekodrop-huaweishare.exe"), vec![]));
+     }
+diff --git a/rust/crates/nekodrop-core/src/xiaomi_account.rs b/rust/crates/nekodrop-core/src/xiaomi_account.rs
+index 9da5bff..5eb87f1 100644
+--- a/rust/crates/nekodrop-core/src/xiaomi_account.rs
++++ b/rust/crates/nekodrop-core/src/xiaomi_account.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! Xiaomi MiConnect account identity & Lyra certificate manager
+ //! (`app/NekoDrop.Core/Protocols/xiaomi/XiaomiLyraIdentity.cs`).
+@@ -385,7 +386,7 @@ impl XiaomiLyraQrLogin {
+     }
+ }
+ 
+-/// Manages `%LocalAppData%\nekodrop\xiaomi-account*` credentials and Lyra certificates.
++/// Manages `%LocalAppData%\QingDrop\xiaomi-account*` credentials and Lyra certificates.
+ pub struct XiaomiLyraAccountManager;
+ 
+ impl XiaomiLyraAccountManager {
+@@ -393,7 +394,7 @@ impl XiaomiLyraAccountManager {
+         let base = std::env::var_os("LOCALAPPDATA")
+             .map(PathBuf::from)
+             .unwrap_or_else(std::env::temp_dir);
+-        base.join("nekodrop").join("xiaomi-account")
++        base.join("QingDrop").join("xiaomi-account")
+     }
+ 
+     pub fn receive_account_directory() -> PathBuf {
+diff --git a/rust/crates/nekodrop-desktop/src/desktop/notifications.rs b/rust/crates/nekodrop-desktop/src/desktop/notifications.rs
+index 31f70a2..5076fb8 100644
+--- a/rust/crates/nekodrop-desktop/src/desktop/notifications.rs
++++ b/rust/crates/nekodrop-desktop/src/desktop/notifications.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! Transfer notification policy. Keep activation IDs tied to the saved record,
+ //! never to a URL or file name supplied by the external protocol handler.
+@@ -55,7 +56,7 @@ pub(super) fn icon(protocol: &str, msg: &Value) -> Option<PathBuf> {
+         return None;
+     }
+     let path = PathBuf::from(msg["icon"].as_str()?);
+-    if path.parent()? != std::env::temp_dir().join("nekodrop-previews")
++    if path.parent()? != std::env::temp_dir().join("qingdrop-previews")
+         || !path.file_name()?.to_str()?.starts_with("ask-")
+         || path.is_symlink()
+         || path.metadata().ok()?.len() > preview::MAX_PREVIEW_BYTES as u64
+diff --git a/rust/crates/nekodrop-desktop/src/desktop/selftests.rs b/rust/crates/nekodrop-desktop/src/desktop/selftests.rs
+index bfa14e5..bcbd4d7 100644
+--- a/rust/crates/nekodrop-desktop/src/desktop/selftests.rs
++++ b/rust/crates/nekodrop-desktop/src/desktop/selftests.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ //! These are executable checks, not a list of test names lifted from a build log.
+ //! Do not start a service, open the user's settings or replace their clipboard here.
+ use super::*;
+@@ -50,7 +51,8 @@ macro_rules! check {
+ }
+ fn worker(protocol: &str) -> Test {
+     let path = std::env::current_exe()?.with_file_name(format!("nekodrop-{protocol}.exe"));
+-    let engine=path.with_file_name("nekodrop-engine.exe");
++    let private = path.with_file_name("qingdrop-engine.exe");
++    let engine = if private.is_file() { private } else { path.with_file_name("nekodrop-engine.exe") };
+     let mut cmd=if !path.is_file() && engine.is_file() && matches!(protocol,"airdrop"|"localsend"|"mta"|"xiaomi"|"quickshare"){
+         let mut cmd=Command::new(engine);cmd.arg(protocol);cmd
+     }else{Command::new(path)};
+diff --git a/rust/crates/nekodrop-flclash-link/src/lib.rs b/rust/crates/nekodrop-flclash-link/src/lib.rs
+index 3e46cd2..6202840 100644
+--- a/rust/crates/nekodrop-flclash-link/src/lib.rs
++++ b/rust/crates/nekodrop-flclash-link/src/lib.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! Rust implementation of `nekodrop-flclash-link`, shared by standalone
+ //! `nekodrop-flclash-link` and the unified `nekodrop-engine` multi-call binary.
+@@ -112,13 +113,15 @@ impl ManagedTarget {
+ }
+ 
+ /// Picks the best executable to register in HKCU Run: if running inside
+-/// `nekodrop-engine.exe` and a GUI-subsystem `nekodrop-flclash-link.exe` shim
++/// a unified engine and a GUI-subsystem `nekodrop-flclash-link.exe` shim
+ /// sits beside it, register that shim so sign-in never flashes a console window.
+ fn autorun_target(current_exe: &std::path::Path) -> PathBuf {
+     let is_engine = current_exe
+         .file_stem()
+         .and_then(|s| s.to_str())
+-        .is_some_and(|s| s.eq_ignore_ascii_case("nekodrop-engine"));
++        .is_some_and(|s| {
++            s.eq_ignore_ascii_case("qingdrop-engine") || s.eq_ignore_ascii_case("nekodrop-engine")
++        });
+     if is_engine {
+         if let Some(parent) = current_exe.parent() {
+             let shim = parent.join("nekodrop-flclash-link.exe");
+diff --git a/rust/crates/nekodrop-flclash-link/src/link_store.rs b/rust/crates/nekodrop-flclash-link/src/link_store.rs
+index aee79a5..49bfdb2 100644
+--- a/rust/crates/nekodrop-flclash-link/src/link_store.rs
++++ b/rust/crates/nekodrop-flclash-link/src/link_store.rs
+@@ -1,5 +1,6 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+-//! Persistent lease and status storage for `nekodrop-flclash-link` (`%LocalAppData%\nekodrop\flclash-link`).
++//! Persistent lease and status storage for `nekodrop-flclash-link` (`%LocalAppData%\QingDrop\flclash-link`).
+ 
+ use serde::{Deserialize, Serialize};
+ use std::io;
+@@ -39,7 +40,7 @@ impl LinkStore {
+         let base = std::env::var_os("LOCALAPPDATA")
+             .map(PathBuf::from)
+             .unwrap_or_else(std::env::temp_dir);
+-        base.join("nekodrop").join("flclash-link")
++        base.join("QingDrop").join("flclash-link")
+     }
+ 
+     pub fn new(dir: impl Into<PathBuf>, lease_file: &str, status_file: &str) -> Self {
+diff --git a/rust/crates/nekodrop-flclash-link/src/win_lifecycle.rs b/rust/crates/nekodrop-flclash-link/src/win_lifecycle.rs
+index e997b19..d8cabea 100644
+--- a/rust/crates/nekodrop-flclash-link/src/win_lifecycle.rs
++++ b/rust/crates/nekodrop-flclash-link/src/win_lifecycle.rs
+@@ -1,8 +1,9 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! Windows lifecycle primitives for `nekodrop-flclash-link`:
+-//! - Per-user SID single-instance mutex (`Local\NekoDrop.FlClashLink.<SID>`)
+-//! - Graceful stop event (`Local\NekoDrop.FlClashLink.<SID>.stop`)
+-//! - HKCU Run registry key (`nekodrop-clash-egress`) for `--enable` / `--disable`
++//! - Per-user SID single-instance mutex (`Local\QingDrop.FlClashLink.<SID>`)
++//! - Graceful stop event (`Local\QingDrop.FlClashLink.<SID>.stop`)
++//! - HKCU Run registry key (`qingdrop-clash-egress`) for `--enable` / `--disable`
+ 
+ use std::io;
+ use std::time::{Duration, Instant};
+@@ -10,12 +11,12 @@ use std::time::{Duration, Instant};
+ #[cfg(windows)]
+ const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+ #[cfg(windows)]
+-const RUN_VALUE_NAME: &str = "nekodrop-clash-egress";
++const RUN_VALUE_NAME: &str = "qingdrop-clash-egress";
+ 
+ /// Returns the per-user mutex base name matching C# `Program.cs`:
+-/// `Local\NekoDrop.FlClashLink.<USER_SID>`.
++/// `Local\QingDrop.FlClashLink.<USER_SID>`.
+ pub fn instance_name() -> String {
+-    format!(r"Local\NekoDrop.FlClashLink.{}", current_user_sid())
++    format!(r"Local\QingDrop.FlClashLink.{}", current_user_sid())
+ }
+ 
+ #[cfg(windows)]
+@@ -82,7 +83,7 @@ fn to_wide(s: &str) -> Vec<u16> {
+     s.encode_utf16().chain(std::iter::once(0)).collect()
+ }
+ 
+-/// Writes `"<exe_path>"` to `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\nekodrop-clash-egress`.
++/// Writes `"<exe_path>"` to `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\qingdrop-clash-egress`.
+ #[cfg(windows)]
+ pub fn enable_autorun(exe_path: &std::path::Path) -> io::Result<()> {
+     use windows_sys::Win32::System::Registry::{
+@@ -138,7 +139,7 @@ pub fn enable_autorun(_exe_path: &std::path::Path) -> io::Result<()> {
+     Ok(())
+ }
+ 
+-/// Deletes `nekodrop-clash-egress` from `HKCU\...\Run`.
++/// Deletes `qingdrop-clash-egress` from `HKCU\...\Run`.
+ /// Returns `Ok(true)` if the value existed and was removed, `Ok(false)` if it was already absent.
+ #[cfg(windows)]
+ pub fn disable_autorun() -> io::Result<bool> {
+diff --git a/rust/crates/nekodrop-flclash-shim/src/main.rs b/rust/crates/nekodrop-flclash-shim/src/main.rs
+index 80b96cd..0675b1b 100644
+--- a/rust/crates/nekodrop-flclash-shim/src/main.rs
++++ b/rust/crates/nekodrop-flclash-shim/src/main.rs
+@@ -1,10 +1,11 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! Minimal GUI-subsystem launcher staged as `nekodrop-flclash-link.exe`.
+ //!
+ //! Because `HKCU\...\Run` starts the Clash TUN watcher at Windows sign-in,
+ //! a console-subsystem binary would briefly flash a terminal window. This
+ //! zero-dependency shim uses `windows_subsystem = "windows"` and launches the
+-//! sibling `nekodrop-engine.exe flclash-link ...` with `CREATE_NO_WINDOW`.
++//! sibling `qingdrop-engine.exe flclash-link ...` with `CREATE_NO_WINDOW`.
+ 
+ #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+ 
+@@ -23,7 +24,8 @@ fn main() -> ExitCode {
+     let Some(dir) = exe.parent() else {
+         return ExitCode::FAILURE;
+     };
+-    let engine = dir.join("nekodrop-engine.exe");
++    let private = dir.join("qingdrop-engine.exe");
++    let engine = if private.is_file() { private } else { dir.join("nekodrop-engine.exe") };
+     let mut cmd = Command::new(&engine);
+     cmd.arg("flclash-link").args(&args);
+     #[cfg(windows)]
+diff --git a/rust/crates/nekodrop-gpui/src/live/mcp.rs b/rust/crates/nekodrop-gpui/src/live/mcp.rs
+index 81b3219..ddcd6ad 100644
+--- a/rust/crates/nekodrop-gpui/src/live/mcp.rs
++++ b/rust/crates/nekodrop-gpui/src/live/mcp.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! The desktop actor owns the permission gate. Each connection carries one
+ //! request, never a permission; revocation drops queued calls with the receiver.
+@@ -303,8 +304,8 @@ impl Access {
+                 save_text(&folder, &name, &text).map_err(|_| "report_save_failed")?;
+                 s.mcp.changes += 1;
+                 Ok(json!({"verified":true, "report":text,
+-                    "path":format!(r"%LOCALAPPDATA%\nekodrop\reports\{name}"),
+-                    "open_with":format!(r#"notepad.exe "%LOCALAPPDATA%\nekodrop\reports\{name}""#),
++                    "path":format!(r"%LOCALAPPDATA%\QingDrop\reports\{name}"),
++                    "open_with":format!(r#"notepad.exe "%LOCALAPPDATA%\QingDrop\reports\{name}""#),
+                     "next":"复制 open_with 整行，按 Win+R，粘贴后回车。记事本打开后按 Ctrl+A、Ctrl+C 复制报告。"}))
+             }
+             "repair_discovery" => {
+@@ -671,7 +672,7 @@ pub(super) async fn exercise(
+     assert!(pending["question"].is_string());
+     let brief = parse(call("prepare_feedback",json!({"kind":"group","github_answer":"no"})));
+     let file = parse(call("save_report",json!({})));
+-    assert!(file["path"].as_str().unwrap().starts_with(r"%LOCALAPPDATA%\nekodrop\reports\"));
++    assert!(file["path"].as_str().unwrap().starts_with(r"%LOCALAPPDATA%\QingDrop\reports\"));
+     assert!(file["path"].as_str().unwrap().ends_with(".md"));
+     let report = file["report"].as_str().unwrap();
+     assert!(report.contains("CurrentBuildNumber") && report.contains("本次会话的操作和结果"));
+diff --git a/rust/crates/nekodrop-huaweishare/src/identity.rs b/rust/crates/nekodrop-huaweishare/src/identity.rs
+index b14cb6b..d464de7 100644
+--- a/rust/crates/nekodrop-huaweishare/src/identity.rs
++++ b/rust/crates/nekodrop-huaweishare/src/identity.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-3.0-only
+ //! This PC's RSA-2048 Huawei Share identity. Phones remember it after a
+ //! transfer; it is never a credential for a phone.
+@@ -48,7 +49,7 @@ impl Identity {
+     /// The same file the Python worker used, so phones keep knowing this PC.
+     pub fn default_path() -> PathBuf {
+         let base = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
+-        base.join("nekodrop").join("huawei").join("identity.pem")
++        base.join("QingDrop").join("huawei").join("identity.pem")
+     }
+ 
+     pub fn load(path: &Path) -> io::Result<Self> {
+diff --git a/rust/crates/nekodrop-localsend/src/cli.rs b/rust/crates/nekodrop-localsend/src/cli.rs
+index 4d228d9..3231c0c 100644
+--- a/rust/crates/nekodrop-localsend/src/cli.rs
++++ b/rust/crates/nekodrop-localsend/src/cli.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ use crate::{selftest, tls::Identity, Config, Engine, DEFAULT_PORT};
+ use nekodrop_plugin_sdk::{dispatch_message, NekoDropPlugin, PluginContext, PluginLaunchOptions};
+@@ -119,7 +120,7 @@ async fn run_async(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Erro
+         env::var_os("LOCALAPPDATA")
+             .map(PathBuf::from)
+             .unwrap_or_else(|| home.join(".local/share"))
+-            .join("nekodrop")
++            .join("QingDrop")
+     } else {
+         opts.data_folder.into()
+     };
+diff --git a/rust/crates/nekodrop-media/src/preview.rs b/rust/crates/nekodrop-media/src/preview.rs
+index ca2cf0b..6b8e938 100644
+--- a/rust/crates/nekodrop-media/src/preview.rs
++++ b/rust/crates/nekodrop-media/src/preview.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! PR #510 / #514 bounded 2 MiB streaming thumbnail fetch + YouTube oEmbed / Bilibili OpenGraph
+ //! preview extraction (`MediaHelper.cs`).
+@@ -242,7 +243,7 @@ async fn fetch_youtube_title(client: &reqwest::Client, video_id: &str) -> Option
+ }
+ 
+ async fn fetch_youtube_thumb_16x9(client: &reqwest::Client, video_id: &str) -> Option<PathBuf> {
+-    let dir = std::env::temp_dir().join("nekodrop-previews");
++    let dir = std::env::temp_dir().join("qingdrop-previews");
+     std::fs::create_dir_all(&dir).ok()?;
+     let target = dir.join(format!("yt16x9-{video_id}.jpg"));
+     if target
+@@ -414,7 +415,7 @@ async fn download_preview_image(
+     file_name: &str,
+     referer: &str,
+ ) -> Option<PathBuf> {
+-    let dir = std::env::temp_dir().join("nekodrop-previews");
++    let dir = std::env::temp_dir().join("qingdrop-previews");
+     std::fs::create_dir_all(&dir).ok()?;
+     let target = dir.join(file_name);
+     if target
+@@ -495,7 +496,7 @@ fn thumbnail_once(path: &Path, video: bool) -> Option<PathBuf> {
+         image::ImageFormat::Png => "png",
+         _ => return None,
+     };
+-    let dir = std::env::temp_dir().join("nekodrop-previews");
++    let dir = std::env::temp_dir().join("qingdrop-previews");
+     std::fs::create_dir_all(&dir).ok()?;
+     // Not every protocol has an AirDrop FileIcon to trigger cache maintenance.
+     // Bound our own generated stills without touching received media.
+diff --git a/rust/crates/nekodrop-xiaomi/src/lyra/runner.rs b/rust/crates/nekodrop-xiaomi/src/lyra/runner.rs
+index 3aa55fa..ac284d6 100644
+--- a/rust/crates/nekodrop-xiaomi/src/lyra/runner.rs
++++ b/rust/crates/nekodrop-xiaomi/src/lyra/runner.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ use super::*;
+ use mdns_sd::{IfKind, ServiceDaemon, ServiceEvent};
+@@ -112,7 +113,7 @@ fn browse(mdns: &ServiceDaemon, local: Ipv4Addr, prefix: u8, seen: mpsc::Sender<
+ }
+ fn load(rx: bool) -> Result<Account> {
+     let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA missing")?)
+-        .join("nekodrop");
++        .join("QingDrop");
+     if rx && root.join("xiaomi-account-receive/device.json").is_file() {
+         let a = Account::load(root.join("xiaomi-account-receive"))?;
+         ensure(a.kind == 21, "invalid receiver identity")?;

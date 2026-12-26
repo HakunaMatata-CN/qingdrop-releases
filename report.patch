@@ -1,0 +1,164 @@
+diff --git a/installer/report.ps1 b/installer/report.ps1
+index a2ae528..c71c7bb 100644
+--- a/installer/report.ps1
++++ b/installer/report.ps1
+@@ -1,12 +1,13 @@
+-﻿# nekodrop diagnostic report: everything a bug report needs, in one file.
++﻿# QingDrop: modified 2026-12-27 to diagnose the independent Windows client and shared service.
++# nekodrop diagnostic report: everything a bug report needs, in one file.
+ # Start menu -> "nekodrop - diagnostic report", the tray menu, or run this.
+ # Needs administrator rights (the service's logs and the driver state are
+ # readable by administrators only); it asks for them itself.
+ #
+ # Writes two files to the Desktop:
+-#   nekodrop-report-<time>.md   summary, bring-up checklist, system, card,
++#   nekodrop-report-QingDrop-<time>.md   summary, bring-up checklist, system, card,
+ #                               network, key log lines (paste into an issue)
+-#   nekodrop-logs-<time>.txt    the full logs (attach to the issue)
++#   nekodrop-logs-QingDrop-<time>.txt    the full logs (attach to the issue)
+ # SSIDs, MAC addresses, private IP addresses, the user name and the computer
+ # name are replaced by placeholders. Nothing is sent anywhere.
+ #
+@@ -273,7 +274,7 @@ function Get-AirDropWorkerStatus($workers) {
+   $unknown = $false
+   foreach ($worker in $workers) {
+     if ($worker.Name -eq 'nekodrop-airdrop.exe') { return 'running (standalone)' }
+-    if ($worker.Name -ne 'nekodrop-engine.exe') { continue }
++    if ($worker.Name -ne 'qingdrop-engine.exe') { continue }
+     $cmd = [string]$worker.CommandLine
+     if ($cmd -notmatch '^\s*(?:"[^"]+"|\S+)\s+("[^"]*"|\S+)(?:\s|$)') { $unknown = $true; continue }
+     if ($Matches[1].Trim('"') -eq 'airdrop') { return 'running (unified)' }
+@@ -473,7 +474,7 @@ function Test-NekoDropFirewallProgram([string]$program, [string]$installDir) {
+   $expanded = [Environment]::ExpandEnvironmentVariables($program.Trim().Trim('"')).Replace('/', '\')
+   $root = [Environment]::ExpandEnvironmentVariables($installDir.Trim().Trim('"')).Replace('/', '\').TrimEnd('\')
+   if ($root.Length -le 3) { return $false }
+-  foreach ($rel in 'nekodrop-engine.exe', 'nekodrop-airdrop.exe', 'python\python.exe', 'NekoDrop.exe', 'awdld.exe', 'nekodrop-service-rs.exe', 'NekoDropService.exe') {
++  foreach ($rel in 'qingdrop-engine.exe', 'nekodrop-gpui.exe', 'nekodrop-engine.exe', 'nekodrop-airdrop.exe', 'python\python.exe', 'NekoDrop.exe', 'awdld.exe', 'nekodrop-service-rs.exe', 'NekoDropService.exe') {
+     if ($expanded.Equals("$root\$rel", [StringComparison]::OrdinalIgnoreCase)) { return $true }
+   }
+   return $false
+@@ -495,11 +496,13 @@ function Get-FirewallBlockWarning($rules, [string]$installDir) {
+ 
+ if ($SelfTest) {
+   $fail = @()
+-  $unified = 'nekodrop-engine.exe'
+-  $svcOnly = [pscustomobject]@{Name=$unified;CommandLine='"C:\Program Files\nekodrop\nekodrop-engine.exe" service --name airdrop'}
+-  $air = [pscustomobject]@{Name=$unified;CommandLine='"C:\Program Files\nekodrop\nekodrop-engine.exe" "airdrop" --name private'}
++  $unified = 'qingdrop-engine.exe'
++  $svcOnly = [pscustomobject]@{Name=$unified;CommandLine='"C:\Program Files\QingDrop\qingdrop-engine.exe" service --name airdrop'}
++  $air = [pscustomobject]@{Name=$unified;CommandLine='"C:\Program Files\QingDrop\qingdrop-engine.exe" "airdrop" --name private'}
+   $legacy = [pscustomobject]@{Name='nekodrop-airdrop.exe'}
+-  $other = [pscustomobject]@{Name=$unified;CommandLine='nekodrop-engine.exe mta --name airdrop'}
++  $other = [pscustomobject]@{Name=$unified;CommandLine='qingdrop-engine.exe mta --name airdrop'}
++  $original = [pscustomobject]@{Name='nekodrop-engine.exe';CommandLine='nekodrop-engine.exe airdrop'}
++  if ((Get-AirDropWorkerStatus @($original)) -ne 'not running') { $fail += 'reported the original client' }
+   $hidden = [pscustomobject]@{Name=$unified;CommandLine=$null}
+   if ((Get-AirDropWorkerStatus @($svcOnly,$other)) -ne 'not running') { $fail += 'service or mta counted as AirDrop' }
+   if ((Get-AirDropWorkerStatus @($svcOnly,$air)) -ne 'running (unified)') { $fail += 'unified AirDrop missing' }
+@@ -725,6 +728,10 @@ if ($SelfTest) {
+   if ((Get-TransmitRow @('2026-11-21 10:00:10 radio: 10:00:10.000 radio: tx: 0 submitted, 0 done, 0 failed; unicast: 0 resent, 0 given up, 0 waiting, 0 dropped; rate step 0 (0 up, 0 down); BA answers 0; 22 held (passive channel)')) -notmatch '^\| Transmitting \| FAIL \|') { $fail += 'passive-channel transmit row must stay FAIL' }
+   if ((Get-TransmitRow @('2026-12-04 19:00:00 radio: ready on channel 149')) -ne '| Transmitting | ? | no tx statistics yet |') { $fail += 'transmit row without counters must stay ?' }
+   # Firewall Block rules targeting nekodrop executables (#277).
++  $clientDir = 'C:\Program Files\QingDropDesktop'
++  foreach ($client in 'qingdrop-engine.exe', 'nekodrop-gpui.exe') {
++    if (-not (Test-NekoDropFirewallProgram "$clientDir\$client" $clientDir)) { $fail += "missing client firewall program: $client" }
++  }
+   $fwDir = 'C:\Program Files\nekodrop'
+   $fwRules = @(
+     [pscustomobject]@{ DisplayName = 'Python'; Action = 'Block'; Enabled = 'True'; Direction = 'Inbound'; Profile = 'Public'; Program = 'C:\Program Files\nekodrop\python\python.exe' },
+@@ -817,7 +824,7 @@ if (-not $isAdmin) {
+              "-UserData `"$env:LOCALAPPDATA`" -UserName `"$env:USERNAME`""
+   if ($NoOpen) { $argLine += ' -NoOpen' }
+   try { Start-Process powershell.exe -ArgumentList $argLine -Verb RunAs | Out-Null }
+-  catch { Write-Host 'nekodrop: the diagnostic report needs administrator rights.' }
++  catch { Write-Host 'QingDrop: the diagnostic report needs administrator rights.' }
+   exit
+ }
+ if (-not $OutDir) { $OutDir = [Environment]::GetFolderPath('Desktop') }
+@@ -831,12 +838,12 @@ New-Item -ItemType Directory -Force $OutDir | Out-Null
+ 
+ $state = Join-Path $env:ProgramData 'nekodrop'
+ $app = $PSScriptRoot
+-# Downloaded on its own (for an older nekodrop): the installed copy's folder.
+-if (-not ((Test-Path (Join-Path $app 'nekodrop-engine.exe')) -or (Test-Path (Join-Path $app 'nekodrop-service-rs.exe')) -or (Test-Path (Join-Path $app 'NekoDropService.exe')))) { $app = Join-Path $env:ProgramFiles 'nekodrop' }
++# Never fall back to the original installation when the collector runs separately.
++if (-not (Test-Path -LiteralPath (Join-Path $app 'nekodrop-gpui.exe') -PathType Leaf)) { $app = Join-Path $env:ProgramFiles 'QingDropDesktop' }
+ $stamp = Get-Date -Format 'yyyyMMdd-HHmm'
+-$reportPath = Join-Path $OutDir "nekodrop-report-$stamp.md"
+-$logsPath = Join-Path $OutDir "nekodrop-logs-$stamp.txt"
+-Write-Host 'nekodrop: collecting the diagnostic report...'
++$reportPath = Join-Path $OutDir "nekodrop-report-QingDrop-$stamp.md"
++$logsPath = Join-Path $OutDir "nekodrop-logs-QingDrop-$stamp.txt"
++Write-Host 'QingDrop: collecting the diagnostic report...'
+ 
+ # ---------------------------------------------------------------- helpers
+ function Read-Tail([string]$path, [int]$n) {
+@@ -864,10 +871,10 @@ function Run-Netsh([string[]]$netshArgs) {
+ 
+ # Service log, the rotated copy first (oldest lines first).
+ $serviceLog = @(Read-All (Join-Path $state 'service.log.1')) + @(Read-All (Join-Path $state 'service.log'))
+-$engineDir = Join-Path $UserData 'nekodrop'
++$engineDir = Join-Path $UserData 'QingDrop'
+ $engineLog = @(Read-All (Join-Path $engineDir 'engine.log.old')) + @(Read-All (Join-Path $engineDir 'engine.log'))
+ $appleIdLog = Read-All (Join-Path $engineDir 'appleid\appleid.log')
+-$installLog = Read-All (Join-Path $state 'install.log')
++$installLog = Read-All (Join-Path (Join-Path $env:ProgramData 'QingDropDesktop') 'install.log')
+ $restoreLog = Read-All (Join-Path $state 'restore.log')
+ 
+ # --------------------------------------------------------------- redaction
+@@ -919,10 +926,9 @@ $cpu = Try-Get { (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
+ $dg = Try-Get { Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard }
+ $svc = Get-Service NekoDropService -ErrorAction SilentlyContinue
+ $svcStart = Try-Get { (Get-CimInstance Win32_Service -Filter "Name='NekoDropService'").StartMode }
+-$exe = @((Join-Path $app 'nekodrop-engine.exe'), (Join-Path $app 'nekodrop-service-rs.exe'), (Join-Path $app 'NekoDropService.exe')) | Where-Object { Test-Path $_ } | Select-Object -First 1
+-if (-not $exe) { $exe = Join-Path $app 'nekodrop-engine.exe' }
+-$version = Try-Get { (Get-Item (Join-Path $app 'nekodrop.exe')).VersionInfo.ProductVersion }
+-if (-not $version) { $version = Try-Get { (Get-Item $exe).VersionInfo.ProductVersion } }
++$exe = Join-Path $app 'qingdrop-engine.exe'
++$version = Try-Get { (Get-Item -LiteralPath (Join-Path $app 'nekodrop-gpui.exe')).VersionInfo.ProductVersion }
++if (-not $version) { $version = Try-Get { (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion } }
+ $config = Try-Get { Get-Content (Join-Path $state 'service.json') -Raw | ConvertFrom-Json }
+ # Every present device once: the supported card and the other wireless cards
+ # below both come from it.
+@@ -986,12 +992,12 @@ function Wireless-Summary($dev) {
+   $hw = if ($c.Bus -and $c.HardwareId -and $c.HardwareId -ne $c.Bus) { "$($c.Bus)\$($c.HardwareId)" } else { $c.HardwareId }
+   return "$(Dev-Name $dev) (``$(Redact $hw)``): $($c.Chip), $($c.Status)"
+ }
+-$procs = @('nekodrop-radio', 'nekodrop-radio-iwm', 'nekodrop-radio-rtl', 'nekodrop-radio-rtw89', 'nekodrop-radio-qca', 'nekodrop-radio-mt', 'nekodrop-radio-mtk', 'awdld', 'nekodrop', 'nekodrop-service-rs', 'NekoDropService') | ForEach-Object {
++$procs = @('nekodrop-radio', 'nekodrop-radio-iwm', 'nekodrop-radio-rtl', 'nekodrop-radio-rtw89', 'nekodrop-radio-qca', 'nekodrop-radio-mt', 'nekodrop-radio-mtk', 'awdld', 'nekodrop-gpui', 'nekodrop-service-rs', 'NekoDropService') | ForEach-Object {
+   $p = Get-Process $_ -ErrorAction SilentlyContinue
+   if ($p) { "$_ (running)" } else { "$_ (not running)" }
+ }
+ $engineStatus = try {
+-  $workers = @(Get-CimInstance Win32_Process -Filter "Name='nekodrop-airdrop.exe' OR Name='nekodrop-engine.exe'" -Property Name,CommandLine -ErrorAction Stop)
++  $workers = @(Get-CimInstance Win32_Process -Filter "Name='qingdrop-engine.exe'" -Property Name,CommandLine -ErrorAction Stop)
+   Get-AirDropWorkerStatus $workers
+ } catch { 'unknown (process query failed)' }
+ 
+@@ -1024,13 +1030,13 @@ function Stage([string]$name, [string]$ok, [string]$bad, [string]$skipIf = '') {
+ $sb = New-Object System.Text.StringBuilder
+ function W([string]$s = '') { [void]$sb.AppendLine($s) }
+ 
+-W '# nekodrop diagnostic report'
++W '# QingDrop (nekodrop) diagnostic report'
+ W ''
+ W "Generated $(Get-Date -Format 'yyyy-MM-dd HH:mm'). SSIDs, MAC and IP addresses, the user and computer names are replaced by placeholders; please look it over before posting."
+ W ''
+ W '## Summary'
+ W ''
+-W "- nekodrop: $(if ($version) { $version } else { 'not found at ' + (Redact $app) })"
++W "- QingDrop: $(if ($version) { $version } else { 'not found at ' + (Redact $app) })"
+ W "- Windows: $(if ($os) { $os.Caption }) $(if ($cv) { $cv.DisplayVersion }) (build $(if ($cv) { "$($cv.CurrentBuild).$($cv.UBR)" }))"
+ W "- Service: $(if ($svc) { "$($svc.Status), start $svcStart" } else { 'not installed' }); mode $(if ($config) { $config.Mode } else { '?' })"
+ # Without a supported card, say which card is there and why it is not (#16).
+@@ -1397,8 +1403,8 @@ foreach ($part in @(
+ }
+ [IO.File]::WriteAllText($logsPath, $full.ToString(), (New-Object System.Text.UTF8Encoding($false)))
+ 
+-Write-Host "nekodrop: report written to $reportPath"
+-Write-Host "nekodrop: full logs written to $logsPath"
++Write-Host "QingDrop: report written to $reportPath"
++Write-Host "QingDrop: full logs written to $logsPath"
+ if (-not $NoOpen) {
+   try { Set-Clipboard -Value $report } catch { }
+   Start-Process notepad.exe -ArgumentList "`"$reportPath`""

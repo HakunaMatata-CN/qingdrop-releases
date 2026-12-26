@@ -1,0 +1,58 @@
+diff --git a/rust/crates/nekodrop-desktop/src/desktop.rs b/rust/crates/nekodrop-desktop/src/desktop.rs
+index 06b7211aac9d7ac4d0e682ab841fa6bd0eb17c04..a0002a036a0295858d1c9cc5515bc0a56c5c4867 100644
+--- a/rust/crates/nekodrop-desktop/src/desktop.rs
++++ b/rust/crates/nekodrop-desktop/src/desktop.rs
+@@ -1,3 +1,4 @@
++// QingDrop, modified 2026-12-27 for isolated Windows notification links. See GPUI.md.
+ use nekodrop_core::{l10n::L, runtime::CoreRuntime};
+ use nekodrop_win_shell::{clipboard, single_instance::*};
+ use serde_json::{json, Value};
+@@ -313,7 +314,7 @@ fn activate(app: &AppHandle, args: Vec<String>) {
+     }
+     if let Some(uri) = args
+         .first()
+-        .filter(|s| s.starts_with("nekodrop:"))
++        .filter(|s| s.starts_with("qingdrop:"))
+         .and_then(|s| tauri::Url::parse(s).ok())
+     {
+         let params: HashMap<_, _> = uri.query_pairs().into_owned().collect();
+diff --git a/rust/crates/nekodrop-desktop/src/desktop/notifications.rs b/rust/crates/nekodrop-desktop/src/desktop/notifications.rs
+index 5076fb84bb37c20644d81efde0eca4b354a0d213..3734f8365676e5e8879fb84aa5489602d5ab3938 100644
+--- a/rust/crates/nekodrop-desktop/src/desktop/notifications.rs
++++ b/rust/crates/nekodrop-desktop/src/desktop/notifications.rs
+@@ -1,3 +1,4 @@
++// QingDrop, modified 2026-12-27 for isolated Windows notification links. See GPUI.md.
+ // QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! Transfer notification policy. Keep activation IDs tied to the saved record,
+@@ -248,8 +249,8 @@ mod tests {
+             "%20%23.jpg",
+             "A &amp; B",
+             "b23.tv/example",
+-            "nekodrop:openurl?id=row",
+-            "nekodrop:copy?id=row",
++            "qingdrop:openurl?id=row",
++            "qingdrop:copy?id=row",
+         ] {
+             assert!(xml.contains(value), "{xml}");
+         }
+@@ -259,7 +260,7 @@ mod tests {
+             dir.path().into(),
+             LinkPreview::default(),
+         ));
+-        assert!(fallback.contains("https://b23.tv/example") && fallback.contains("openurl?id=row"));
++        assert!(fallback.contains("https://b23.tv/example") && fallback.contains("qingdrop:openurl?id=row"));
+         std::fs::write(&path, "[InternetShortcut]\nURL=file:///C:/secret").unwrap();
+         assert!(link(&msg, &row.paths, true).is_empty());
+     }
+@@ -286,8 +287,8 @@ mod tests {
+             build_toast_xml(&payload(&row, "offer".into(), dir.path().into(), preview));
+         assert!(
+             xml.contains("placement=\"hero\"")
+-                && xml.contains("copy?id=row")
+-                && xml.contains("folder?path=")
++                && xml.contains("qingdrop:copy?id=row")
++                && xml.contains("qingdrop:folder?path=")
+         );
+         assert!(!xml.contains("openurl"));
+         row.paths.pop();
