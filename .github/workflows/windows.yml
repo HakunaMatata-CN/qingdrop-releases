@@ -55,7 +55,7 @@ jobs:
           persist-credentials: false
       - run: python Prepare.py Test ${{ matrix.release.version }} ${{ matrix.release.sha }}
       - run: choco install innosetup --no-progress -y
-      - run: ./CompareCheck.ps1 -Version ${{ matrix.release.version }} -Preflight
+      - run: ./DesktopCheck.ps1
       - run: ./TestUnlock.ps1
       - uses: actions/setup-node@v4
         with:
@@ -74,7 +74,7 @@ jobs:
       fail-fast: false
       matrix:
         release: ${{ fromJSON(needs.resolve.outputs.matrix) }}
-        task: [Compare, Build]
+        task: [Build]
     name: ${{ matrix.task }} ${{ matrix.release.version }}
     steps:
       - run: git config --global core.autocrlf false
