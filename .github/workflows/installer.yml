@@ -1,0 +1,24 @@
+name: Windows setup checks
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['setup/**', '.github/workflows/installer.yml']
+permissions:
+  contents: read
+jobs:
+  verify-setup:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check registry selection, wizard startup and cancellation
+        working-directory: setup
+        run: |
+          python package --fixture
+          if ($LASTEXITCODE) { throw 'Could not create a local test fixture' }
+          go test -count=1 -timeout=2m -v .
+          if ($LASTEXITCODE) { throw 'Launcher tests failed' }
+          go vet .
