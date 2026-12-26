@@ -1,0 +1,104 @@
+{
+  "schemaVersion": 3,
+  "id": "qingdrop",
+  "kind": "theme",
+  "name": {
+    "zh": "轻传",
+    "en": "QingDrop"
+  },
+  "description": {
+    "zh": "轻投桌面端的浅色与深色外观，适用于 NekoDrop。",
+    "en": "Light and dark QingCast desktop colors for NekoDrop."
+  },
+  "author": "轻系列",
+  "version": "3.6.5",
+  "base": "fluent",
+  "mode": "auto",
+  "chrome": {
+    "titleBar": "windows",
+    "backdrop": "solid",
+    "corners": "round"
+  },
+  "geometry": {
+    "cardRadius": 10,
+    "buttonRadius": 8,
+    "popupRadius": 10
+  },
+  "layout": {
+    "rail": "top",
+    "header": "top",
+    "sections": [
+      "nearby",
+      "files",
+      "recent"
+    ],
+    "gridColumns": "auto",
+    "density": "comfortable"
+  },
+  "accent": {
+    "light": "#185D9A",
+    "lightOn": "#F6FAFF",
+    "dark": "#94C6F8",
+    "darkOn": "#132941"
+  },
+  "swatch": {
+    "light": "#185D9A",
+    "dark": "#94C6F8"
+  },
+  "light": {
+    "colors": {
+      "Window": "#E3E8EE",
+      "MicaSolid": "#E3E8EE",
+      "Card": "#F1F4F7",
+      "CardHover": "#DBE6F1",
+      "DialogSurface": "#F1F4F7",
+      "FloatPillBg": "#F1F4F7",
+      "FloatCardBg": "#F1F4F7",
+      "RadarBg": "#E9EEF3",
+      "Text": "#1F2D3D",
+      "Text2": "#526477",
+      "Text3": "#606F7F",
+      "Border": "#D2DAE3",
+      "BorderStrong": "#B6C6D8",
+      "Accent": "#185D9A",
+      "OnAccent": "#F6FAFF",
+      "AccentSubtle": "#DBE8F5",
+      "BubbleFrame": "#185D9A",
+      "Asking": "#185D9A",
+      "Sending": "#185D9A",
+      "Success": "#226250",
+      "Error": "#9D3738",
+      "Failed": "#9D3738",
+      "Declined": "#526477",
+      "SuccessBg": "#DCECE7"
+    }
+  },
+  "dark": {
+    "colors": {
+      "Window": "#1E242D",
+      "MicaSolid": "#1E242D",
+      "Card": "#29313C",
+      "CardHover": "#36485B",
+      "DialogSurface": "#29313C",
+      "FloatPillBg": "#29313C",
+      "FloatCardBg": "#29313C",
+      "RadarBg": "#303A46",
+      "Text": "#E2E8F0",
+      "Text2": "#B0BCCD",
+      "Text3": "#A4B0C0",
+      "Border": "#394350",
+      "BorderStrong": "#53667C",
+      "Accent": "#94C6F8",
+      "OnAccent": "#132941",
+      "AccentSubtle": "#334556",
+      "BubbleFrame": "#94C6F8",
+      "Asking": "#94C6F8",
+      "Sending": "#94C6F8",
+      "Success": "#85D3AE",
+      "Error": "#F39E9E",
+      "Failed": "#F39E9E",
+      "Declined": "#B0BCCD",
+      "SuccessBg": "#253F3C"
+    }
+  }
+}
