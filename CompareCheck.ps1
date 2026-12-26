@@ -167,6 +167,13 @@ try {
     }
     Assert-HostUnchanged
     Invoke-Fixture 'existing-comparison' -Reject
+    (Get-Item -LiteralPath $target).IsReadOnly = $true
+    $blocked = Start-Process -FilePath "$maintenance\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+    if (!(Test-Path -LiteralPath "$maintenance\unins000.exe") -or !(Test-Path -LiteralPath $target) -or !(Test-Path -LiteralPath "$mock\Owner")) {
+        throw 'Read-only payload must keep its uninstall entry'
+    }
+    (Get-Item -LiteralPath $target).IsReadOnly = $false
+    Write-Host 'PASS readonly-retry'
     Invoke-Fixture 'remove-only-owned-client' -Uninstall
     if (Test-Path -LiteralPath $target) { throw 'Owned comparison client was not removed' }
     Assert-CleanUninstall

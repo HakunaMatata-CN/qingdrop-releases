@@ -232,7 +232,10 @@ begin
     Log('The file no longer matches this comparison build. Preserving it.');
     Exit;
   end;
-  if not DeleteFile(Target) then Log('Could not remove the comparison client.');
+  if not DeleteFile(Target) then begin
+    Log('Could not remove the comparison client.');
+    SuppressibleMsgBox('轻传程序文件仍被占用。请退出程序后检查以下文件，保留原版的 nekodrop.exe：' + #13#10 + Target, mbError, MB_OK, IDOK);
+  end;
 end;
 
 procedure DeinitializeSetup();
@@ -240,14 +243,26 @@ begin
   if CreatedClient and not FinishedInstall then RemoveOwnedClient(HostDir);
 end;
 
-#ifndef CompareFixture
 function InitializeUninstall(): Boolean;
+var
+  Location, Target: String;
 begin
+  Result := True;
+  if RegQueryStringValue(Hive, OwnerKey, 'Host', Location) then begin
+    Target := Location + '\{#ClientFile}';
+    if HostFolderValid(Location) and OurPayload(Target) then
+      if (Attributes(Target) and 1) <> 0 then begin
+        SuppressibleMsgBox('轻传程序文件为只读，请解除只读后重试。', mbError, MB_OK, IDOK);
+        Result := False;
+        Exit;
+      end;
+  end;
+#ifndef CompareFixture
   Result := not CheckForMutexes('Global\nekodrop-ui,Local\nekodrop-ui');
   if not Result then
     SuppressibleMsgBox('请先从托盘退出轻传或 NekoDrop，再卸载对照版。', mbError, MB_OK, IDOK);
-end;
 #endif
+end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var

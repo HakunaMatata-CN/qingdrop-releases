@@ -67,6 +67,11 @@ try {
                 Confirm-Unlock 'download.zip' $false
                 Remove-Item -LiteralPath 'QingDrop-Test.pfx'
                 Confirm-Unlock 'download.zip' $false
+                # Finally verify recovery after replacing the missing key. A negative
+                # test must not supply the exit code of the Actions pwsh wrapper.
+                Copy-Item -LiteralPath 'fixture.pfx' -Destination 'QingDrop-Test.pfx'
+                Confirm-Unlock 'download.zip' $true
+                Remove-Item -LiteralPath $name
                 Write-Host "$shell / $variant passed."
             }
         }

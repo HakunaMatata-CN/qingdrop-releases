@@ -74,6 +74,8 @@ class VersionFixture { public static int Main() { return 98; } }
 New-Item -ItemType Directory -Path $dir | Out-Null
 try {
     Copy-Item -LiteralPath $ClientPath -Destination $testExe
+    # Transport selftests launch the matching engine. It is NOT installed by the comparison package.
+    Copy-Item -LiteralPath (Join-Path $SourceRoot 'rust/target/release/nekodrop-engine.exe') -Destination $dir
     $available = (Invoke-CompareProbe -Parameters @('--list-selftests')) -split '\r?\n'
     if ($available.Count -lt 30 -or '--theme-selftest' -notin $available -or
         '--tray-glyph-selftest' -notin $available) { throw 'Unexpected self-test inventory' }

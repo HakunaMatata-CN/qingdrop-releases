@@ -13,3 +13,8 @@ try {
 } finally { Pop-Location }
 cargo test --manifest-path rust/Cargo.toml --locked --workspace
 if ($LASTEXITCODE) { throw 'Workspace tests' }
+Set-Location $PSScriptRoot
+python -c "import Prepare as p; p.apply('compare.patch',p.EXTRA); p.git('diff','--cached','--check')"
+if ($LASTEXITCODE) { throw 'Comparison UI patch' }
+cargo test --manifest-path U/rust/Cargo.toml --locked -p nekodrop-gpui -p nekodrop-win-shell
+if ($LASTEXITCODE) { throw 'Comparison frontend and shared mutex tests' }

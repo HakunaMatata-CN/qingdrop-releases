@@ -15,7 +15,7 @@ try {
 } finally { Pop-Location }
 Push-Location U/rust
 try {
-    cargo.exe build --release --locked -p nekodrop-gpui
+    cargo.exe build --release --locked -p nekodrop-gpui -p nekodrop-engine
     if ($LASTEXITCODE) { throw 'Comparison UI compilation failed' }
 } finally { Pop-Location }
 New-Item -Path compare-stage -ItemType Directory -Force | Out-Null
