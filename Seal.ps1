@@ -17,14 +17,24 @@ if ((Get-Content "$exe.sha256" -Raw).Trim() -cne "$hash  $stem.exe") { throw 'In
 轻传 Windows $($release.version)  ·  内部测试包，未签名，未经正式发布
 
 $guide
-本软件基于 zheznanohana 及贡献者的 NekoDrop，属于非官方界面版。
+轻传是基于 zheznanohana 及贡献者的 NekoDrop 重做控制面板的非官方客户端。
 原项目 https://github.com/zheznanohana/nekodrop
 上游提交 $($release.sha)
 轻传源码 https://github.com/HakunaMatata-CN/qingdrop-releases
 对应源码、构建配置及许可证请见 source.zip。
 "@ | Set-Content -LiteralPath '测试说明.txt' -Encoding utf8BOM
 $zip = "$stem.zip"
-Compress-Archive -LiteralPath @($exe,"$exe.sha256",'测试说明.txt','source.zip','LICENSE','GPUI.md','resolved.json') -DestinationPath $zip -CompressionLevel NoCompression
+$inputs = @($exe,"$exe.sha256",'测试说明.txt','source.zip','LICENSE','GPUI.md','resolved.json')
+if ($env:GITHUB_ACTIONS -eq 'true' -and !(Test-Path -LiteralPath './previews')) {
+    & ./Capture.ps1
+    if (Test-Path -LiteralPath './previews') {
+        foreach ($view in 'send','receive','history','settings') {
+            $picture = "./previews/$view.png"
+            if (Test-Path -LiteralPath $picture -PathType Leaf) { $inputs += $picture }
+        }
+    }
+}
+Compress-Archive -LiteralPath $inputs -DestinationPath $zip -CompressionLevel NoCompression
 $ssl=(Get-Command openssl.exe -ErrorAction SilentlyContinue).Source
 if (!$ssl) { $ssl='C:/Program Files/Git/usr/bin/openssl.exe' }
 New-Item -ItemType Directory -Path sealed | Out-Null

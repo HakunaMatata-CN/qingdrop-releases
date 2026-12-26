@@ -1,0 +1,2160 @@
+diff --git a/rust/crates/nekodrop-gpui/src/cast_receive.rs b/rust/crates/nekodrop-gpui/src/cast_receive.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..52969a089ce2d79de4ad2a75d1325440b2b0acce
+--- /dev/null
++++ b/rust/crates/nekodrop-gpui/src/cast_receive.rs
+@@ -0,0 +1,359 @@
++// SPDX-License-Identifier: GPL-2.0-only
++// QingDrop, 2026-12-27. Receive controls for the Qing series desktop panel.
++// All mutations use the same settings keys and request actions as upstream.
++use super::*;
++use desk::{btn, card, heading, line, tr};
++use nekodrop_core::history::TransferRecord;
++use nearby::field;
++use serde_json::{Value, json};
++
++const BASE: usize = 6_700_000;
++const GAP: f32 = 12.;
++const IDENTITY_H: f32 = 104.;
++const FOLDER_H: f32 = 140.;
++const CHANNELS_H: f32 = 148.;
++const ROUTE_H: f32 = 42.;
++
++// The module list and the user's opt-in are separate. An absent module must
++// never be activated simply because its worker appeared in the last snapshot.
++const ROUTES: [(usize, &str, &str); 6] = [
++    (1, "localsend", "LocalSend"),
++    (2, "quickshare", "Quick Share"),
++    (3, "huaweishare", "Huawei Share"),
++    (4, "xiaomi", "Xiaomi Share"),
++    (5, "mta", "MTA"),
++    (preferences::MTA_V1_OPTION, "mtav1", "MTA v1"),
++];
++
++fn name_patch(current: &str, draft: &str) -> Option<Value> {
++    let name = draft.trim();
++    if name.is_empty() || name == current || name.chars().count() > 64 {
++        return None;
++    }
++    Some(json!({"DeviceName":name, "DeviceNameFromPc":null}))
++}
++
++fn offer_detail(ask: &Value) -> String {
++    let what = field(ask, "wants");
++    let bytes = ask["totalBytes"].as_u64().unwrap_or_default();
++    if bytes == 0 {
++        what.to_owned()
++    } else {
++        format!("{}  ·  {}", what, TransferRecord::format_bytes(bytes))
++    }
++}
++
++fn transfer_bar(ask: &Value) -> Option<f32> {
++    if ask["receiving"] != true || ask["receiveProgressKnown"] == false {
++        return None;
++    }
++    ask["progress"].as_f64().map(|p| p.clamp(0., 1.) as f32)
++}
++
++impl Ui {
++    /// Render every incoming offer separately, including requests from linked
++    /// devices. The request id, never the sender's name, identifies the reply.
++    fn receive_offers(&self, mut body: Div, win: &Window, cx: &mut Context<Self>) -> (Div, f32) {
++        let mut top = 0.;
++        for (i, peer) in self.state.devices.iter().enumerate() {
++            let ask = &peer["ask"];
++            let request = field(ask, "id");
++            if request.is_empty() {
++                continue;
++            }
++            let sender = match field(ask, "sender") {
++                "" => field(peer, "name"),
++                name => name,
++            };
++            let source = match field(peer, "protocolLabel") {
++                "" => sender.to_owned(),
++                protocol => format!("{sender}  ·  {protocol}"),
++            };
++            let receiving = ask["receiving"] == true;
++            let title = wireless::fit(win, &source, if receiving { 255. } else { 262. }, 15., FontWeight::SEMIBOLD);
++            let detail = offer_detail(ask);
++            let bar = transfer_bar(ask);
++            let h = if bar.is_some() { 102. } else { 88. };
++            body = body
++                .child(card(top, h))
++                .child(strong(txt(36., top + 29., 264., title, 15., INK)))
++                .child(txt(36., top + 58., 468., detail.clone(), 13., SUB)
++                    .id(("receive-detail", i))
++                    .tooltip(move |_, cx| cx.new(|_| plugin_views::BarTip(detail.clone())).into()));
++            if receiving {
++                let status = field(ask, "status").to_owned();
++                body = body.child(numeric(txt(300., top + 29., 204., status, 13., TEAL).justify_end()));
++                if let Some(pct) = bar {
++                    body = body.child(at(36., top + 80., 468., 5.).rounded_full().bg(rgb(EDGE))
++                        .child(at(0., 0., 468. * pct, 5.).rounded_full().bg(rgb(TEAL))));
++                }
++            } else {
++                for (accept, x) in [(false, 312.), (true, 412.)] {
++                    let request_id = request.to_owned();
++                    let title = if accept { tr("接收", "Accept") } else { tr("拒绝", "Decline") };
++                    body = body.child(click(btn(x, top + 12., 92., title, accept),
++                        BASE + 100 + 2 * i + usize::from(accept), cx, move |s, _, _| {
++                            if s.demo {
++                                s.fixture(if accept { 1 } else { 2 });
++                            } else {
++                                s.dispatch(live::Action::Transfer("answer_request",
++                                    json!({"requestId":request_id, "accept":accept})));
++                            }
++                        }));
++                }
++            }
++            top += h + GAP;
++        }
++        (body, top)
++    }
++
++    fn receive_identity(&self, mut body: Div, y: f32, win: &Window, cx: &mut Context<Self>) -> Div {
++        body = body.child(card(y, IDENTITY_H))
++            .child(heading(36., y + 33., 272., tr("接收文件", "Receive files")));
++        if self.desk.rename && self.edit.focus.is_some() {
++            let draft = self.edit.text.trim();
++            let valid = !draft.is_empty() && draft.chars().count() <= 64;
++            body = body.child(self.field(36., y + 54., 286., 34., pages::field_hint("set.name"), cx))
++                .child(click(btn(330., y + 54., 83., tr("取消", "Cancel"), false), BASE, cx, |s, w, _| {
++                    s.desk.rename = false;
++                    w.blur();
++                }));
++            return if valid {
++                body.child(click(btn(421., y + 54., 83., tr("保存", "Save"), true), BASE+1, cx, |s, w, _| {
++                    if let Some(patch) = name_patch(&s.name, &s.edit.text) {
++                        if s.demo {
++                            s.name = s.edit.text.trim().to_owned();
++                        } else {
++                            s.dispatch(live::Action::Settings(patch));
++                        }
++                    }
++                    s.desk.rename = false;
++                    w.blur();
++                }))
++            } else {
++                body.child(desk::disabled(421., y + 54., 83., tr("保存", "Save")))
++            };
++        }
++        let rename = btn(376., y + 16., 128., tr("修改名称", "Rename"), false);
++        body = body.child(click(rename, BASE+2, cx, |s, w, cx| {
++            s.edit.init(cx, s.name.clone());
++            s.edit.limit = Some(64);
++            s.desk.rename = true;
++            if let Some(focus) = &s.edit.focus { w.focus(focus); }
++        }));
++        let air = self.options.first() == Some(&true) && self.state.airdrop_issue.is_none()
++            && matches!(self.state.wifi["radio"].as_str(), Some("on" | "ready"));
++        let ready = !self.offline && (self.demo || self.state.protocols.iter().any(|p| p != "airdrop" || air));
++        let (status, color) = if self.state.devices.iter().any(|p| p["ask"]["receiving"] == true) {
++            (tr("接收中", "Receiving"), GREEN)
++        } else if self.state.devices.iter().any(|p| !field(&p["ask"], "id").is_empty()) {
++            (tr("待确认", "Pending"), TEAL)
++        } else if !self.demo && self.state.version == 0 {
++            (tr("准备中", "Starting"), SUB)
++        } else if ready {
++            (tr("等待接收", "Ready"), GREEN)
++        } else {
++            (tr("未就绪", "Not ready"), SUB)
++        };
++        let name = wireless::fit(win, &self.name, 340., 15., FontWeight::NORMAL);
++        body.child(txt(36., y + 72., 340., name, 15., INK))
++            .child(radar::disc(414., y + 72., 4., color))
++            .child(txt(426., y + 72., 78., status, 13., SUB))
++    }
++
++    fn receive_folder(&self, body: Div, y: f32, win: &Window, cx: &mut Context<Self>) -> Div {
++        let path = self.folder.clone();
++        let folder = wireless::fit(win, &path, 468., 14., FontWeight::NORMAL);
++        let auto = matches!(self.state.auto_accept.as_str(), "everyone" | "contacts");
++        let auto_title = if self.state.auto_accept == "contacts" {
++            tr("自动接收联系人", "Auto-accept contacts")
++        } else {
++            tr("自动接收", "Auto-accept")
++        };
++        body.child(card(y, FOLDER_H))
++            .child(heading(36., y + 33., 214., tr("保存位置", "Save location")))
++            .child(click(btn(264., y + 16., 120., tr("打开文件夹", "Open folder"), false), BASE+3, cx,
++                |s, _, cx| {
++                    if !s.demo && std::path::Path::new(&s.folder).is_dir() {
++                        cx.open_with_system(s.folder.as_ref())
++                    }
++                }))
++            .child(click(btn(392., y + 16., 112., tr("更改位置", "Change"), false), BASE+4, cx,
++                |s, w, cx| {
++                    let dialog = rfd::AsyncFileDialog::new().set_directory(&s.folder);
++                    pick_path(w, cx, dialog, true, |s, folder, _| {
++                        let path = folder.to_string_lossy().into_owned();
++                        if s.demo { s.folder = path; }
++                        else if path != s.folder { s.dispatch(live::Action::Settings(json!({"SaveFolder":path}))); }
++                    });
++                }))
++            .child(txt(36., y + 69., 468., folder, 14., INK).id("receive-folder")
++                .tooltip(move |_, cx| cx.new(|_| plugin_views::BarTip(path.clone())).into()))
++            .child(line(36., y + 89., 468.))
++            .child(txt(36., y + 114., 158., tr("按类型分类保存", "Sort by file type"), 13., INK))
++            .child(click(pages::toggle(206., y + 104., self.sort, self.still), BASE+5, cx, |s, _, _| {
++                if s.demo { s.sort = !s.sort; }
++                else { s.dispatch(live::Action::Settings(json!({"SortReceivedFiles":!s.sort}))); }
++            }))
++            .child(txt(288., y + 114., 172., auto_title, 13., INK))
++            .child(click(pages::toggle(466., y + 104., auto, self.still), BASE+6, cx, move |s, w, cx| {
++                if s.demo {
++                    s.state.auto_accept = if auto { "off" } else { "everyone" }.into();
++                } else if auto {
++                    s.dispatch(live::Action::Settings(quick::auto_patch(false)));
++                } else {
++                    confirm::open(cx, w, L::t("recv.autoAcceptAsk"), L::t("dialog.confirm"), |s, _| {
++                        s.dispatch(live::Action::Settings(quick::auto_patch(true)));
++                    });
++                }
++            }))
++    }
++
++    fn receive_air(&self, mut body: Div, cy: f32, cx: &mut Context<Self>) -> Div {
++        let wifi = &self.state.wifi;
++        body = body.child(strong(txt(36., cy, 78., "AirDrop", 13., INK)));
++        if !self.demo && (wifi["lanOnly"] == true || wifi["radio"] == "service_stopped"
++            || wifi.is_null() || self.state.airdrop_issue.is_some() || wifi["radio"] == "error") {
++            let account = self.state.airdrop_issue.is_some();
++            let (message, action, to) = if wifi["lanOnly"] == true {
++                (tr("当前仅支持局域网传输", "LAN transfers only").to_owned(), tr("查看硬件", "Hardware"), 6)
++            } else if let Some(key) = self.state.airdrop_issue {
++                (L::t(key), tr("检查账号", "Account"), 2)
++            } else if wifi["radio"] == "error" {
++                (tr("无线网卡异常", "Wireless adapter error").to_owned(), tr("查看硬件", "Hardware"), 6)
++            } else if self.state.version == 0 {
++                return body.child(txt(120., cy, 384., L::t("status.starting"), 12., SUB));
++            } else {
++                (tr("共享服务可能未启动或不兼容", "Service stopped or incompatible").to_owned(),
++                    tr("查看网络", "Network"), 1)
++            };
++            return body.child(txt(118., cy, 258., message.clone(), 12., if account { RED } else { SUB })
++                .id("receive-service").tooltip(move |_, cx| cx.new(|_| plugin_views::BarTip(message.clone())).into()))
++                .child(click(btn(384., cy - 17., 120., action, false), BASE+7, cx, move |s, w, cx| {
++                    s.navigate(Some(to), w, cx)
++                }));
++        }
++        let mode = if self.options.first() != Some(&true) { 0 }
++            else if self.options.get(10) == Some(&true) && self.state.apple_present && self.contacts { 1 }
++            else { 2 };
++        let status = if mode == 0 { L::t("pill.off") } else { quick::channel_tip(wifi, self.demo) };
++        body = body.child(txt(118., cy, 120., status, 12., SUB));
++        for (i, title) in [tr("关闭", "Off"), tr("仅联系人", "Contacts"), tr("所有人", "Everyone")].into_iter().enumerate() {
++            let x = 246. + i as f32 * 88.;
++            body = body.child(click(btn(x, cy - 17., 82., title, mode == i), BASE+8+i, cx, move |s, w, cx| {
++                if i == 1 && !s.demo && (s.options.get(10) != Some(&true) || !s.state.apple_present) {
++                    s.navigate(Some(2), w, cx);
++                } else if s.demo {
++                    if let Some(enabled) = s.options.first_mut() { *enabled = i != 0; }
++                    if i != 0 { s.contacts = i == 1; }
++                    if i == 1 { s.state.apple_present = true; }
++                } else if mode != i {
++                    s.dispatch(live::Action::Settings(receive::change(i)));
++                }
++            }));
++        }
++        body
++    }
++
++    fn receive_channels(&self, body: Div, y: f32, cx: &mut Context<Self>) -> (Div, f32) {
++        let routes: Vec<_> = ROUTES.into_iter().filter(|&(_, module, _)| {
++            self.demo || self.state.available.contains(&module)
++        }).collect();
++        let count = routes.len();
++        let expanded = count != 0 && self.desk.channels;
++        let extra = if expanded { count as f32 * ROUTE_H + 48. } else { 0. };
++        let h = CHANNELS_H + extra;
++        let body = body.child(card(y, h))
++            .child(heading(36., y + 33., 230., tr("接收通道", "Channels")))
++            .child(click(btn(376., y + 16., 128., tr("网络设置", "Network"), false), BASE+11, cx,
++                |s, w, cx| s.navigate(Some(1), w, cx)));
++        let mut body = self.receive_air(body, y + 75., cx)
++            .child(line(36., y + 98., 468.))
++            .child(strong(txt(36., y + 122., 76., tr("局域网", "LAN"), 13., INK)));
++        let names: Vec<_> = routes.iter().filter_map(|&(index, _, title)| {
++            (self.options.get(index) == Some(&true)).then_some(title)
++        }).collect();
++        let summary = if count == 0 { tr("尚未添加传输协议", "No protocols installed").to_owned() }
++            else if names.is_empty() { tr("未开启", "Off").to_owned() }
++            else { names.join("  ·  ") };
++        let label = if count == 0 { tr("添加协议", "Add protocols") }
++            else if expanded { tr("收起", "Collapse") } else { tr("管理协议", "Manage") };
++        body = body.child(txt(118., y + 122., 252., summary.clone(), 12., SUB)
++            .id("receive-routes").tooltip(move |_, cx| cx.new(|_| plugin_views::BarTip(summary.clone())).into()))
++            .child(click(btn(376., y + 105., 128., label, false), BASE+12, cx, move |s, w, cx| {
++                if count == 0 { s.navigate(Some(4), w, cx); }
++                else { s.desk.channels = !s.desk.channels; }
++            }));
++        if expanded {
++            for (i, (index, module, title)) in routes.into_iter().enumerate() {
++                let top = y + CHANNELS_H + i as f32 * ROUTE_H;
++                let enabled = self.options.get(index) == Some(&true);
++                let online = self.state.protocols.iter().any(|id| id == module || module == "xiaomi" && id == "xiaomi-lyra");
++                let status = if !enabled { tr("已关闭", "Off") }
++                    else if module == "mtav1" && self.state.wifi["mode"] == "concurrent" {
++                        tr("并发模式下不可用", "Unavailable in concurrent mode")
++                    } else if online || self.demo { tr("已就绪", "Ready") } else { tr("未就绪", "Not ready") };
++                body = body.child(line(36., top, 468.))
++                    .child(txt(36., top + 21., 154., title, 13., INK))
++                    .child(txt(198., top + 21., 254., status, 12., SUB).justify_end())
++                    .child(click(pages::toggle(466., top + 11., enabled, self.still), BASE+13+i, cx, move |s, _, _| {
++                        if s.demo {
++                            if let Some(value) = s.options.get_mut(index) { *value = !enabled; }
++                        } else if s.state.available.contains(&module) {
++                            let mut patch = json!({});
++                            patch[preferences::KEYS[index]] = json!(!enabled);
++                            s.dispatch(live::Action::Settings(patch));
++                        }
++                    }));
++            }
++            body = body.child(click(btn(240., y + h - 44., 128., tr("添加协议", "Add protocols"), false), BASE+20, cx,
++                |s, w, cx| s.navigate(Some(4), w, cx)))
++                .child(click(btn(376., y + h - 44., 128., tr("协议设置", "Details"), false), BASE+21, cx,
++                    |s, w, cx| s.navigate(Some(3), w, cx)));
++        }
++        (body, y + h)
++    }
++
++    pub(super) fn cast_receive(&mut self, win: &mut Window, cx: &mut Context<Self>) -> (Div, f32) {
++        let body = div().relative().w(px(540.)).flex_shrink_0();
++        let (body, top) = self.receive_offers(body, win, cx);
++        let body = self.receive_identity(body, top, win, cx);
++        let folder = top + IDENTITY_H + GAP;
++        let body = self.receive_folder(body, folder, win, cx);
++        let (body, h) = self.receive_channels(body, folder + FOLDER_H + GAP, cx);
++        (body.h(px(h)), h)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[::core::prelude::v1::test]
++    fn rename_keeps_the_original_limits_and_name_origin() {
++        assert_eq!(name_patch("old", "  新设备  "), Some(json!({"DeviceName":"新设备","DeviceNameFromPc":null})));
++        let long = "界".repeat(65);
++        for invalid in ["", "    ", "old", long.as_str()] {
++            assert_eq!(name_patch("old", invalid), None);
++        }
++        assert!(name_patch("", &"界".repeat(64)).is_some());
++    }
++
++    #[::core::prelude::v1::test]
++    fn pending_or_indeterminate_receives_never_show_a_fake_percentage() {
++        assert_eq!(transfer_bar(&json!({"receiving":false,"progress":0.5})), None);
++        assert_eq!(transfer_bar(&json!({"receiving":true,"receiveProgressKnown":false,"progress":0.5})), None);
++        assert_eq!(transfer_bar(&json!({"receiving":true,"progress":1.1})), Some(1.));
++        assert_eq!(transfer_bar(&json!({"receiving":true,"progress":0.45})), Some(0.45));
++    }
++
++    #[::core::prelude::v1::test]
++    fn receiver_layout_and_keys_match_the_desktop_contract() {
++        assert_eq!(IDENTITY_H + FOLDER_H + CHANNELS_H + 2. * GAP, 416.);
++        for ((index, _, _), key) in ROUTES.into_iter().zip([
++            "LocalSendOn","QuickShareOn","HuaweiShareOn","XiaomiShareOn","MtaOn","MtaV1On",
++        ]) {
++            assert_eq!(preferences::KEYS[index], key);
++        }
++    }
++}
+diff --git a/rust/crates/nekodrop-gpui/src/cast_send.rs b/rust/crates/nekodrop-gpui/src/cast_send.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..67399b74fa414847be34f2e1f3f54fba604a7b52
+--- /dev/null
++++ b/rust/crates/nekodrop-gpui/src/cast_send.rs
+@@ -0,0 +1,399 @@
++// SPDX-License-Identifier: GPL-2.0-only
++// QingDrop, 2026-12-27. QingCast-style send controls for the upstream GPUI engine.
++// A selection is intentionally separate from the command that sends the current batch.
++use super::*;
++use desk::tr;
++use live::Action;
++use nearby::field;
++use serde_json::{Value, json};
++
++const ROW: f32 = 40.;
++const VISIBLE: f32 = ROW * 2.;
++const BASE: usize = 240_000;
++
++fn eligible(p: &Value) -> bool {
++    !field(p, "id").is_empty() && p["forAsk"] != true && p["ask"].is_null()
++        && p["stale"] != true && p["unsupported"] != true && p["presence"] != "offline"
++}
++fn ready(p: &Value) -> bool {
++    eligible(p) && p["busy"] != true && p["canCancel"] != true
++}
++// Tie the selection to the discovery epoch. Never use a changing row number or display name.
++fn selection(p: &Value) -> String {
++    json!([p["protocol"], p["id"], p["generation"]]).to_string()
++}
++fn resolve<'a>(devices: &'a [Value], key: Option<&str>) -> Option<(usize, &'a Value)> {
++    let key = key?;
++    devices.iter().enumerate().find(|(_, p)| eligible(p) && selection(p) == key)
++}
++fn title(p: &Value) -> String {
++    [field(p,"name"), field(p,"model"), field(p,"address")]
++        .into_iter().find(|name| !name.trim().is_empty())
++        .unwrap_or(tr("未知设备","Unknown device")).to_owned()
++}
++fn route(p: &Value) -> String {
++    let caption = field(p, "protocolLabel");
++    if !caption.is_empty() { return caption.to_owned(); }
++    let id = field(p, "protocol");
++    if id.is_empty() { "—".to_owned() } else { id.to_owned() }
++}
++fn active(p: &Value) -> bool {
++    p["canCancel"] == true && p["ask"].is_null()
++}
++fn cancel_target(p: &Value) -> String {
++    p["rawId"].as_str().unwrap_or_else(|| field(p,"id")).to_owned()
++}
++fn file_label(path: &str) -> String {
++    if TransferHistory::is_web_url(path) {
++        return TransferHistory::short_url_label(path);
++    }
++    path.trim_end_matches(['\\','/']).rsplit(['\\','/']).next()
++        .filter(|s| !s.is_empty()).unwrap_or(path).to_owned()
++}
++fn file_height(n: usize) -> f32 {
++    match n { 0 => 68., 1 => 112., _ => 152. }
++}
++fn reveal(offset: f32, row: usize) -> f32 {
++    let start = row as f32 * ROW;
++    offset.min(start).max(start + ROW - VISIBLE).max(0.)
++}
++fn status_line(p: &Value) -> String {
++    if p["stale"] == true || p["presence"] == "offline" {
++        return tr("设备已离线","Offline").to_owned();
++    }
++    nearby::peer_status(p).into_owned()
++}
++fn banner_text(a: &Value) -> String {
++    let names = |k: &str| a[k].as_array().into_iter().flatten()
++        .filter_map(|v| v.as_str()).collect::<Vec<_>>().join(&L::t("what.join"));
++    let count = a["pendingCount"].as_u64().unwrap_or_default();
++    let sec = a["seconds"].as_u64().unwrap_or_default();
++    let sent = a["dispatchedCount"].as_u64().unwrap_or_default();
++    let pending = names("pendingNames");
++    let message = match field(a, "phase") {
++        "waiting" if sent > 0 => L::f("def.waitingPartial",&[&sent,&count,&sec,&pending]),
++        "waiting" => L::f("def.waiting",&[&count,&sec,&pending]),
++        "timeout" => L::f("def.timeout",&[&pending]),
++        _ => return names("reasons"),
++    };
++    let reasons = names("reasons");
++    if reasons.is_empty() { message } else { format!("{reasons} · {message}") }
++}
++
++impl Ui {
++    fn cast_submit(&mut self, cx: &mut Context<Self>) {
++        if self.state.files.is_empty() || self.links_ui.open() || self.plugin_peer.is_some() {
++            return;
++        }
++        let Some((_, peer)) = resolve(&self.state.devices, self.desk.selected.as_deref())
++            .filter(|(_, peer)| ready(peer)) else { return };
++        if peer["suggested"] == true {
++            let raw = peer.clone();
++            self.link_from(&raw, cx);
++        } else if let Some(group) = peer["group"].as_str().map(str::to_owned) {
++            self.link_send(group, None);
++        } else {
++            self.dispatch(Action::Transfer("send_to_devices", json!({"deviceIds":[peer["id"]]})));
++        }
++    }
++
++    pub(super) fn cast_send_keys(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
++        if e.keystroke.modifiers.control || e.keystroke.modifiers.alt
++            || self.plugin_peer.is_some() || self.links_ui.open() { return; }
++        let devices = &self.state.devices;
++        let selected = resolve(devices, self.desk.selected.as_deref()).map(|(i,_)|i);
++        let next = match e.keystroke.key.as_str() {
++            "down" => (selected.map_or(0, |i|i+1)..devices.len()).find(|&i| ready(&devices[i])),
++            "up" => (0..selected.unwrap_or(devices.len())).rev().find(|&i| ready(&devices[i])),
++            "enter" => {
++                if !e.is_held { self.cast_submit(cx); }
++                cx.stop_propagation();
++                cx.notify();
++                return;
++            }
++            _ => return,
++        };
++        if let Some(i) = next {
++            self.desk.selected = Some(selection(&devices[i]));
++            self.peer_glide = Default::default();
++            let offset = reveal(-f32::from(self.peers.offset().y), i);
++            self.peers.set_offset(point(px(0.),px(-offset)));
++            cx.notify();
++        }
++        cx.stop_propagation();
++    }
++
++    fn cast_refresh(&mut self, cx: &mut Context<Self>) {
++        if self.desk.search.is_some() { return; }
++        // Reassert the panel's discovery request. No protocol is turned on here.
++        self.dispatch(Action::Look(true, true));
++        self.dispatch(Action::Foreground(true));
++        self.desk.search = Some(Instant::now());
++        cx.spawn(async move |weak,cx| {
++            cx.background_executor().timer(std::time::Duration::from_millis(1600)).await;
++            let _ = weak.update(cx, |ui,cx| { ui.desk.search = None; cx.notify(); });
++        }).detach();
++    }
++
++    fn cast_payload(&self, mut d: Div, y: f32, cx: &mut Context<Self>) -> Div {
++        let files = &self.state.files;
++        let count = files.len();
++        let h = file_height(count);
++        d = d.child(desk::card(y,h))
++            .child(desk::heading(36., y+25., 152., tr("发送内容","Send")))
++            .child(click(desk::btn(180.,y+16.,64.,tr("粘贴","Paste"),false),
++                BASE,cx,|s,_,_|s.paste()))
++            .child(click(desk::btn(252.,y+16.,116.,tr("选择文件夹","Add folder"),false),
++                BASE+1,cx,|_,w,cx|{
++                    pick_path(w,cx,rfd::AsyncFileDialog::new(),true,|s,path,_|{
++                        s.stage_files(vec![path.to_string_lossy().into_owned()])
++                    });
++                }))
++            .child(click(desk::btn(376.,y+16.,128.,tr("选择文件","Choose files"),false),
++                BASE+2,cx,|s,_,_|s.pick(None)));
++        if count == 0 {
++            return d.child(txt(36.,y+46.,142.,tr("拖入文件或粘贴链接","Drop files or paste a link"),11.,SUB));
++        }
++        d = d.child(txt(36.,y+46.,69.,if L::code()=="zh" {format!("{count} 项")}else{format!("{count} items")},11.,SUB))
++            .child(click(txt(106.,y+46.,68.,tr("清空","Clear all"),11.,TEAL),BASE+3,cx,|s,_,_|{
++                if s.demo {s.state.files.clear()} else {s.dispatch(Action::Clear)}
++            }))
++            .child(desk::line(36.,y+60.,468.));
++        let mut queue = div().relative().w(px(468.)).h(px(count as f32*40.)).flex_shrink_0();
++        for (i,path) in files.iter().enumerate() {
++            let file = path.clone();
++            let tip = path.clone();
++            let url = TransferHistory::is_web_url(path);
++            let name = file_label(path);
++            let row = at(0.,i as f32*40.,468.,40.)
++                .child(icon(12.,20.,if url {"\u{e71b}"}else{"\u{e8a5}"},15.,SUB))
++                .child(txt(32.,20.,396.,name,13.,INK).id(("cast-file-name",i))
++                    .tooltip(move |_,cx| cx.new(|_|plugin_views::BarTip(tip.clone())).into()))
++                .child(at(436.,4.,32.,32.).id(("cast-file-remove",i))
++                    .cursor_pointer().rounded(px(6.)).hover(|s|s.bg(rgb(TINT)))
++                    .child(icon(16.,16.,"\u{e711}",11.,SUB))
++                    .on_click(cx.listener(move |s,_,_,cx|{
++                        if s.demo {s.state.files.retain(|v|v!=&file)} else {
++                            s.dispatch(Action::Unstage(file.clone()))
++                        }
++                        cx.stop_propagation();
++                        cx.notify();
++                    })));
++            queue = queue.child(row);
++        }
++        d.child(at(36.,y+62.,468.,h-72.).id("cast-files").overflow_y_scroll().child(queue))
++    }
++
++    fn cast_recipient_table(&self, mut d: Div, y: f32, cx: &mut Context<Self>) -> Div {
++        let peers = &self.state.devices;
++        d = d.child(desk::card(y,194.))
++            .child(desk::heading(36.,y+31.,178.,tr("接收设备","Recipients")))
++            .child(click(txt(242.,y+31.,116.,tr("管理关联","Linked devices"),12.,TEAL)
++                .justify_end(),BASE+4,cx,|s,_,_|s.links_ui.home()))
++            .child(panel(36.,y+56.,468.,122.,8.,CARD))
++            .child(txt(44.,y+76.,266.,tr("设备名称","Device name"),13.,SUB))
++            .child(txt(339.,y+76.,153.,tr("传输方式","Protocol"),13.,SUB))
++            .child(desk::line(37.,y+96.,466.));
++        if self.desk.search.is_some() {
++            d=d.child(desk::disabled(376.,y+14.,128.,tr("搜索中…","Searching…")));
++        } else {
++            d=d.child(click(desk::btn(376.,y+14.,128.,tr("搜索设备","Search devices"),false),
++                BASE+5,cx,|s,_,cx|s.cast_refresh(cx)));
++        }
++        if peers.is_empty() {
++            let text = if self.desk.search.is_some() {
++                tr("正在搜索附近设备…","Looking for nearby devices…")
++            } else {tr("暂无设备","No devices found")};
++            return d.child(center(270.,y+136.,446.,text,13.,SUB));
++        }
++        let mut list = div().relative().w(px(466.)).h(px(ROW * peers.len() as f32)).flex_shrink_0();
++        for (i,p) in peers.iter().enumerate() {
++            let name = title(p);
++            let route = route(p);
++            let ask=&p["ask"];
++            let rid=field(ask,"id");
++            let incoming=!rid.is_empty();
++            let waiting=incoming && ask["receiving"]!=true;
++            let selected=self.desk.selected.as_deref()==Some(selection(p).as_str());
++            let allowed=ready(p);
++            let pinned=p["isDefault"]==true;
++            let cue=active(p) || incoming || p["state"]=="failed" || p["unsupported"]==true
++                || p["stale"]==true || p["presence"]=="offline" || p["state"]=="sent"
++                || p["state"]=="declined" || p["state"]=="partial" || p["state"]=="cancelled";
++            let selected_color=if selected {TEAL}else{INK};
++            let status=status_line(p);
++            let tone=if p["state"]=="sent"{GREEN}else if p["state"]=="failed" || p["unsupported"]==true{RED}else{SUB};
++            let start=if pinned {31.}else{8.};
++            let mut row = at(0.,ROW*i as f32,466.,ROW).rounded(px(5.))
++                .when(selected || waiting,|s|s.bg(rgb(TINT)))
++                .when(allowed && !selected,|s|s.hover(|h|h.bg(rgb(BG))))
++                .when(pinned,|s|s.child(icon(14.,20.,"\u{e735}",11.,TEAL)))
++                .child(txt(start,if cue {11.}else{20.},289.-start,name.clone(),13.,
++                    if allowed || active(p) || incoming {selected_color}else{SUB})
++                    .when(selected,|s|s.font_weight(FontWeight::SEMIBOLD)))
++                .when(cue, |s|s.child(txt(start,29.,289.-start,status.clone(),11.,tone)));
++            if waiting {
++                row=row.child(self.answer(i,rid,true,305.,7.,71.,1.,cx))
++                    .child(self.answer(i,rid,false,383.,7.,73.,1.,cx));
++            } else if active(p) || incoming {
++                let pct=if incoming {&ask["progress"]}else{&p["progress"]};
++                let pct=pct.as_f64().unwrap_or(0.).clamp(0.,1.) as f32;
++                let width=if active(p) {65.}else{146.};
++                row=row.child(txt(302.,13.,width,route.clone(),11.,SUB))
++                    .child(at(302.,27.,width,4.).rounded_full().bg(rgb(EDGE))
++                        .child(at(0.,0.,width*pct,4.).bg(rgb(TEAL)).rounded_full()));
++                if active(p) {
++                    let id=cancel_target(p);
++                    let text=if p["confirmCancel"]==true {tr("确认取消","Confirm")}else{tr("取消发送","Cancel")};
++                    row=row.child(click(button(376.,7.,80.,26.,text,false),BASE+100+i,cx,move|s,_,_|{
++                        s.dispatch(Action::Transfer("arm_or_cancel_transfer",json!({"deviceId":id})))
++                    }));
++                }
++            } else {
++                row=row.child(txt(302.,20.,148.,route.clone(),13.,if selected {TEAL}else{SUB}));
++            }
++            if !allowed {
++                list=list.child(row);
++                continue;
++            }
++            let token=selection(p);
++            let group=p["group"].as_str().map(str::to_owned);
++            let protocol=field(p,"protocol").to_owned();
++            let id=field(p,"id").to_owned();
++            let tip=format!("{name} · {route}");
++            let row=row.id(("cast-peer",i)).cursor_pointer()
++                .tooltip(move |_,cx|cx.new(|_|plugin_views::BarTip(tip.clone())).into())
++                .on_click(cx.listener(move|s,_,_,cx|{
++                    s.desk.selected=Some(token.clone());
++                    cx.notify();
++                }))
++                .on_mouse_down(MouseButton::Right,cx.listener(move|s,e:&MouseDownEvent,_,cx|{
++                    if let Some(group)=&group {s.edit_group(group,cx);}
++                    else {s.plugin_peer=Some((protocol.clone(),id.clone(),e.position.x.into(),e.position.y.into()));}
++                    cx.stop_propagation();
++                    cx.notify();
++                }));
++            list=list.child(row);
++        }
++        d=d.child(at(37.,y+97.,466.,VISIBLE).id("cast-recipients").track_scroll(&self.peers)
++            .overflow_y_scroll().child(list.on_scroll_wheel(cx.listener(Self::wheel_peer))));
++        if peers.len()>2 {
++            let full=ROW*peers.len() as f32;
++            let thumb=(VISIBLE*VISIBLE/full).max(14.);
++            let offset=(-f32::from(self.peers.offset().y)/(full-VISIBLE)).clamp(0.,1.);
++            d=d.child(at(497.,y+97.+offset*(VISIBLE-thumb),3.,thumb).rounded_full().bg(rgb(SUB)).opacity(0.46));
++        }
++        d
++    }
++
++    pub(super) fn cast_send(&mut self, _win: &mut Window, cx: &mut Context<Self>) -> (Div,f32) {
++        let mut d=div().relative().w(px(540.)).flex_shrink_0();
++        let mut y=0.;
++        let auto=&self.state.default_dispatch;
++        if self.page==Send && !auto.is_null() {
++            let waiting=auto["phase"]=="waiting";
++            let text=banner_text(auto);
++            let tip=text.clone();
++            d=d.child(desk::card(y,56.))
++                .child(txt(36.,y+28.,330.,text,12.,INK).id("cast-dispatch")
++                    .tooltip(move |_,cx|cx.new(|_|plugin_views::BarTip(tip.clone())).into()))
++                .child(click(desk::btn(376.,y+11.,128.,if waiting{tr("停止等待","Stop waiting")}else{tr("关闭","Dismiss")},false),
++                    BASE+6,cx,|s,_,_|s.dispatch(Action::Transfer("dismiss_default_dispatch", Value::Null))));
++            y+=68.;
++        }
++        d=self.cast_payload(d,y,cx);
++        y+=file_height(self.state.files.len())+12.;
++        let selected=resolve(&self.state.devices,self.desk.selected.as_deref()).map(|(_,p)|p);
++        if selected.is_none() {self.desk.selected=None;}
++        d=self.cast_recipient_table(d,y,cx);
++        y+=194.+12.;
++        let choice=selected.filter(|p|ready(p));
++        let has_files=!self.state.files.is_empty();
++        let transfer=selected.filter(|p|active(p)).or_else(||self.state.devices.iter().find(|p|active(p)));
++        let summary=selected.or(transfer);
++        let hint=self.main_hint();
++        let (headline,detail,tone)=if let Some(p)=summary {
++            let mut detail=status_line(p);
++            if detail==route(p) {detail.clear();}
++            if p["suggested"]==true {
++                detail=tr("需先确认设备关联","Confirm the device link first").to_owned();
++            }
++            (title(p),detail,if p["state"]=="failed"{RED}else if p["state"]=="sent"{GREEN}else{SUB})
++        }else if let Some(hint)=hint {
++            hint
++        }else{
++            (tr("未选择设备","No recipient selected").to_owned(),String::new(),SUB)
++        };
++        let h=if detail.is_empty(){66.}else{92.};
++        d=d.child(desk::card(y,h))
++            .child(strong(txt(36.,y+33.,330.,headline,16.,INK)));
++        if !detail.is_empty() {
++            let tip=detail.clone();
++            d=d.child(txt(36.,y+66.,468.,detail,13.,tone).id("cast-send-status")
++                .tooltip(move |_,cx|cx.new(|_|plugin_views::BarTip(tip.clone())).into()));
++        }
++        if let Some(p)=summary.filter(|p|active(p)) {
++            let id=cancel_target(p);
++            let text=if p["confirmCancel"]==true {tr("确认取消","Confirm cancel")}else{tr("取消发送","Cancel send")};
++            d=d.child(click(desk::btn(376.,y+16.,128.,text,false),BASE+7,cx,move |s,_,_|{
++                s.dispatch(Action::Transfer("arm_or_cancel_transfer",json!({"deviceId":id})))
++            }));
++        }else if selected.is_some() {
++            d=d.child(click(desk::btn(376.,y+16.,128.,tr("取消选择","Deselect"),false),BASE+8,cx,
++                |s,_,_|s.desk.selected=None));
++        }else{
++            d=d.child(click(desk::btn(376.,y+16.,128.,tr("网络设置","Network"),false),BASE+9,cx,|s,w,cx|{
++                if s.page==Main {s.navigate(Some(1),w,cx)}else{s.open_tab(Settings,Some(1),cx)}
++            }));
++        }
++        y+=h+12.;
++        let caption=if choice.is_some_and(|p|p["suggested"]==true) {tr("确认关联","Review link")}
++            else if choice.is_some_and(|p|p["group"].is_string()) {tr("选择传输方式","Choose protocol")}
++            else {tr("开始发送","Start sending")};
++        if has_files && choice.is_some() {
++            d=d.child(click(desk::btn(20.,y,500.,caption,true),BASE+10,cx,|s,_,cx|s.cast_submit(cx)));
++        }else{
++            d=d.child(desk::disabled(20.,y,500.,caption));
++        }
++        y+=34.;
++        (d.h(px(y)),y)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[::core::prelude::v1::test]
++    fn qingdrop_reorders_without_retargeting_or_reselecting_new_sessions() {
++        let mut peers=vec![json!({"id":"1","name":"Desk","protocol":"mta","generation":"A"}),
++            json!({"id":"2","name":"Desk","protocol":"airdrop","generation":"B"})];
++        let key=selection(&peers[0]);
++        peers.swap(0,1);
++        assert_eq!(resolve(&peers,Some(&key)).unwrap().0,1);
++        peers[1]["generation"]=json!("C");
++        assert!(resolve(&peers,Some(&key)).is_none());
++    }
++    #[::core::prelude::v1::test]
++    fn qingdrop_unavailable_peers_never_enable_send() {
++        let original=json!({"id":"peer","protocol":"localsend","generation":"A"});
++        assert!(ready(&original));
++        for key in ["busy","canCancel","forAsk","stale","unsupported"] {
++            let mut p=original.clone();
++            p[key]=json!(true);
++            assert!(!ready(&p));
++        }
++        assert!(!ready(&json!({"id":"peer","ask":{"id":"incoming"}})));
++        assert!(!ready(&json!({"id":"peer","presence":"offline"})));
++        assert_eq!(cancel_target(&json!({"id":"group:abc","rawId":"raw"})),"raw");
++    }
++    #[::core::prelude::v1::test]
++    fn qingdrop_card_spacing_and_keyboard_scroll() {
++        assert_eq!(file_height(0)+12.+194.+12.+66.+12.+34.,398.);
++        assert_eq!(file_height(1),112.);
++        assert_eq!(file_height(100),152.);
++        assert_eq!(reveal(0.,3),80.);
++        assert_eq!(reveal(80.,1),40.);
++        assert_eq!(file_label(r"C:\Users\me\Docs\Plan.pdf"),"Plan.pdf");
++        assert_eq!(file_label("https://example.org/hello?test=2"),"example.org/hello");
++    }
++}
+diff --git a/rust/crates/nekodrop-gpui/src/desk.rs b/rust/crates/nekodrop-gpui/src/desk.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5ce428a7d3ee729252f17bbdcace02180b46c5ef
+--- /dev/null
++++ b/rust/crates/nekodrop-gpui/src/desk.rs
+@@ -0,0 +1,346 @@
++// SPDX-License-Identifier: GPL-2.0-only
++// QingDrop 2026-12-27. A separate Windows control surface for NekoDrop's existing
++// snapshot + action interface. GPUI linking exception: docs/GPUI.md.
++use super::*;
++use serde_json::json;
++
++// All panel metrics are device-independent. Window and content scroll separately.
++const CAP: f32 = 32.;
++const TOP: f32 = CAP + 76.;
++const FOOT: f32 = 40.;
++const WIDTH: f32 = 540.;
++const TAB: f32 = 112.;
++
++#[derive(Clone, Default)]
++pub(super) struct Desk {
++    pub(super) control: bool,
++    pub(super) receive: bool,
++    pub(super) selected: Option<String>,
++    pub(super) search: Option<Instant>,
++    pub(super) rename: bool,
++    pub(super) channels: bool,
++    radar: bool,
++    last_offer: String,
++    transition: Option<Instant>,
++}
++pub(super) fn tr(zh: &'static str, en: &'static str) -> &'static str {
++    if L::code().starts_with("zh") { zh } else { en }
++}
++fn tone(light: u32, dark: u32) -> Rgba {
++    gpui::rgb(if skin::style().dark { dark } else { light })
++}
++pub(super) fn card(y:f32,h:f32) -> Div {
++    at(20.,y,500.,h).rounded(px(10.)).bg(rgb(CARD)).border_1().border_color(rgb(EDGE))
++}
++pub(super) fn heading(x:f32,cy:f32,w:f32,t:impl Into<SharedString>) -> Div {
++    strong(txt(x,cy,w,t,16.,INK))
++}
++pub(super) fn line(x:f32,y:f32,w:f32) -> Div {
++    at(x,y,w,1.).bg(tone(0xcfd8e2,0x44505e))
++}
++pub(super) fn btn(x:f32,y:f32,w:f32,t:impl Into<SharedString>,primary:bool) -> Div {
++    at(x,y,w,34.).rounded(px(8.)).bg(rgb(if primary {TEAL} else {CARD}))
++        .border_1().border_color(rgb(if primary {TEAL} else {0xd6d6d6}))
++        .hover(move |s|s.bg(if primary {tone(0x19578e,0x9ecaf7)} else {rgb(TINT)}))
++        .child(center(w/2.-1.,16.,w-10.,t,13.,if primary{ON_ACCENT}else{INK})
++            .when(primary,|d|d.font_weight(FontWeight::SEMIBOLD)))
++}
++pub(super) fn disabled(x:f32,y:f32,w:f32,t:impl Into<SharedString>) -> Div {
++    at(x,y,w,34.).rounded(px(8.)).bg(tone(0xd6dfe8,0x303b48))
++        .child(center(w/2.,17.,w-10.,t,13.,SUB).opacity(0.83))
++}
++pub(super) fn caption_text(page:Page,control:bool)->&'static str {
++    if control { return tr("轻传设置","QingDrop settings"); }
++    match page {
++        History=>tr("传输记录","Transfer history"),
++        Send=>tr("发送文件","Send files"),
++        _=>tr("轻传控制面板","QingDrop control panel"),
++    }
++}
++fn foot(x:f32,y:f32,w:f32,text:impl Into<SharedString>,on:bool)->Div{
++    at(x,y,w,30.).rounded(px(7.)).hover(|s|s.bg(rgb(TINT)))
++        .child(center(w/2.,15.,w-4.,text,12.,if on{TEAL}else{SUB}))
++}
++fn pending(s:&live::Snapshot)->&str{
++    s.devices.iter().map(|d| &d["ask"]).filter(|a|a["receiving"]!=true)
++        .map(|a|nearby::field(a,"id")).find(|id|!id.is_empty()).unwrap_or("")
++}
++
++impl Ui {
++    pub(super) fn desk_caption(&self,root:Div,width:f32,cx:&mut Context<Self>)->Div{
++        let header=at(0.,0.,width,CAP).bg(tone(0xeff4f9,0x242b34))
++            .child(at(0.,0.,width-92.,CAP).window_control_area(WindowControlArea::Drag))
++            .child(qingdrop_logo(11.,8.,16.))
++            .child(txt(34.,16.,width-130.,caption_text(self.page,self.desk.control),12.,INK))
++            .child(press(at(width-92.,0.,46.,CAP).hover(|s|s.bg(rgb(TINT)))
++                .child(icon(23.,16.,"\u{e921}",10.,INK)),112001,cx,|_,w,_|w.minimize_window()))
++            .child(press(at(width-46.,0.,46.,CAP).group("desk-close")
++                .hover(|s|s.bg(gpui::rgb(0xc42b1c)))
++                .child(icon(23.,16.,"\u{e8bb}",10.,INK)
++                    .group_hover("desk-close",|s|s.text_color(gpui::rgb(0xffffff)))),
++                112002,cx,|s,w,cx|s.close_panel(w,cx)));
++        root.child(header)
++    }
++    pub(super) fn desk_switch(&mut self,receive:bool,radar:bool,w:&mut Window,cx:&mut Context<Self>){
++        w.blur();
++        self.quick_popup=None;
++        self.recv_popup=None;
++        self.plugin_peer=None;
++        self.thumb_drag=None;
++        self.desk.rename=false;
++        self.desk.receive=receive;
++        self.desk.radar=radar;
++        self.desk.transition=Some(Instant::now());
++        self.glide=Default::default();
++        self.scroll=ScrollHandle::new();
++        self.peer_glide=Default::default();
++        self.peers=ScrollHandle::new();
++        cx.notify();
++    }
++    fn desk_keys(&mut self,e:&KeyDownEvent,w:&mut Window,cx:&mut Context<Self>){
++        let key=e.keystroke.key.as_str();
++        if self.desk.rename || self.plugin_peer.is_some() {return;}
++        if self.links_ui.open() {self.radar_keys(e,w,cx);return;}
++        if self.quick_popup.is_some(){
++            if key=="escape"{self.quick_popup=None;cx.notify();cx.stop_propagation();}
++            return
++        }
++        if key=="escape" && self.desk.radar && !self.state.devices.iter().any(|v|v["confirmCancel"]==true) {
++            self.desk_switch(false,false,w,cx);
++            cx.stop_propagation();
++            return
++        }
++        if key=="v" && e.keystroke.modifiers.control && self.desk.receive {
++            self.desk_switch(false,false,w,cx);
++        }
++        if key=="escape" || (key=="v" && e.keystroke.modifiers.control) {
++            self.radar_keys(e,w,cx);
++        } else if !self.desk.receive && !self.desk.radar {
++            self.cast_send_keys(e,w,cx);
++        }
++    }
++    fn desk_brand(&self,w:&mut Window,cx:&mut Context<Self>)->Div{
++        let title=at(0.,CAP,WIDTH,76.)
++            .child(qingdrop_logo(20.,20.,40.))
++            .child(strong(txt(68.,40.,48.,"轻传",20.,INK)))
++            .child(txt(118.,42.,112.,"QingDrop",12.,SUB));
++        let position=motion::slide(w,cx,"desk-choice",if self.desk.receive{TAB}else{0.},self.still);
++        let mut tabs=at(288.,21.,232.,38.).rounded(px(19.)).bg(tone(0xd2dce6,0x151b23))
++            .child(at(4.+position,4.,TAB,30.).rounded(px(15.)).bg(rgb(CARD)).border_1()
++                .border_color(tone(0xc1ccda,0x47576a)));
++        for (i,t) in [tr("发送文件","Send"),tr("接收文件","Receive")].into_iter().enumerate(){
++            let recv=i==1;
++            let active=self.desk.receive==recv;
++            let tab=at(4.+i as f32*TAB,4.,TAB,30.).rounded(px(15.))
++                .child(center(TAB/2.,15.,TAB-8.,t,13.,if active{TEAL}else{SUB})
++                    .when(active,|d|d.font_weight(FontWeight::SEMIBOLD)));
++            tabs=tabs.child(press(tab,112010+i,cx,move|s,w,cx|{
++                if s.desk.receive != recv || s.desk.radar {s.desk_switch(recv,false,w,cx);}
++            }));
++        }
++        title.child(tabs)
++    }
++    fn desk_footer(&self,y:f32,cx:&mut Context<Self>)->Div{
++        let version=format!("v{}",nekodrop_core::APP_VERSION);
++        let radar=self.desk.radar;
++        at(0.,y,WIDTH,FOOT)
++            .child(at(20.,0.,500.,1.).bg(tone(0xbcc9d6,0x475362)))
++            .child(press(foot(12.,5.,64.,version,self.banner),112021,cx,
++                |s,_,cx|s.open_tab(Settings,Some(7),cx)))
++            .child(press(foot(130.,5.,73.,if radar{tr("返回发送","Back")}else{tr("附近设备","Devices")},radar),
++                112022,cx,move|s,w,cx|s.desk_switch(false,!radar,w,cx)))
++            .child(press(foot(207.,5.,78.,tr("关联设备","Links"),false),112023,cx,|s,_,_|s.links_ui.home()))
++            .child(press(foot(289.,5.,74.,tr("传输记录","History"),false),112024,cx,|s,_,cx|s.open(History,cx)))
++            .child(press(foot(367.,5.,84.,tr("快捷控制","Controls"),self.quick_popup.is_some()),
++                112025,cx,|s,_,_|{if s.quick_popup.take().is_none(){s.quick_popup=Some(Instant::now());}}))
++            .child(press(foot(455.,5.,68.,tr("设置","Settings"),false),112026,cx,|s,_,cx|s.open(Settings,cx)))
++    }
++    fn desk_radar(&mut self,win:&mut Window,cx:&mut Context<Self>)->(Div,f32) {
++        let mut header=card(0.,440.).child(heading(16.,31.,175.,tr("附近设备","Nearby devices")));
++        let views:&[usize]=if self.demo || self.state.views.is_empty(){&[0,1,2]}else{&self.state.views};
++        for (k,&i) in views.iter().filter(|i|**i<3).take(3).enumerate(){
++            let x=482.-(views.len().min(3)-k) as f32*78.;
++            let label=L::t(["view.radar","view.list","view.grid"][i]);
++            header=header.child(click(btn(x,14.,72.,label,self.mode==i),112050+i,cx,move|s,_,_|{
++                s.mode=i;
++                s.dispatch(live::Action::Settings(json!({"DeviceView":nekodrop_core::modules::Modules::VIEWS[i]})));
++            }));
++        }
++        let map=self.stage(466.,358.,win,cx);
++        let n=self.state.files.len();
++        let text=if n==0 {tr("选择设备后添加文件","Choose a device to add files").to_owned()}
++            else {L::f("main.count",&[&n])};
++        let inner=header.child(line(16.,60.,466.)).child(at(16.,66.,466.,358.).overflow_hidden().child(map));
++        (div().relative().w(px(WIDTH)).h(px(474.)).flex_shrink_0()
++            .child(inner).child(txt(26.,458.,380.,text,12.,SUB))
++            .child(press(foot(390.,444.,130.,tr("返回发送面板","Back to send"),true),
++                112053,cx,|s,w,cx|s.desk_switch(false,false,w,cx))),474.)
++    }
++    fn desk_messages(&self,mut d:Div,h:f32,cx:&mut Context<Self>)->(Div,f32){
++        let mut y=0.;
++        if self.state.download.is_some() || self.banner {
++            let mut row=at(20.,0.,500.,38.).rounded(px(8.)).bg(rgb(TINT));
++            if self.state.download.is_some() {
++                row=row.child(txt(12.,19.,475.,self.state.update_status.clone(),12.,INK));
++            } else {
++                let tag=self.state.update_tag.as_deref().unwrap_or("").trim_start_matches('v');
++                let title=L::f(if self.state.update_preview{"update.barPreview"}else{"update.bar"},&[&tag]);
++                row=row.child(strong(txt(12.,19.,266.,title,12.,INK)))
++                    .child(click(button(278.,4.,120.,30.,L::t("update.now"),true),112061,cx,|s,_,_|{
++                        if let Some(t)=s.state.update_tag.clone(){s.dispatch(live::Action::Update(Some(t)))}
++                        else {s.banner=false;}
++                    }))
++                    .child(click(button(404.,4.,88.,30.,L::t("update.later"),false),112062,cx,|s,_,_|{
++                        if let Some(t)=s.state.update_tag.clone(){s.dispatch(live::Action::Skip(t))}
++                        s.banner=false;
++                    }));
++            }
++            d=d.child(row);
++            y=48.;
++        }
++        let (mut d,mut y)=self.plugin_bars(d,y,h,WIDTH,cx);
++        if self.state.race["dir"].is_number(){
++            let name=race::protocol_name(self.state.race["protocol"].as_str().unwrap_or(""));
++            let busy=self.state.race["busy"].is_string();
++            let mode=if busy{"正在校验"}else if self.state.race["dir"]==0{"发送 1 GB"}else{"等待接收 1 GB"};
++            let mut row=card(y,48.).child(txt(16.,24.,260.,format!("竞速 · {name} · {mode}"),13.,INK))
++                .child(click(btn(396.,6.,88.,tr("取消","Cancel"),false),112064,cx,
++                    |s,_,_|s.dispatch(live::Action::Race(json!({"op":"cancel"})))));
++            if self.state.race["protocol"]=="xiaomi" && self.state.race["dir"]==1 && !busy {
++                row=row.child(click(btn(282.,6.,106.,tr("显示二维码","Show QR"),true),112065,cx,
++                    |s,_,cx|xiaomi_share::open(s,cx)));
++            }
++            d=d.child(row);
++            y+=58.;
++        }
++        (d,y)
++    }
++    pub(super) fn desk_home(&mut self,mut root:Div,width:f32,height:f32,w:&mut Window,cx:&mut Context<Self>)->Div{
++        if self.race_nav.take()==Some(true) && let Some(slot)=self.state.apps.find(live::race::WORKER) {
++            let me=cx.weak_entity();
++            w.defer(cx,move|_,cx|{let _=me.update(cx,|s,cx|s.open_tab(Settings,Some(slot),cx));});
++        }
++        if !self.demo && self.page==Main && !self.desk.rename && !self.links_ui.open() {
++            let id=pending(&self.state).to_string();
++            if id!=self.desk.last_offer {
++                if !id.is_empty(){self.desk_switch(true,false,w,cx);}
++                self.desk.last_offer=id;
++            }
++        }
++        let h=(height-TOP-FOOT-8.).max(1.);
++        let x=((width-WIDTH)*0.5).max(0.).round();
++        let (page,ph)=if self.desk.receive {self.cast_receive(w,cx)}
++            else if self.desk.radar {self.desk_radar(w,cx)}
++            else {self.cast_send(w,cx)};
++        let (messages,y)=self.desk_messages(div().relative().w(px(WIDTH)).flex_shrink_0(),h,cx);
++        let mut fade=1.;
++        if !self.still && let Some(at)=self.desk.transition {
++            let p=(at.elapsed().as_secs_f32()/0.16).min(1.);
++            if p<1. {fade=placement::fluent(p,true);w.request_animation_frame();}
++            else {self.desk.transition=None;}
++        }
++        let full=ph+y+3.;
++        let body=messages.h(px(full)).child(at(0.,y+5.*(1.-fade),WIDTH,ph)
++            .opacity(0.5+0.5*fade).child(page)).on_scroll_wheel(cx.listener(Self::wheel));
++        let clip=at(0.,TOP,WIDTH,h).id("desk-scroll").track_scroll(&self.scroll)
++            .overflow_y_scroll().child(body);
++        let thumb=(h*h/full.max(h)).max(28.);
++        let content=div().relative().w(px(WIDTH)).h(px(height)).flex_shrink_0()
++            .child(self.desk_brand(w,cx))
++            .child(clip)
++            .child(self.scrollbar(532.,5.,TOP,h,thumb,cx))
++            .child(self.desk_footer(height-FOOT,cx));
++        root=root.on_key_down(cx.listener(Self::desk_keys))
++            .child(at(x,0.,width.min(WIDTH),height).id("desk-surface").overflow_x_scroll()
++                .drag_over::<ExternalPaths>(|s,_,_|s.border_2().border_color(rgb(TEAL)))
++                .on_drop(cx.listener(|s,drop:&ExternalPaths,w,cx|{
++                    let paths=Self::paths(drop);
++                    if !paths.is_empty() && !s.links_ui.open(){
++                        if s.desk.receive || s.desk.radar {s.desk_switch(false,false,w,cx);}
++                        s.stage_files(paths);
++                        cx.stop_propagation();
++                    }
++                })).child(content));
++        self.quick_menu(root,height,w,cx)
++    }
++    // The settings host owns its editor. Saving or closing it never navigates
++    // the other window or clears its staged files and device selection.
++    pub(super) fn desk_settings(&mut self,root:Div,width:f32,height:f32,w:&mut Window,cx:&mut Context<Self>)->Div{
++        if self.nav.tab.is_some_and(|i|i>=apps::FIRST && self.state.apps.page(i).is_none()){
++            self.navigate(Some(4),w,cx);
++        }
++        if let Some(show)=self.race_nav.take(){
++            if show {
++                if let Some(slot)=self.state.apps.find(live::race::WORKER){self.navigate(Some(slot),w,cx);}
++            } else if self.nav.tab.and_then(|i|self.state.apps.page(i)).is_some_and(|p|p.owner==live::race::WORKER){
++                self.navigate(Some(4),w,cx);
++            }
++        }
++        let mut tabs:Vec<(usize,&'static str,String)>=Vec::new();
++        for (i,glyph) in [(0,"\u{e713}"),(1,"\u{e774}"),(navigation::WIFI,"\u{e701}"),(2,"\u{e77b}"),
++            (3,"\u{e8ab}"),(4,"\u{e74c}"),(5,"\u{e719}"),(6,"\u{e7f4}"),(8,"\u{e945}")] {
++            if i==8 && !self.demo && !mcp::installed(){continue;}
++            let t=if i==navigation::WIFI {"Wi-Fi".to_owned()} else {navigation::title(i)};
++            tabs.push((i,glyph,t));
++        }
++        for (i,app) in self.state.apps.items(){tabs.push((i,app.glyph(),app.name.clone()));}
++        tabs.push((7,"\u{e946}",navigation::title(7)));
++        let mut list=div().relative().w(px(174.)).h(px(tabs.len() as f32*40.+8.)).flex_shrink_0();
++        for (i,(slot,glyph,title)) in tabs.into_iter().enumerate(){
++            let on=self.nav.tab==Some(slot);
++            let c=if on{TEAL}else{INK};
++            let row=at(12.,4.+i as f32*40.,150.,36.)
++                .rounded(px(8.))
++                .when(on,|d|d.bg(rgb(TINT)))
++                .when(!on,|d|d.hover(|s|s.bg(rgb(BG))))
++                .child(icon(19.,18.,glyph,15.,if on{c}else{SUB}))
++                .child(txt(36.,18.,110.,title,13.,c).when(on,|d|d.font_weight(FontWeight::SEMIBOLD)));
++            list=list.child(press(row,112200+i,cx,move|s,w,cx|s.navigate(Some(slot),w,cx)));
++        }
++        let (glyph,label,next)=match self.state.color_mode.as_str(){
++            "dark"=>("\u{e708}",tr("深色","Dark"),"light"),
++            "light"=>("\u{e706}",tr("浅色","Light"),"system"),
++            _=>("\u{e7f4}",tr("跟随系统","System"),"dark")
++        };
++        let mode=at(12.,height-48.,150.,36.).rounded(px(8.)).hover(|s|s.bg(rgb(TINT)))
++            .child(icon(19.,18.,glyph,14.,SUB)).child(txt(36.,18.,95.,label,13.,SUB))
++            .child(icon(132.,18.,"\u{e895}",12.,SUB));
++        let left=at(0.,CAP,176.,height-CAP).bg(rgb(CARD)).border_r_1().border_color(rgb(EDGE))
++            .child(qingdrop_logo(17.,17.,32.)).child(heading(58.,33.,100.,tr("轻传设置","Settings")))
++            .child(line(16.,64.,144.))
++            .child(at(0.,70.,175.,(height-162.).max(1.)).id("desk-settings-tabs").overflow_y_scroll().child(list));
++        let mut page=at(176.,0.,forms::WIDTH,height).overflow_hidden();
++        if let Some(wifi)=self.nav.wireless.as_ref(){page=page.child(wifi.clone());}
++        else if let Some(editor)=self.nav.editor.as_ref(){page=page.child(editor.clone());}
++        let canvas=div().relative().w(px(176.+forms::WIDTH)).h(px(height)).flex_shrink_0()
++            .child(left).child(page)
++            .child(line(16.,height-56.,144.))
++            .child(press(mode,112100,cx,move|s,_,cx|{
++                s.state.color_mode=next.into();
++                skin::activate(&s.state);
++                if s.live.is_some(){s.dispatch(live::Action::Settings(json!({"ColorMode":next})));}
++                cx.refresh_windows();
++            }));
++        root.child(at(0.,0.,width,height).id("desk-settings").overflow_x_scroll().child(canvas))
++    }
++}
++
++#[cfg(test)]
++mod tests{
++    use super::*;
++    #[::core::prelude::v1::test]
++    fn request_transition_only_for_unanswered_offers(){
++        let mut s=live::Snapshot::default();
++        assert_eq!(pending(&s),"");
++        s.devices=vec![json!({"ask":{"id":"first","receiving":true}}),json!({"ask":{"id":"next"}})];
++        assert_eq!(pending(&s),"next");
++        s.devices.pop();
++        assert_eq!(pending(&s),"");
++    }
++    #[::core::prelude::v1::test]
++    fn control_surface_has_space_for_the_primary_action(){
++        assert!(642.-TOP-FOOT-8. >= 152.+12.+194.+12.+66.+12.+34.);
++        assert_eq!(WIDTH-20.-288.,TAB*2.+8.);
++        assert_eq!(176.+forms::WIDTH,728.);
++    }
++}
+diff --git a/rust/crates/nekodrop-gpui/src/main.rs b/rust/crates/nekodrop-gpui/src/main.rs
+index cab4509994ec98a3c58c0ebf9fbbab392231a36f..46a063c8cf4668598a1d48c89a5c7f7f8db4dfa5 100644
+--- a/rust/crates/nekodrop-gpui/src/main.rs
++++ b/rust/crates/nekodrop-gpui/src/main.rs
+@@ -1,3 +1,4 @@
++// QingDrop 2026-12-27. Independent control panel and Windows navigation. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ // QingDrop, modified 2026-12-27 for separate Windows registration and startup. See GPUI.md.
+ // QingDrop UI, modified 2026-12-26. Display changes only. GPUI exception: docs/GPUI.md.
+@@ -10,6 +11,9 @@ use nekodrop_core::{
+ };
+ use std::{f32::consts::TAU, time::Instant};
+ mod about;
++mod desk;
++mod cast_send;
++mod cast_receive;
+ mod identity;
+ mod general;
+ mod forms;
+@@ -200,6 +204,7 @@ struct Record {
+ }
+ #[derive(Clone)]
+ struct Ui {
++    desk: desk::Desk,
+     edit: input::Edit,
+     live: Option<live::Live>,
+     state: live::Snapshot,
+@@ -254,6 +259,7 @@ impl Ui {
+         let has = |s: &str| args.iter().any(|v| v == s);
+         let demo = has("--demo") || has("--snapshot") || has("--measure");
+         let mut ui = Self {
++            desk: desk::Desk::default(),
+             edit: Default::default(),
+             live: None,
+             state: Default::default(),
+@@ -344,6 +350,7 @@ impl Ui {
+             ui.accent=ui.state.accent.clone();
+             skin::activate(&ui.state);
+             ui.fixture(ui.response);
++            ui.desk.receive = has("--receive-panel");
+             if has("--one-peer") {
+                 ui.state.devices.truncate(1);
+                 ui.tracks.clear();
+@@ -444,24 +451,31 @@ impl Ui {
+         self.open_tab(page, None, cx)
+     }
+     fn open_tab(&self, page: Page, tab: Option<usize>, cx: &mut App) {
++        self.open_desktop(page, tab, None, cx)
++    }
++    fn open_desktop(&self, page: Page, tab: Option<usize>, receive: Option<bool>, cx: &mut App) {
+         let settings=match page {Settings=>Some(tab.unwrap_or(0)),Wifi=>Some(navigation::WIFI),_=>None};
+         let page=if settings.is_some(){Main}else{page};
+         if let Some(existing) = cx
+             .windows()
+             .iter()
+             .filter_map(|h| h.downcast::<Ui>())
+-            .find(|h| h.read(cx).is_ok_and(|u| u.page == page))
++            .find(|h| h.read(cx).is_ok_and(|u| u.page == page && u.desk.control == settings.is_some()))
+         {
+             let _ = existing.update(cx, |ui, w, cx| {
+                 if page==Send && self.links_ui.open(){ui.links_ui=self.links_ui.clone();cx.notify();}
+-                if page==Main {
++                if settings.is_some() {
+                     ui.navigate(settings,w,cx);
++                } else if let Some(receive)=receive {
++                    ui.desk_switch(receive,false,w,cx)
++                } else if page==Send {
++                    ui.desk_switch(false,false,w,cx)
+                 }
+                 // Do not replay the reveal or move a panel the user already dragged.
+                 if page == Main && ui.panel.closing.is_some() {
+                     return;
+                 }
+-                if page==Main{placement::show_main(w,cx)}else{w.activate_window()}
++                placement::show_main(w,cx);
+             });
+             return;
+         }
+@@ -469,7 +483,10 @@ impl Ui {
+         child.page = page;
+         child.nav=Default::default();
+         child.scene=Default::default();
+-        if page==Main && !self.frozen{child.nav.hidden=placement::rail_hidden(self.demo);}
++        child.desk=desk::Desk::default();
++        child.desk.control=settings.is_some();
++        child.desk.receive=page==Main && !child.desk.control &&
++            receive.unwrap_or(self.demo && (self.response==1 || self.desk.receive));
+         child.scroll = ScrollHandle::new();
+         child.peers = ScrollHandle::new();
+         child.glide = Default::default();
+@@ -484,17 +501,12 @@ impl Ui {
+         child.language_open = None;
+         child.tab = 0;
+         let (w, h) = match page {
+-            Main if self.frozen => (
+-                if settings.is_some(){navigation::FULL}else{navigation::HOME},
+-                if self.response==0{1000.}else{700.}
+-            ),
+-            Main => placement::panel_size(self.demo,settings.is_some(),child.nav.hidden),
+-            Settings => unreachable!(),
+-            History => (520., 620.),
+-            Wifi => unreachable!(),
+-            Send => (440., 650.),
++            Main if settings.is_some() => (728., 672.),
++            Main | Send => (540., 642.),
++            History => (540., 620.),
++            Settings | Wifi => unreachable!(),
+         };
+-        let (target, scale, edge) = placement::target(w, h, page == Main);
++        let (target, scale, edge) = placement::target(w, h, false);
+         let bounds = Bounds::new(
+             point(
+                 px(target.left as f32 / scale),
+@@ -509,29 +521,20 @@ impl Ui {
+         cx.open_window(
+             WindowOptions {
+                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+-                show:page!=Main,
++                show:true,
+                 titlebar: None,
+-                kind: if page == Main {
+-                    WindowKind::PopUp
+-                } else {
+-                    WindowKind::Normal
+-                },
+-                is_minimizable: false,
++                kind: WindowKind::Normal,
++                is_minimizable: true,
+                 is_resizable: false,
+                 ..Default::default()
+             },
+             move |win, cx| {
+                 placement::place(win, target);
+-                if page==Main{ placement::install_main(win,settings.is_some(),child.demo,child.nav.hidden); }
+-                else { placement::install_caption(win,false,false); }
+-                if page==Main{
+-                    if settings.is_some(){child.nav.from_settings(target,scale,edge,child.demo)}
+-                    placement::show_main(win,cx);
+-                }
++                placement::install_caption(win,false,false);
+                 win.set_window_title(&if child.demo {
+                     L::t("demo.windowTitle")
+                 } else {
+-                    "轻传".to_owned()
++                    desk::caption_text(page,settings.is_some()).to_owned()
+                 });
+                 #[cfg(test)]
+                 if let Ok(title)=std::env::var("NEKODROP_QA_TITLE"){win.set_window_title(&title);}
+@@ -615,96 +618,17 @@ impl Render for Ui {
+             motion::sync(&mut self.tracks, &self.state.devices);
+         }
+         let size = w.viewport_size();
+-        let width = if self.page==Main{self.nav.client.unwrap_or_else(||f32::from(size.width))}else{f32::from(size.width)};
+-        let height = f32::from(size.height);
+-        let (glyph, title): (&'static str, String) = match self.page {
+-            Main => ("\u{e93c}", "轻传".into()),
+-            History => ("\u{e81c}", L::t("hist.heading")),
+-            Settings => ("\u{e713}", L::t("set.heading")),
+-            Wifi => ("\u{e701}", "Wi-Fi".into()),
+-            Send => ("\u{e93c}", L::t("send.title")),
+-        };
+-        let mac=skin::mac() && matches!(self.page,Main|Settings);
+-        let layout=if self.page==Main{skin::layout()}else{skin::Layout::default()};
+-        let header_y=layout.header_y(height);
+-        let bottom_header=self.page==Main && layout.header==skin::HeaderPosition::Bottom;
+-        let title_x=if mac{126.}else if self.page==Main{72.}else{38.};
+-        let root = div()
+-            .size_full()
+-            .relative()
+-            .overflow_hidden()
+-            .text_color(rgb(INK))
+-            .font_family(ui_face())
+-            .child(
+-                at(
+-                    0.,
+-                    header_y,
+-                    if self.page == Main { 66. } else { width - if mac {64.}else{42.} },
+-                    39.,
+-                )
+-                .when(self.page == Main, |v| v.left(px(title_x-2.)))
+-                .when(mac && self.page==Settings,|v|v.left(px(64.)))
+-                .window_control_area(WindowControlArea::Drag),
+-            )
+-            .when(self.page!=Main,|d|d.child(at(0.,39.,width,1.).bg(rgb(EDGE))))
+-            .when(bottom_header,|d|d.child(at(0.,header_y,width,1.).bg(rgb(EDGE))))
+-            .child(if matches!(self.page, Main | Send) {
+-                if self.page == Main {
+-                    div()
+-                } else {
+-                    qingdrop_logo(11., 5.5, 28.)
+-                }
+-            } else {
+-                icon(title_x-16., 20., glyph, 14., INK)
+-            })
+-            .child(if self.page == Main {
+-                div()
+-                    .child(strong(txt(title_x, header_y + 13., 60., title, 15., INK)))
+-                    .child(txt(title_x, header_y + 29., 60., "QingDrop", 10., SUB))
+-            } else {
+-                strong(txt(
+-                    if self.page == Send { 42. } else { title_x },
+-                    header_y + 20.,
+-                    180.,
+-                    title,
+-                    13.,
+-                    INK,
+-                ))
+-            })
+-            .when(!mac,|v|v.child(click(
+-                at(width - 40., header_y, 40., 39.).child(icon(18., 20., "\u{e8bb}", 10., SUB)),
+-                1,
+-                cx,
+-                |s, w, cx| s.close_panel(w, cx),
+-            )));
+-        let mut root=root;
+-        if mac {
+-            for (i,(color,glyph)) in [(0xff5f57,"×"),(0xfebc2e,"−"),(0x28c840,"+")].into_iter().enumerate(){
+-                let dot=at(12.+i as f32*18.,header_y+14.,12.,12.).rounded_full().bg(gpui::rgb(color));
+-                root=if i==2 && self.page==Main{root.child(dot.opacity(0.45))}else{
+-                    root.child(click(dot.child(center(6.,6.,12.,glyph,10.,0x272727)
+-                        .opacity(0.).hover(|s|s.opacity(1.))),99810+i,cx,move|s,w,cx|{
+-                        if i==0||s.page==Main{s.close_panel(w,cx)}
+-                        else if i==1{w.minimize_window()}else{w.zoom_window()}
+-                    }))
+-                }
+-            }
+-        }
+-        let root = skin::stripe_at(root,width,if bottom_header{header_y}else{37.});
+-        let content = match self.page {
+-            Main => self.workspace(root,width,height,w,cx),
+-            Send => self.main_view(root, 440., height, w, cx),
+-            History => self.history(root, w, cx),
+-            Settings => unreachable!(),
+-            Wifi => unreachable!(),
+-        };
+-        let content = if self.page == Main {
+-            let content=self.status_button(content,height,cx);
+-            let content=self.appearance_button(content,width,height,cx);
+-            self.quick_menu(self.receive_menu(content, height, w, cx), height, w, cx)
++        let width=f32::from(size.width);
++        let height=f32::from(size.height);
++        let root = div().size_full().relative().overflow_hidden().text_color(rgb(INK)).font_family(ui_face());
++        let content = if self.desk.control {
++            self.desk_settings(root,width,height,w,cx)
++        } else if self.page == History {
++            self.history(root,w,cx)
+         } else {
+-            content
++            self.desk_home(root,width,height,w,cx)
+         };
++        let content = self.desk_caption(content,width,cx);
+         #[cfg(test)]
+         let content=content.when(self.demo && self.page==Main,|d|d.child(
+             at(70.,110.,28.,28.).id("test-drag-source")
+@@ -713,21 +637,9 @@ impl Render for Ui {
+         let content=self.peer_options(content,width,height,cx);
+         let content = self.links_overlay(content,width,height,cx);
+         let content = self.note(content, width, height, cx);
+-        let background=material::root(w,cx,matches!(self.page,Main|Send));
++        let background=material::root(w,cx,false);
+         let content=self.panel_frame(content,w).bg(background);
+-        let content = self.track_thumb(content, cx);
+-        if self.nav.tab.is_none() && matches!(self.page, Main | Send) {
+-            // MainWindow.xaml.cs:352 / SendWindow.xaml.cs:74 bind Ctrl+V to paste.
+-            content.on_key_down(cx.listener(|s, e: &KeyDownEvent, _w, cx| {
+-                if s.links_ui.open() {return;}
+-                if e.keystroke.modifiers.control && e.keystroke.key == "v" {
+-                    s.paste();
+-                    cx.stop_propagation();
+-                }
+-            }))
+-        } else {
+-            content
+-        }
++        self.track_thumb(content, cx)
+     }
+ }
+ fn send_args(args:&[String])->(bool,Vec<String>){
+diff --git a/rust/crates/nekodrop-gpui/src/navigation.rs b/rust/crates/nekodrop-gpui/src/navigation.rs
+index 571024e70874a8f962589e226e77c34cba8521c7..f1e0980a4846f17e5eb722e5fc06d38fd1311249 100644
+--- a/rust/crates/nekodrop-gpui/src/navigation.rs
++++ b/rust/crates/nekodrop-gpui/src/navigation.rs
+@@ -1,3 +1,4 @@
++// QingDrop 2026-12-27. Independent control panel and Windows navigation. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! One native window. The editor is a separate entity so home, device
+ //! transfers and uncommitted form fields never overwrite one another.
+@@ -179,8 +180,8 @@ pub fn title(i: usize) -> String {
+ pub struct Nav {
+     pub tab: Option<usize>,
+     pub hidden: bool,
+-    editor: Option<Entity<Ui>>,
+-    wireless: Option<Entity<Ui>>,
++    pub(super) editor: Option<Entity<Ui>>,
++    pub(super) wireless: Option<Entity<Ui>>,
+     pub(super) parent: Option<WeakEntity<Ui>>,
+     anchor: Option<PixelRect>,
+     last: Option<PixelRect>,
+@@ -481,13 +482,22 @@ impl Ui {
+         }
+     }
+     pub(super) fn navigate(&mut self, to: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
++        if !self.desk.control {
++            if let Some(index) = to {
++                self.open_tab(Settings, Some(index), cx);
++            }
++            return;
++        }
++        if to.is_none() {
++            self.flush_editor(cx);
++            w.remove_window();
++            return;
++        }
+         if self.nav.tab == to {
+             return;
+         }
+         let old = self.nav.tab;
+-        if old.is_none() != to.is_none() {
+-            self.nav.resize(w, to.is_some(), self.demo, self.still, cx)
+-        }
++        // The settings host is a distinct window. The transfer panel does not resize.
+         self.nav.change = (old.is_some() && to.is_some())
+             .then(|| (Instant::now(), if to > old { 1. } else { -1. }));
+         self.quick_popup = None;
+@@ -523,6 +533,7 @@ impl Ui {
+         cx.notify()
+     }
+     pub(super) fn nav_vertical_insets(&self, cx: &App) -> (f32, f32) {
++        if self.desk.control { return (32.,0.); }
+         let layout = skin::layout();
+         if !layout.rail.is_horizontal() {
+             return layout.vertical_insets(0.);
+diff --git a/rust/crates/nekodrop-gpui/src/pages.rs b/rust/crates/nekodrop-gpui/src/pages.rs
+index cc0a8482f21bf34ba044c00b053cf9675f654526..456cfa00700848e152e83c49e4ad8745bf16174c 100644
+--- a/rust/crates/nekodrop-gpui/src/pages.rs
++++ b/rust/crates/nekodrop-gpui/src/pages.rs
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0-only
++// QingDrop: separate transfer journal panel, 2026-12-27. See GPUI.md.
+ use super::*;
+ use nekodrop_core::{history::TransferRecord, media_and_folders::SendRules};
+ use nekodrop_core::l10n::L;
+@@ -126,16 +127,16 @@ pub(super) fn field_hint(key: &'static str) -> &'static str {
+ // Geometry tokens for the history list. The list is a fixed-stride stack of
+ // absolutely positioned rows inside a fixed viewport; these values are the
+ // single source of truth for both rendering and the pure range math below.
+-pub(crate) const HISTORY_VIEWPORT_TOP: f32 = 100.;
++pub(crate) const HISTORY_VIEWPORT_TOP: f32 = 96.;
+ pub(crate) const HISTORY_VIEWPORT_HEIGHT: f32 = 476.;
+-pub(crate) const HISTORY_VIEWPORT_WIDTH: f32 = 520.;
++pub(crate) const HISTORY_VIEWPORT_WIDTH: f32 = 500.;
+ pub(crate) const HISTORY_ROW_STRIDE: f32 = 64.;
+ pub(crate) const HISTORY_ROW_TOP: f32 = 12.;
+-pub(crate) const HISTORY_ROW_WIDTH: f32 = 488.;
++pub(crate) const HISTORY_ROW_WIDTH: f32 = 476.;
+ /// Top padding (12) plus bottom padding (8) around the last row.
+ pub(crate) const HISTORY_CONTENT_PAD: f32 = 20.;
+ pub(crate) const HISTORY_OVERSCAN: usize = 2;
+-pub(crate) const HISTORY_SCROLLBAR_X: f32 = 513.;
++pub(crate) const HISTORY_SCROLLBAR_X: f32 = 524.;
+ pub(crate) const HISTORY_SCROLLBAR_W: f32 = 5.;
+ pub(crate) const HISTORY_THUMB_MIN: f32 = 28.;
+ 
+@@ -201,6 +202,45 @@ fn history_actions(sent: bool, failed: bool, has_payload: bool) -> (bool, bool)
+     (!failed && has_payload, sent && has_payload)
+ }
+ 
++// Convert only the UTC form written by TransferRecord. Old entries need not
++// have a timestamp and should still be usable when it cannot be parsed.
++fn history_stamp(value: &str) -> Option<String> {
++    use windows_sys::Win32::{
++        Foundation::SYSTEMTIME, System::Time::SystemTimeToTzSpecificLocalTime,
++    };
++    if value.len() != 20 || !value.is_ascii() || !value.ends_with('Z')
++        || &value[4..5] != "-" || &value[7..8] != "-" || &value[10..11] != "T"
++        || &value[13..14] != ":" || &value[16..17] != ":" {
++        return None;
++    }
++    let utc = SYSTEMTIME {
++        wYear: value[..4].parse().ok()?,
++        wMonth: value[5..7].parse().ok()?,
++        wDay: value[8..10].parse().ok()?,
++        wDayOfWeek: 0,
++        wHour: value[11..13].parse().ok()?,
++        wMinute: value[14..16].parse().ok()?,
++        wSecond: value[17..19].parse().ok()?,
++        wMilliseconds: 0,
++    };
++    let mut local = utc;
++    // Null uses this machine's time zone. Both SYSTEMTIME pointers are valid
++    // for the duration of the synchronous Windows call.
++    if unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) } == 0 {
++        return None;
++    }
++    Some(format!("{:02}/{:02} {:02}:{:02}",local.wMonth,local.wDay,local.wHour,local.wMinute))
++}
++
++#[cfg(test)]
++#[::core::prelude::v1::test]
++fn history_displays_local_dates_without_rejecting_legacy_rows() {
++    assert_eq!(history_stamp("2026-10-01T12:05:00Z").unwrap().len(), 11);
++    for value in ["", "legacy", "2024-04-02T12:06:00+08:00", "2024年04月02日"] {
++        assert!(history_stamp(value).is_none());
++    }
++}
++
+ /// Native display name for a locale code (same labels as the WPF LanguageBox).
+ fn language_name(code: &str) -> &str {
+     match code {
+@@ -343,44 +383,55 @@ impl Ui {
+         // leftmost control instead of running underneath it. Button widths
+         // follow the localized label, keeping the legacy widths as minimums.
+         let open_label = if r.link { L::t("hist.openLink") } else { L::t("main.open") };
+-        let open_min: f32 = if r.link { 66. } else { 44. };
+-        let open_w = open_min.max(measure_text(cx, &open_label, 12., FontWeight::NORMAL) + 12.);
++        let open_min: f32 = if r.link { 72. } else { 54. };
++        let open_w = (measure_text(cx, &open_label, 13., FontWeight::NORMAL) + 20.).clamp(open_min, 106.);
+         let resend_label = L::t("hist.resend");
+-        let resend_w = 44f32.max(measure_text(cx, &resend_label, 12., FontWeight::NORMAL) + 12.);
+-        let open_x = width
+-            - if full { 41. } else { 12. }
+-            - if r.sent && full { resend_w + 4. } else { 0. }
+-            - open_w;
++        let resend_w = (measure_text(cx, &resend_label, 13., FontWeight::NORMAL) + 20.).clamp(54., 92.);
++        let resend_x = width - 38. - resend_w;
++        let open_x = (if full && can_resend {
++            resend_x - 6.
++        } else if full {
++            width - 38.
++        } else {
++            width - 12.
++        }) - open_w;
+         let strip_x = if can_open {
+-            open_x - 26.
++            open_x - 36.
+         } else if full && can_resend {
+-            width - 41. - resend_w
++            resend_x
+         } else {
+-            width - 46.
++            width - 38.
++        };
++        let text_w = strip_x - 58.;
++        let mut row = if full {
++            let ink = if r.failed { RED } else if r.sent { TEAL } else { GREEN };
++            at(12., y, width, h)
++                .rounded(px(8.))
++                .hover(|style| style.bg(rgb(BG)))
++                .child(at(6., 11., 34., 34.).rounded(px(9.)).bg(rgb(TINT))
++                    .child(icon(17., 17., glyph, 15., ink)))
++                .when(i != 0, |d| d.child(desk::line(4., -4., width - 8.)))
++        } else {
++            panel(16., y, width, h, 8., CARD).child(icon(17., h / 2. - 1., glyph, 14., c))
+         };
+-        let text_w = strip_x - 47.;
+-        let mut row = panel(16., y, width, h, 8., CARD).child(icon(
+-            if full { 19. } else { 17. },
+-            h / 2. - 1.,
+-            glyph,
+-            14.,
+-            c,
+-        ));
+         if full {
+             let id = r.id.clone();
++            let stamp = self.history_payload(&id).and_then(|item| history_stamp(&item.when));
++            let stamp = stamp.filter(|_| text_w >= 185.);
++            let stamp_width = if stamp.is_some() { 84. } else { 0. };
+             row = row
+-                .child(strong(txt(39., 19., text_w, r.name.clone(), 13., INK)))
++                .child(strong(txt(50., 17., text_w, r.name.clone(), 14., INK)))
+                 .child(numeric(txt(
+-                    39.,
+-                    38.,
+-                    text_w,
+-                    r.detail.clone(),
+-                    12.,
+-                    if r.failed { RED } else { SUB },
++                    50., 39., text_w - stamp_width, r.detail.clone(),
++                    12., if r.failed { RED } else { SUB },
+                 )))
+-                .child(click(
+-                    at(width - 46., 8., 44., 40.)
+-                        .child(icon(22., 20., "\u{e711}", 8., SUB)),
++                .when(stamp.is_some(), |d| d.child(numeric(txt(
++                    50. + text_w - stamp_width, 39., stamp_width, stamp.unwrap_or_default(), 12., SUB,
++                ).justify_end())))
++                .child(press(
++                    at(width - 32., 11., 32., 34.)
++                        .rounded(px(7.)).hover(|d| d.bg(rgb(TINT)))
++                        .child(icon(16., 17., "\u{e74d}", 13., SUB)),
+                     3000 + i,
+                     cx,
+                     move |s, _, _| {
+@@ -414,7 +465,9 @@ impl Ui {
+             let open_id = r.id.clone();
+             row = row
+                 .child(click(
+-                    icon(x - 17., h / 2. - 1., "\u{e8c8}", 12., SUB),
++                    at(x - 36., h / 2. - 17., 32., 34.)
++                        .rounded(px(7.)).hover(|d| d.bg(rgb(TINT)))
++                        .child(icon(16., 17., "\u{e8c8}", 14., SUB)),
+                     1000 + i,
+                     cx,
+                     move |s, _, _| {
+@@ -438,14 +491,11 @@ impl Ui {
+                     },
+                 ))
+                 .child(click(
+-                    button(
+-                        x,
+-                        h / 2. - 14.,
+-                        open_w,
+-                        if full { 28. } else { 26. },
+-                        open_label.clone(),
+-                        false,
+-                    ),
++                    if full {
++                        desk::btn(x, 11., open_w, open_label, false)
++                    } else {
++                        button(x, h / 2. - 13., open_w, 26., open_label, false)
++                    },
+                     2000 + i,
+                     cx,
+                     move |s, _, cx| {
+@@ -477,7 +527,7 @@ impl Ui {
+         if full && can_resend {
+             let id = r.id.clone();
+             row = row.child(click(
+-                button(width - 41. - resend_w, 13., resend_w, 28., resend_label, false),
++                desk::btn(resend_x, 11., resend_w, resend_label, false),
+                 4000 + i,
+                 cx,
+                 move |s, _, cx| {
+@@ -498,38 +548,45 @@ impl Ui {
+         row
+     }
+     pub(super) fn history(&self, mut d: Div, win:&mut Window, cx: &mut Context<Self>) -> Div {
+-        let labels=[L::t("hist.all"),L::t("hist.received"),L::t("hist.sent")];
+-        let widths=labels.each_ref().map(|t|forms::grid(measure_text(cx,t,12.,FontWeight::SEMIBOLD)+16.).clamp(48.,88.));
+-        let total=widths.iter().sum::<f32>()+8.;
+-        let target=20.+widths[..self.tab].iter().sum::<f32>();
+-        let x=motion::slide(win,cx,"history-x",target,self.still);
+-        let width=motion::slide(win,cx,"history-width",widths[self.tab],self.still);
+-        d=d.child(panel(16.,54.,total,32.,8.,CARD))
+-            .child(at(x,58.,width,24.).rounded(px(6.)).bg(rgb(TINT)))
+-            .child(self.field(28.+total,54.,476.-total,32.,field_hint("hist.search"),cx))
+-            .child(at(0.,99.,520.,1.).bg(rgb(EDGE)));
+-        let mut filter_x=20.;
+-        for (i,t) in labels.into_iter().enumerate(){
+-            let w=widths[i];
+-            d = d.child(click(
+-                at(filter_x, 58., w, 24.)
+-                    .rounded(px(6.))
+-                    .when(self.tab == i, |s| {
+-                        s.font_weight(FontWeight::SEMIBOLD)
+-                    })
+-                    .child(center(
+-                        w / 2.,
+-                        12.,
+-                        w,
+-                        t,
+-                        12.,
+-                        if i == self.tab { TEAL } else { SUB },
+-                    )),
+-                30 + i,
+-                cx,
+-                move |s, _, _| s.tab = i,
++        let labels = if L::code() == "zh" {
++            ["全部".to_owned(), "接收".to_owned(), "发送".to_owned()]
++        } else {
++            [L::t("hist.all"), L::t("hist.received"), L::t("hist.sent")]
++        };
++        // Match the brand panel's segmented control. The filter and search stay
++        // in place while only the contents of the record card scroll.
++        let widths = labels.each_ref().map(|t| {
++            (measure_text(cx, t, 13., FontWeight::SEMIBOLD) + 22.).clamp(68., 96.)
++        });
++        let current = self.tab.min(2);
++        let total = widths.iter().sum::<f32>() + 8.;
++        let target = 24. + widths[..current].iter().sum::<f32>();
++        let x = motion::slide(win, cx, "history-x", target, self.still);
++        let width = motion::slide(win, cx, "history-width", widths[current], self.still);
++        let search_x = 20. + total + 12.;
++        d = d.child(at(20., 46., total, 38.).bg(rgb(EDGE)).rounded(px(11.)))
++            .child(at(x, 50., width, 30.).rounded(px(8.)).bg(rgb(CARD))
++                .border_1().border_color(rgb(EDGE)))
++            .child(self.field(search_x, 48., 520. - search_x, 34., field_hint("hist.search"), cx)
++                .bg(rgb(CARD)).border_color(rgb(EDGE)).rounded(px(8.)));
++        let mut filter_x = 24.;
++        for (i, t) in labels.into_iter().enumerate() {
++            let width = widths[i];
++            d = d.child(press(
++                at(filter_x, 50., width, 30.)
++                    .rounded(px(8.))
++                    .when(current == i, |s| s.font_weight(FontWeight::SEMIBOLD))
++                    .when(current != i, |s| s.hover(|d| d.bg(rgb(TINT))))
++                    .child(center(width / 2., 15., width - 4., t, 13.,
++                        if i == current { TEAL } else { SUB })),
++                30 + i, cx, move |s, _, _| {
++                    s.tab = i;
++                    s.scroll.set_offset(point(px(0.), px(0.)));
++                    s.glide = Default::default();
++                    s.thumb_drag = None;
++                },
+             ));
+-            filter_x += w;
++            filter_x += width;
+         }
+         let query = self.edit.text.trim().to_lowercase();
+         let rows = self
+@@ -541,7 +598,7 @@ impl Ui {
+                         .iter()
+                         .any(|s| s.to_lowercase().contains(&query))
+             })
+-            .filter(|r| self.tab == 0 || r.sent == (self.tab == 2))
++            .filter(|r| current == 0 || r.sent == (current == 2))
+             .collect::<Vec<_>>();
+         let mut list = div()
+             .relative()
+@@ -567,47 +624,50 @@ impl Ui {
+         let thumb = (HISTORY_VIEWPORT_HEIGHT * HISTORY_VIEWPORT_HEIGHT
+             / (HISTORY_VIEWPORT_HEIGHT + overflow))
+             .max(HISTORY_THUMB_MIN);
+-        d.child(
+-            at(
+-                0.,
+-                HISTORY_VIEWPORT_TOP,
+-                HISTORY_VIEWPORT_WIDTH,
+-                HISTORY_VIEWPORT_HEIGHT,
+-            )
++        d.child(desk::card(HISTORY_VIEWPORT_TOP, HISTORY_VIEWPORT_HEIGHT))
++        .child(
++            at(20., HISTORY_VIEWPORT_TOP, HISTORY_VIEWPORT_WIDTH, HISTORY_VIEWPORT_HEIGHT)
+                 .id("records")
+                 .track_scroll(&self.scroll)
+                 .overflow_y_scroll()
++                .rounded(px(10.))
+                 .when(rows.is_empty(), |s| {
+-                    // HistoryWindow.xaml:53 EmptyText Margin="0,48,0,0";
+-                    // windows.css .nd-history-empty margin-top:48px.
+-                    s.child(center(260., 58., 480., L::t("hist.empty"), 12., SUB))
++                    let text = if self.records.is_empty() {
++                        desk::tr("暂无传输记录", "No transfers yet").to_owned()
++                    } else {
++                        L::t("hist.empty")
++                    };
++                    s.child(icon(250., 208., "\u{e81c}", 26., SUB))
++                        .child(center(250., 249., 464., text, 14., SUB))
++                        .when(!self.records.is_empty(), |d| {
++                            d.child(click(
++                                desk::btn(186., 274., 128., desk::tr("查看全部", "View all"), false),
++                                904, cx, |s, w, cx| {
++                                    w.blur();
++                                    s.tab = 0;
++                                    s.edit.init(cx, String::new());
++                                    s.glide = Default::default();
++                                    s.thumb_drag = None;
++                                    s.scroll.set_offset(point(px(0.), px(0.)));
++                                },
++                            ))
++                        })
+                 })
+                 .child(list.on_scroll_wheel(cx.listener(Self::wheel))),
+         )
+         .child(self.scrollbar(HISTORY_SCROLLBAR_X, HISTORY_SCROLLBAR_W,
+             HISTORY_VIEWPORT_TOP, HISTORY_VIEWPORT_HEIGHT, thumb, cx))
+-        .child(
+-            at(0., 576., 520., 44.)
+-                .bg(rgb(CARD))
+-                .border_t_1()
+-                .border_color(rgb(EDGE)),
+-        )
+-        .child(txt(
+-            16.,
+-            598.,
+-            400.,
+-            L::f("hist.count", &[&rows.len()]),
+-            12.,
+-            SUB,
+-        ))
++        .child(desk::line(20., 580., 500.))
++        .child(numeric(txt(20., 600., 302., L::f("hist.count", &[&rows.len()]), 12., SUB)))
+         .when(!self.records.is_empty(), |d| {
+-            let clear_label = L::t("hist.clear");
+-            let clear_w = 65f32.max(measure_text(cx, &clear_label, 12., FontWeight::NORMAL) + 4.);
+-            d.child(click(
+-                txt(504. - clear_w, 598., clear_w, clear_label, 12., SUB),
+-                902,
+-                cx,
+-                |_s, w, cx| {
++            let clear_label = if L::code() == "zh" { "清空记录".to_owned() } else { L::t("hist.clear") };
++            let clear_w = (measure_text(cx, &clear_label, 12., FontWeight::NORMAL) + 28.).clamp(80., 190.);
++            d.child(press(
++                at(520. - clear_w, 585., clear_w, 30.)
++                    .rounded(px(7.)).hover(|d| d.bg(rgb(TINT)))
++                    .child(icon(12., 15., "\u{e74d}", 12., SUB))
++                    .child(txt(25., 15., clear_w - 25., clear_label, 12., SUB).justify_end()),
++                902, cx, |_s, w, cx| {
+                     confirm::open(
+                         cx,
+                         w,
+diff --git a/rust/crates/nekodrop-gpui/src/placement.rs b/rust/crates/nekodrop-gpui/src/placement.rs
+index a5b7ef4c88ba9c1f75715c60be4fd11cfc3c0d1f..c2c07d64db52b6a5e12020fb95322461ded434fe 100644
+--- a/rust/crates/nekodrop-gpui/src/placement.rs
++++ b/rust/crates/nekodrop-gpui/src/placement.rs
+@@ -1,3 +1,4 @@
++// QingDrop 2026-12-27. Independent control panel and Windows navigation. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ use super::*;
+ use nekodrop_win_shell::chrome::{self, PixelRect};
+@@ -118,6 +119,8 @@ pub fn show_main(win: &Window, cx: &mut App) {
+                     if IsWindowVisible(hwnd as _) == 0 {
+                         SendMessageW(hwnd as _, WM_PAINT, 0, 0);
+                     }
++                    use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic,ShowWindow,SW_RESTORE};
++                    if IsIconic(hwnd as _) != 0 { ShowWindow(hwnd as _, SW_RESTORE); }
+                     SetWindowPos(
+                         hwnd as _,
+                         HWND_TOP,
+@@ -403,6 +406,9 @@ fn install(win: &Window, kind: usize) {
+                     }
+                 }
+                 let height = rect.height() as f32 / scale;
++                if kind == 0 && x >= 0. && x < width && y >= 0. && y < height {
++                    return if y < 32. && x < width - 92. { 2 } else { 1 };
++                }
+                 let cap_top = if main {
+                     skin::layout().header_y(height)
+                 } else {
+@@ -489,7 +495,7 @@ pub(crate) fn bezier(x: f32, (a, b, c, d): (f32, f32, f32, f32)) -> f32 {
+ impl Ui {
+     pub fn close_panel(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+         self.flush_editor(cx);
+-        if self.page != Main || self.still {
++        if self.page != Main || self.still || self.desk.control {
+             if self.page == Settings {
+                 self.flush_fields(cx);
+             }
+diff --git a/rust/crates/nekodrop-gpui/src/preferences.rs b/rust/crates/nekodrop-gpui/src/preferences.rs
+index 198a1a03534ac56e95cc9348232799baa7d49c7d..f802f2be533ea9f34f7c3a23a31d1f77bba96fdd 100644
+--- a/rust/crates/nekodrop-gpui/src/preferences.rs
++++ b/rust/crates/nekodrop-gpui/src/preferences.rs
+@@ -1,3 +1,4 @@
++// QingDrop 2026-12-27. Independent control panel and Windows navigation. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ // QingDrop: modified 2026-12-26 for the relay diagram label. See GPUI.md.
+ use super::*;
+@@ -10,7 +11,7 @@ pub(super) const PLUS_OPTION: usize = 14;
+ pub(super) const MTA_V1_OPTION: usize = 15;
+ pub(super) const PLUS_NO_FALLBACK_OPTION: usize = 16;
+ pub(super) const PLUS_APP_PASSWORD_OPTION: usize = 17;
+-const KEYS: [&str; PLUS_APP_PASSWORD_OPTION + 1] = [
++pub(super) const KEYS: [&str; PLUS_APP_PASSWORD_OPTION + 1] = [
+     "Discoverable",
+     "LocalSendOn",
+     "QuickShareOn",
+@@ -1126,7 +1127,7 @@ fn main_panels_open(cx: &gpui::App) -> bool {
+     cx.windows()
+         .iter()
+         .filter_map(|h| h.downcast::<Ui>())
+-        .any(|h| h.read(cx).is_ok_and(|u| matches!(u.page, Page::Main | Page::Send)))
++        .any(|h| h.read(cx).is_ok_and(|u| matches!(u.page, Page::Main | Page::Send) && !u.desk.control))
+ }
+ 
+ fn para(x: f32, y: f32, w: f32, h: f32, t: String, size: f32, c: u32) -> Div {
+diff --git a/rust/crates/nekodrop-gpui/src/quick.rs b/rust/crates/nekodrop-gpui/src/quick.rs
+index a5c4a374a6f0cceb0df9fa05d90bbaef9d6e38f5..235579aced757b34bb6a28f6aa3bc99300521143 100644
+--- a/rust/crates/nekodrop-gpui/src/quick.rs
++++ b/rust/crates/nekodrop-gpui/src/quick.rs
+@@ -1,3 +1,4 @@
++// QingDrop 2026-12-27. Independent control panel and Windows navigation. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ use super::*;
+ use nekodrop_core::{l10n::L, relay::Relay, settings::Settings as Config};
+@@ -28,11 +29,11 @@ pub fn relay_label(s: &Config) -> String {
+         L::f("relay.rulesCount", &[&n])
+     }
+ }
+-fn auto_patch(enabled: bool) -> serde_json::Value {
++pub(super) fn auto_patch(enabled: bool) -> serde_json::Value {
+     json!({"AutoAcceptMode":if enabled{"everyone"}else{"off"},"Ask":!enabled})
+ }
+ // GPUI receives raw service state, not the desktop projection's "air" field.
+-fn channel_tip(wifi: &serde_json::Value, demo: bool) -> String {
++pub(super) fn channel_tip(wifi: &serde_json::Value, demo: bool) -> String {
+     if wifi["modeChanging"] == true {
+         return L::t("mode.switching");
+     }
+@@ -56,7 +57,7 @@ fn channel_tip(wifi: &serde_json::Value, demo: bool) -> String {
+ 
+ impl Ui {
+     pub fn quick_menu(&self, mut root: Div, height: f32, w: &mut Window, cx: &mut Context<Self>) -> Div {
+-        let bottom_header = skin::layout().header == skin::HeaderPosition::Bottom;
++        let bottom_header = true;
+         let open = self.quick_popup.is_some();
+         let p = motion::glide_to(
+             w,
+@@ -244,7 +245,7 @@ impl Ui {
+         };
+         root.child(
+             at(
+-                if skin::mac() { 188. } else { 134. },
++                254.,
+                 popup_y,
+                 264.,
+                 cur_h,
+diff --git a/rust/crates/nekodrop-gpui/src/radar.rs b/rust/crates/nekodrop-gpui/src/radar.rs
+index 1920fc8c055d07fa1ccb1e95f2b62a590465a495..6f24450e3bdda376b5f2da7a6c6e3cb43ea4c2bc 100644
+--- a/rust/crates/nekodrop-gpui/src/radar.rs
++++ b/rust/crates/nekodrop-gpui/src/radar.rs
+@@ -1,3 +1,4 @@
++// QingDrop 2026-12-27. Independent control panel and Windows navigation. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ // QingDrop, modified 2026-12-27 for shared AirDrop service status text. See GPUI.md.
+ use super::*;
+@@ -576,7 +577,7 @@ impl Ui {
+         };
+         motion::sync(&mut self.tracks, &self.state.devices)
+     }
+-    fn stage(&mut self, width: f32, h: f32, win: &Window, cx: &mut Context<Self>) -> Div {
++    pub(super) fn stage(&mut self, width: f32, h: f32, win: &Window, cx: &mut Context<Self>) -> Div {
+         let mut d = div().relative().w(px(width)).h(px(h));
+         let empty = self.state.devices.is_empty();
+         let hint = if self.page == Main {
+@@ -742,7 +743,7 @@ impl Ui {
+     /// Main-window status hint derived purely from what the snapshot already
+     /// carries. Mirrors App.Events.cs (state -> air), RadarView.xaml.cs
+     /// Hint/ShowBlocked, and the receiving / done hub states.
+-    fn main_hint(&self) -> Option<(String, String, u32)> {
++    pub(super) fn main_hint(&self) -> Option<(String, String, u32)> {
+         use nekodrop_core::l10n::L;
+         if self.offline {
+             return None;
+@@ -846,7 +847,7 @@ impl Ui {
+     // RadarView.OnHostPreviewKeyDown: Esc drops an armed cancel without cancelling the transfer.
+     // SendWindow.xaml:72 IsCancel makes Esc close the Send window (only once nothing is armed).
+     // Ctrl+V stages the clipboard like 粘贴.
+-    fn radar_keys(&mut self, e: &KeyDownEvent, win: &mut Window, cx: &mut Context<Self>) {
++    pub(super) fn radar_keys(&mut self, e: &KeyDownEvent, win: &mut Window, cx: &mut Context<Self>) {
+         let key = e.keystroke.key.as_str();
+         if self.links_ui.open(){
+             if key=="escape"{self.links_ui.close();cx.stop_propagation();cx.notify()}
+diff --git a/rust/crates/nekodrop-gpui/src/receive.rs b/rust/crates/nekodrop-gpui/src/receive.rs
+index 21e358e26a4c84451b2c4f7795b0f85c9f990cdb..992be37e4897843eff243da5ea6932433ec8b64d 100644
+--- a/rust/crates/nekodrop-gpui/src/receive.rs
++++ b/rust/crates/nekodrop-gpui/src/receive.rs
+@@ -1,3 +1,4 @@
++// QingDrop 2026-12-27. Independent control panel and Windows navigation. See GPUI.md.
+ // QingDrop: modified 2026-12-26 for Windows UI and distribution. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ use super::*;
+@@ -48,7 +49,7 @@ fn wrap(cx: &App, text: &str, width: f32, size: f32) -> Vec<String> {
+     let lines: Vec<String> = out.into_iter().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect();
+     if lines.is_empty() { vec![String::new()] } else { lines }
+ }
+-fn change(mode: usize) -> serde_json::Value {
++pub(super) fn change(mode: usize) -> serde_json::Value {
+     match mode {
+         0 => json!({"Discoverable":false}),
+         1 => json!({"Discoverable":true,"Receive":"contacts"}),
+diff --git a/rust/crates/nekodrop-gpui/src/shell.rs b/rust/crates/nekodrop-gpui/src/shell.rs
+index e31f99f034c11ff81fbcbb0386b731a14bce1449..20f49da4fac746037ff6581d0ed79a1278af9d80 100644
+--- a/rust/crates/nekodrop-gpui/src/shell.rs
++++ b/rust/crates/nekodrop-gpui/src/shell.rs
+@@ -1,3 +1,4 @@
++// QingDrop 2026-12-27. Independent control panel and Windows navigation. See GPUI.md.
+ // QingDrop, modified 2026-12-27 for separate Windows registration and startup. See GPUI.md.
+ // QingDrop: modified 2026-12-26 for Windows UI and distribution. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+@@ -190,6 +191,7 @@ async fn drive(
+         let mut open = None;
+         let mut tab = None;
+         let mut toggle = false;
++        let mut receive = None;
+         let mut finder_sync = false;
+         if let Some(state) = l.changed(ui.state.version) {
+             if state.saved != ui.state.saved {
+@@ -229,6 +231,11 @@ async fn drive(
+  E::TrayQuit=>{host.stop();let _=cx.update(|cx|cx.quit());return}
+  E::TrayLeftClick=>toggle=true,
+  E::TrayOpenMain=>open=Some(Main),
++ E::TrayOpenSettings(target) if target=="history"=>open=Some(History),
++ E::TrayOpenSettings(target) if target=="receive" || target=="send"=>{
++    open=Some(Main);
++    receive=Some(target=="receive");
++ },
+  E::TrayOpenWifi=>open=Some(Wifi),E::TrayOpenSettings(target)=>{open=Some(Page::Settings);tab=Some(match target.as_str(){"network"=>1,"appleid"=>2,"share"|"mta"=>3,"plugins"=>4,"store"=>5,"advanced"|"hardware"=>6,"about"|"updates"=>7,_=>0})},
+  E::TrayPluginAction{plugin_id,action_id}=>l.send(Action::PluginAction(json!({"source":"tray","pluginId":plugin_id,"actionId":action_id}))),
+  E::TrayRunReport=>l.send(Action::Report),
+@@ -298,7 +305,7 @@ async fn drive(
+                     .windows()
+                     .iter()
+                     .filter_map(|h| h.downcast::<Ui>())
+-                    .find(|h| h.read(cx).is_ok_and(|s| s.page == Main));
++                    .find(|h| h.read(cx).is_ok_and(|s| s.page == Main && !s.desk.control));
+                 if main_was_open && main.is_none() {
+                     main_closed = Some(Instant::now());
+                 }
+@@ -330,7 +337,7 @@ async fn drive(
+                             .windows()
+                             .iter()
+                             .filter_map(|h| h.downcast::<Ui>())
+-                            .find(|h| h.read(cx).is_ok_and(|u| u.page == Main))
++                            .find(|h| h.read(cx).is_ok_and(|u| u.page == Main && !u.desk.control))
+                         {
+                             let _ = h.update(cx, |_, w, _| w.remove_window());
+                         }
+@@ -340,11 +347,11 @@ async fn drive(
+                     }
+                 }
+                 if let Some(page) = open {
+-                    if settings.finder_look && matches!(page, Main | Send) {
++                    if receive.is_none() && settings.finder_look && matches!(page, Main | Send) {
+                         crate::finder::open(&ui, cx);
+                     } else {
+                         main_was_open |= page == Main;
+-                        ui.open_tab(page, tab.filter(|_| page == Page::Settings), cx);
++                        ui.open_desktop(page, tab.filter(|_| page == Page::Settings), receive, cx);
+                     }
+                     if page==Send {ui.links_ui.close();}
+                     cx.activate(true)
+diff --git a/rust/crates/nekodrop-win-shell/src/host.rs b/rust/crates/nekodrop-win-shell/src/host.rs
+index 9dece6ef5552b31d81166facb5b55d04f7f452d4..74b528d2253e3372fdac6f4a52b9750d7b3a1421 100644
+--- a/rust/crates/nekodrop-win-shell/src/host.rs
++++ b/rust/crates/nekodrop-win-shell/src/host.rs
+@@ -1,3 +1,4 @@
++// QingDrop: Windows control panel and transfer shortcuts, 2026-12-27. See GPUI.md.
+ // QingDrop, modified 2026-12-27 for separate Windows registration and startup. See GPUI.md.
+ //! Dedicated STA: tray, native layered panels and OLE stay alive without any WebView.
+ use crate::{
+@@ -1516,7 +1517,12 @@ pub fn snapshot(
+     env.encode_wic_png(&bmp)
+ }
+ 
+-// Keep the Windows menu keyboard/accessibility behavior and WPF's grouping.
++// The Windows panel uses a native accessible menu, like QingCast. Keep the
++// three panel destinations separate from the switches that modify settings.
++const MENU_SEND: i32 = 11;
++const MENU_RECEIVE: i32 = 12;
++const MENU_HISTORY: i32 = 13;
++
+ struct TrayMenu<'a> {
+     handle: HMENU,
+     actions: Vec<(&'a String, &'a crate::contract::ShellPluginMenuItem)>,
+@@ -1539,9 +1545,19 @@ impl<'a> TrayMenu<'a> {
+         unsafe {
+             let menu = CreatePopupMenu().ok()?;
+             let mut result = Self { handle: menu, actions: Vec::new() };
+-            append(menu, 1, &t.tray_open, MF_STRING)?;
++            let panel = match L::code() {
++                "zh" => ["控制面板", "发送文件", "接收文件", "传输记录", "退出轻传"],
++                "zh-Hant" => ["控制面板", "傳送檔案", "接收檔案", "傳輸記錄", "結束輕傳"],
++                "en" => ["Control panel", "Send files", "Receive files", "Transfer history", "Quit QingDrop"],
++                _ => [&t.tray_open[..], "Send files", "Receive files", "Transfer history", &t.tray_quit[..]],
++            };
++            append(menu, 1, panel[0], MF_STRING)?;
+             let _ = SetMenuDefaultItem(menu, 1, 0);
+             AppendMenuW(menu, MF_SEPARATOR, 0, None).ok()?;
++            append(menu, MENU_SEND as usize, panel[1], MF_STRING)?;
++            append(menu, MENU_RECEIVE as usize, panel[2], MF_STRING)?;
++            append(menu, MENU_HISTORY as usize, panel[3], MF_STRING)?;
++            AppendMenuW(menu, MF_SEPARATOR, 0, None).ok()?;
+             append(menu, 2, &t.tray_receive, check(snapshot.allow_discoverable))?;
+             append(menu, 3, &t.tray_auto_accept, check(snapshot.auto_accept_mode != "off"))?;
+             let sub = CreatePopupMenu().ok()?;
+@@ -1572,7 +1588,7 @@ impl<'a> TrayMenu<'a> {
+             append(menu, 8, &t.tray_settings, MF_STRING)?;
+             append(menu, 10, &t.tray_report, MF_STRING)?;
+             AppendMenuW(menu, MF_SEPARATOR, 0, None).ok()?;
+-            append(menu, 9, &t.tray_quit, MF_STRING)?;
++            append(menu, 9, panel[4], MF_STRING)?;
+             Some(result)
+         }
+     }
+@@ -1589,6 +1605,9 @@ impl<'a> TrayMenu<'a> {
+             8 => ShellEvent::TrayOpenSettings("general".into()),
+             9 => ShellEvent::TrayQuit,
+             10 => ShellEvent::TrayRunReport,
++            MENU_SEND => ShellEvent::TrayOpenSettings("send".into()),
++            MENU_RECEIVE => ShellEvent::TrayOpenSettings("receive".into()),
++            MENU_HISTORY => ShellEvent::TrayOpenSettings("history".into()),
+             k if k >= 100 => {
+                 let (id,item)=actions.get((k-100) as usize)?;
+                 if !item.enabled {return None;}
+@@ -1628,8 +1647,8 @@ mod menu_tests {
+         snap.mode = "ondemand".into();
+         let menu = TrayMenu::build(&snap).unwrap();
+         unsafe {
+-            assert_eq!(GetMenuItemCount(menu.handle), 11);
+-            let sub = GetSubMenu(menu.handle, 4);
++            assert_eq!(GetMenuItemCount(menu.handle), 15);
++            let sub = GetSubMenu(menu.handle, 8);
+             assert!(!sub.is_invalid());
+             assert_eq!(GetMenuItemCount(sub), 3);
+             for (pos, id) in [4,5,6].into_iter().enumerate() {
+@@ -1637,11 +1656,14 @@ mod menu_tests {
+                 let flags = GetMenuState(sub, id, MF_BYCOMMAND);
+                 assert_eq!(flags & MF_CHECKED.0 != 0, id == 5);
+             }
+-            for (pos, id) in [(0,1),(2,2),(3,3),(5,7),(7,8),(8,10),(10,9)] {
++            for (pos, id) in [(0,1),(2,11),(3,12),(4,13),(6,2),(7,3),(9,7),(11,8),(12,10),(14,9)] {
+                 assert_eq!(GetMenuItemID(menu.handle, pos), id);
+                 assert!(menu.event(&snap,id as i32).is_some());
+             }
+         }
++        for (id, name) in [(MENU_SEND, "send"), (MENU_RECEIVE, "receive"), (MENU_HISTORY, "history")] {
++            assert!(matches!(menu.event(&snap, id), Some(ShellEvent::TrayOpenSettings(s)) if s == name));
++        }
+         assert!(matches!(menu.event(&snap,5), Some(ShellEvent::TraySelectMode(mode)) if mode=="ondemand"));
+         assert!(matches!(menu.event(&snap,10),Some(ShellEvent::TrayRunReport)));
+         assert!(menu.event(&snap,0).is_none());
+diff --git a/rust/crates/nekodrop-win-shell/src/tray.rs b/rust/crates/nekodrop-win-shell/src/tray.rs
+index 63d7d43d54eae3be71225122a7fd623189105ae7..82e8386d2b1fe8c12440a1ab12cc114659e3f304 100644
+--- a/rust/crates/nekodrop-win-shell/src/tray.rs
++++ b/rust/crates/nekodrop-win-shell/src/tray.rs
+@@ -1,3 +1,4 @@
++// QingDrop: panel shortcut and live tray status, 2026-12-27. See GPUI.md.
+ // QingDrop: modified 2026-12-26 for Windows UI and distribution. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! System tray icon (`Shell_NotifyIconW`) and multi-DPI `TrayGlyph` renderer (`app/client/TrayGlyph.cs` & `App.Tray.cs`).
+@@ -366,10 +367,15 @@ pub fn tray_receive_status(snapshot: &ShellUiSnapshot) -> (TrayReceiveState, Str
+ }
+ 
+ pub fn tray_hover_text(label: &str) -> String {
++    let (brand, hint) = match nekodrop_core::l10n::L::code() {
++        "zh" => ("轻传", "单击打开控制面板"),
++        "zh-Hant" => ("輕傳", "按一下開啟控制面板"),
++        _ => ("QingDrop", "Click to open control panel"),
++    };
+     if label.is_empty() {
+-        "轻传".to_string()
++        format!("{brand} · {hint}")
+     } else {
+-        format!("轻传 — {label}")
++        format!("{brand} · {label}")
+     }
+ }
+ 

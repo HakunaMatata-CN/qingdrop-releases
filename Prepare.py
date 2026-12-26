@@ -58,6 +58,22 @@ ISOLATION = {
     'restore.patch': {
         'installer/restore.ps1',
     },
+    'panel.patch': {
+        'rust/crates/nekodrop-gpui/src/cast_receive.rs',
+        'rust/crates/nekodrop-gpui/src/cast_send.rs',
+        'rust/crates/nekodrop-gpui/src/desk.rs',
+        'rust/crates/nekodrop-gpui/src/main.rs',
+        'rust/crates/nekodrop-gpui/src/navigation.rs',
+        'rust/crates/nekodrop-gpui/src/pages.rs',
+        'rust/crates/nekodrop-gpui/src/placement.rs',
+        'rust/crates/nekodrop-gpui/src/preferences.rs',
+        'rust/crates/nekodrop-gpui/src/quick.rs',
+        'rust/crates/nekodrop-gpui/src/radar.rs',
+        'rust/crates/nekodrop-gpui/src/receive.rs',
+        'rust/crates/nekodrop-gpui/src/shell.rs',
+        'rust/crates/nekodrop-win-shell/src/host.rs',
+        'rust/crates/nekodrop-win-shell/src/tray.rs',
+    },
 }
 ALLOWED = {
     'app/shellext/shell.cpp','installer/nekodrop.iss','installer/sparse/AppxManifest.xml',

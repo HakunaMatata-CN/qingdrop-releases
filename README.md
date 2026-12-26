@@ -1,6 +1,6 @@
 # 轻传 · QingDrop
 
-**轻传是 [zheznanohana](https://github.com/zheznanohana) 与社区贡献者开发的开源项目 [NekoDrop](https://github.com/zheznanohana/nekodrop) 的非官方 Windows 界面版。**
+**轻传是 [zheznanohana](https://github.com/zheznanohana) 与社区贡献者开发的开源项目 [NekoDrop](https://github.com/zheznanohana/nekodrop) 的非官方 Windows 客户端，采用轻系列独立设计的控制面板。**
 
 设备发现、文件收发、跨设备转发、传输协议、系统服务和驱动均沿用 NekoDrop 的实现。感谢原作者和所有贡献者开放源码，持续完善硬件支持并分享实机测试结果。
 
@@ -8,7 +8,9 @@
 
 ## 轻传做了哪些调整
 
-- **界面与图标**　采用轻系列图标和浅色、深色配色，调整标题栏、系统托盘和资源管理器菜单。具体改动见 [Windows 补丁](windows.patch) 和 [主题文件](qingdrop.nekotheme)。
+- **控制面板**　沿用轻投的双页布局。发送页可添加文件、文件夹或粘贴链接，选好设备再开始发送。接收页可修改设备名、保存目录和各协议的接收范围，收到请求时在页内确认。
+- **窗口与托盘**　传输记录与设置各自独立，切换时保留待发文件。托盘可以直接打开收发面板与记录。附近设备保留雷达、列表等已启用视图。
+- **源码**　[控制面板实现](panel.patch) 使用原有 GPUI 和 NekoDrop 的状态与命令接口。[Windows 外观](windows.patch) 和[主题](qingdrop.nekotheme)提供轻系列图标和浅色、深色配色。
 - **版本与更新**　轻传跟随 NekoDrop 正式版，沿用对应版本号。轻传只从[轻传发布页](https://github.com/HakunaMatata-CN/qingdrop-releases/releases)检查更新。
 
 ## 在 Windows 上使用
