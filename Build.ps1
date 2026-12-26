@@ -156,7 +156,8 @@ try {
         Invoke-ClientCheck -Parameters @($testName) | Out-Null
     }
     $result = Invoke-ClientCheck -Parameters @('--validate-theme',(Resolve-Path -LiteralPath $theme).Path)
-    if ($result.Trim() -ne "$($pack.id) v$($pack.schemaVersion)") { throw "Unexpected theme validation: $result" }
+    $expectedTheme = '"{0}" v{1}' -f $pack.id,$pack.schemaVersion
+    if ($result.Trim() -cne $expectedTheme) { throw "Unexpected theme validation: $result" }
     # Independent debug workspace tests include the English string export,
     # all embedded translations, theme rendering helpers and updater checks.
     if (!$ci) {

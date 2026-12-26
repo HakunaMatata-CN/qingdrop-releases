@@ -16,7 +16,6 @@
   "mode": "auto",
   "chrome": {
     "titleBar": "windows",
-    "backdrop": "solid",
     "corners": "round"
   },
   "geometry": {

@@ -10,7 +10,7 @@ ALLOWED = {
     'app/shellext/shell.cpp','installer/nekodrop.iss','installer/sparse/AppxManifest.xml',
     'rust/crates/nekodrop-core/src/l10n.rs','rust/crates/nekodrop-core/src/updater.rs',
     'rust/crates/nekodrop-gpui/build.rs',
-    *('rust/crates/nekodrop-gpui/src/'+f+'.rs' for f in ['about','confirm','main','receive','shell','skin']),
+    *('rust/crates/nekodrop-gpui/src/'+f+'.rs' for f in ['about','confirm','main','preferences','receive','shell','skin']),
     'rust/crates/nekodrop-win-shell/src/shell_reg.rs','rust/crates/nekodrop-win-shell/src/tray.rs',
 }
 ASSETS = {

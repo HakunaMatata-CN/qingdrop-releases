@@ -36,7 +36,7 @@ index 8312c8b..2399844 100644
  }
  
 diff --git a/installer/nekodrop.iss b/installer/nekodrop.iss
-index 7e4d06e..7a4e3ea 100644
+index 7e4d06e..2699787 100644
 --- a/installer/nekodrop.iss
 +++ b/installer/nekodrop.iss
 @@ -1,3 +1,4 @@
@@ -66,9 +66,9 @@ index 7e4d06e..7a4e3ea 100644
 -en.Failed=nekodrop's system parts did not install:%n%n%1%n%nFull log: %2
 -zh.StartNow=启动 nekodrop
 -en.StartNow=Start nekodrop
-+zh.Failed=轻传 的系统组件没有装好：%n%n%1%n%n完整日志：%2
++zh.Failed=轻传的系统组件安装失败：%n%n%1%n%n完整日志：%2
 +en.Failed=QingDrop's system parts did not install:%n%n%1%n%nFull log: %2
-+zh.StartNow=启动 轻传
++zh.StartNow=启动轻传
 +en.StartNow=Start QingDrop
  zh.Desktop=创建桌面快捷方式
  en.Desktop=Create a desktop shortcut
@@ -203,7 +203,7 @@ index fc39653..66f95bd 100644
              </com:SurrogateServer>
            </com:ComServer>
 diff --git a/rust/crates/nekodrop-core/src/l10n.rs b/rust/crates/nekodrop-core/src/l10n.rs
-index 7581e26..2cc1923 100644
+index 7581e26..3fcab00 100644
 --- a/rust/crates/nekodrop-core/src/l10n.rs
 +++ b/rust/crates/nekodrop-core/src/l10n.rs
 @@ -1,3 +1,4 @@
@@ -211,7 +211,7 @@ index 7581e26..2cc1923 100644
  // SPDX-License-Identifier: GPL-2.0-only
  //! 10-language localization (`zh`, `zh-Hant`, `en`, `fr`, `es`, `ko`, `ja`, `ru`, `uk`, `th`)
  //! and Crowdin `en.json` source export, mirroring `app/NekoDrop.Core/Localization/L10n.cs`.
-@@ -159,7 +160,19 @@ impl L {
+@@ -159,7 +160,27 @@ impl L {
      }
  
      pub fn t(key: &str) -> String {
@@ -220,6 +220,14 @@ index 7581e26..2cc1923 100644
 +        let text = Self::t_for(lang, key);
 +        // Only display labels. Leave protocol names, paths and instructions intact.
 +        match key {
++            "verb" | "send.title" if lang == "zh" => "用轻传发送".into(),
++            "verb" | "send.title" if lang == "zh-Hant" => "使用輕傳傳送".into(),
++            "store.item.themes.hint" if lang == "zh" =>
++                "可更换强调色、选择内置主题或导入自定义主题。未安装时使用轻传默认配色。".into(),
++            "store.item.themes.hint" if lang == "zh-Hant" =>
++                "可變更強調色、選擇內建主題或匯入自訂主題。未安裝時使用輕傳預設配色。".into(),
++            "store.item.themes.hint" if lang == "en" =>
++                "Choose an accent or import a theme. Without this module, QingDrop uses its default palette.".into(),
 +            "verb" | "tray.open" | "hist.title" | "set.adminDrag" | "drag.title"
 +            | "report.missing" | "send.title" | "wifi.title" | "set.title"
 +            | "set.updateLaunchHint" | "update.title" | "update.body" | "update.bodyPreview"
@@ -697,8 +705,27 @@ index c7be85d..8f861fd 100644
                          .set_description(L::f("err.singleInstance", &[&e]))
                          .show();
                  }
+diff --git a/rust/crates/nekodrop-gpui/src/preferences.rs b/rust/crates/nekodrop-gpui/src/preferences.rs
+index d3fe1df..198a1a0 100644
+--- a/rust/crates/nekodrop-gpui/src/preferences.rs
++++ b/rust/crates/nekodrop-gpui/src/preferences.rs
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0-only
++// QingDrop: modified 2026-12-26 for the relay diagram label. See GPUI.md.
+ use super::*;
+ use nekodrop_core::l10n::L;
+ use nekodrop_core::relay::{Relay, RelayEnd, RelayRule};
+@@ -616,7 +617,7 @@ impl Ui {
+                 ),
+             );
+             list = list.child(panel(230., mid - 21., 92., 42., 8., CARD));
+-            list = list.child(center(276., mid, 88., "nekodrop", 11.5, INK));
++            list = list.child(center(276., mid, 88., "轻传", 11.5, INK));
+             for (i, e) in srcs.iter().enumerate() {
+                 let by = lane_y(i) - 18.;
+                 list = list
 diff --git a/rust/crates/nekodrop-gpui/src/receive.rs b/rust/crates/nekodrop-gpui/src/receive.rs
-index 9c10526..be0f4da 100644
+index 9c10526..21e358e 100644
 --- a/rust/crates/nekodrop-gpui/src/receive.rs
 +++ b/rust/crates/nekodrop-gpui/src/receive.rs
 @@ -1,3 +1,4 @@
@@ -715,7 +742,7 @@ index 9c10526..be0f4da 100644
 -                14.,
 -                if mode == 0 { 0x888888 } else { TEAL },
 -            )),
-+            qingdrop_logo(if skin::mac(){94.}else{40.}, header_y + 5.5, 28.)
++            qingdrop_logo(if skin::mac(){96.}else{42.}, header_y + 5.5, 28.)
 +                .opacity(if mode == 0 { 0.48 } else { 1.0 }),
              71001,
              cx,
@@ -855,15 +882,303 @@ index 33671c4..77bc278 100644
  
      if let Ok(pkgs) = list_registered_menu_packages() {
 diff --git a/rust/crates/nekodrop-win-shell/src/tray.rs b/rust/crates/nekodrop-win-shell/src/tray.rs
-index 9d6ae2e..0ac59d4 100644
+index 9d6ae2e..63d7d43 100644
 --- a/rust/crates/nekodrop-win-shell/src/tray.rs
 +++ b/rust/crates/nekodrop-win-shell/src/tray.rs
-@@ -1,3 +1,4 @@
+@@ -1,7 +1,8 @@
 +// QingDrop: modified 2026-12-26 for Windows UI and distribution. See GPUI.md.
  // SPDX-License-Identifier: GPL-2.0-only
  //! System tray icon (`Shell_NotifyIconW`) and multi-DPI `TrayGlyph` renderer (`app/client/TrayGlyph.cs` & `App.Tray.cs`).
  
-@@ -495,9 +496,9 @@ pub fn tray_receive_status(snapshot: &ShellUiSnapshot) -> (TrayReceiveState, Str
+-use crate::assets::{NEKODROP_ICO, TRAY_BACKGROUND_PNG, TRAY_RECEIVING_PNG, TRAY_WAITING_PNG};
++use crate::assets::NEKODROP_ICO;
+ use crate::chrome::windows_build_number;
+ use crate::contract::{RgbaColor, ShellUiSnapshot};
+ use crate::d2d::{d2d_color, ensure_com_sta, D2dEnv};
+@@ -9,10 +10,10 @@ use std::mem::size_of;
+ use std::ptr::{null, null_mut};
+ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+ use windows::Win32::Graphics::Direct2D::Common::{
+-    D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D_POINT_2F, D2D_RECT_F,
++    D2D1_COLOR_F, D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN, D2D_POINT_2F,
+ };
+ use windows::Win32::Graphics::Direct2D::{
+-    ID2D1Bitmap, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_ELLIPSE,
++    D2D1_ELLIPSE,
+ };
+ use windows::Win32::Graphics::Gdi::{
+     CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+@@ -108,112 +109,12 @@ pub fn taskbar_is_light() -> bool {
+     }
+ }
+ 
+-/// Draws the monochrome cat-head glyph at `size`x`size` in straight BGRA (`len = size * size * 4`).
++/// Render the QingDrop mark at the taskbar's actual DPI.
+ pub fn draw_glyph_bgra(size: u32, color: RgbaColor) -> windows::core::Result<Vec<u8>> {
+-    ensure_com_sta();
+-    let env = D2dEnv::new()?;
+-    let scale = size as f32 / 32.0;
+-
+-    // 1. Render head + two ears
+-    let (bmp_head, rt_head) = env.create_wic_target(size, size, 96.0)?;
+-    unsafe {
+-        let b = rt_head.CreateSolidColorBrush(&d2d_color(color), None)?;
+-        rt_head.BeginDraw();
+-        rt_head.Clear(Some(&D2D1_COLOR_F {
+-            r: 0.0,
+-            g: 0.0,
+-            b: 0.0,
+-            a: 0.0,
+-        }));
+-        rt_head.FillEllipse(
+-            &D2D1_ELLIPSE {
+-                point: D2D_POINT_2F {
+-                    x: 16.0 * scale,
+-                    y: 19.25 * scale,
+-                },
+-                radiusX: 13.0 * scale,
+-                radiusY: 9.75 * scale,
+-            },
+-            &b,
+-        );
+-        for tri in [
+-            [(4.0f32, 18.0f32), (6.0, 2.5), (15.5, 11.0)],
+-            [(28.0, 18.0), (26.0, 2.5), (16.5, 11.0)],
+-        ] {
+-            let path = env.d2d.CreatePathGeometry()?;
+-            let sink = path.Open()?;
+-            sink.BeginFigure(
+-                D2D_POINT_2F {
+-                    x: tri[0].0 * scale,
+-                    y: tri[0].1 * scale,
+-                },
+-                D2D1_FIGURE_BEGIN_FILLED,
+-            );
+-            sink.AddLine(D2D_POINT_2F {
+-                x: tri[1].0 * scale,
+-                y: tri[1].1 * scale,
+-            });
+-            sink.AddLine(D2D_POINT_2F {
+-                x: tri[2].0 * scale,
+-                y: tri[2].1 * scale,
+-            });
+-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+-            sink.Close()?;
+-            rt_head.FillGeometry(&path, &b, None);
+-        }
+-        rt_head.EndDraw(None, None)?;
+-    }
+-
+-    // 2. Render eyes coverage mask
+-    let (bmp_eyes, rt_eyes) = env.create_wic_target(size, size, 96.0)?;
+-    unsafe {
+-        let eb = rt_eyes.CreateSolidColorBrush(
+-            &D2D1_COLOR_F {
+-                r: 0.0,
+-                g: 0.0,
+-                b: 0.0,
+-                a: 1.0,
+-            },
+-            None,
+-        )?;
+-        rt_eyes.BeginDraw();
+-        rt_eyes.Clear(Some(&D2D1_COLOR_F {
+-            r: 0.0,
+-            g: 0.0,
+-            b: 0.0,
+-            a: 0.0,
+-        }));
+-        for (ex, ey) in [(11.5f32, 19.4f32), (20.5f32, 19.4f32)] {
+-            rt_eyes.FillEllipse(
+-                &D2D1_ELLIPSE {
+-                    point: D2D_POINT_2F {
+-                        x: ex * scale,
+-                        y: ey * scale,
+-                    },
+-                    radiusX: 2.3 * scale,
+-                    radiusY: 2.3 * scale,
+-                },
+-                &eb,
+-            );
+-        }
+-        rt_eyes.EndDraw(None, None)?;
+-    }
+-
+-    let mut head_px = copy_wic_bgra(&env, &bmp_head, size)?;
+-    let eyes_px = copy_wic_bgra(&env, &bmp_eyes, size)?;
+-
+-    for i in (0..head_px.len()).step_by(4) {
+-        let cut = eyes_px[i + 3] as u32;
+-        if cut == 0 {
+-            continue;
+-        }
+-        let a = head_px[i + 3] as u32;
+-        head_px[i + 3] = ((a * (255 - cut)) / 255) as u8;
+-    }
+-    Ok(head_px)
++    draw_receive_state_bgra(size, TrayReceiveState::Idle, Some(color))
+ }
+ 
+-/// Draws `Waiting` or `Receiving` icon at `size`x`size` in straight BGRA.
++/// Preserve the upstream state and high-contrast policies. Change only the artwork.
+ pub fn draw_receive_state_bgra(
+     size: u32,
+     state: TrayReceiveState,
+@@ -222,98 +123,69 @@ pub fn draw_receive_state_bgra(
+     ensure_com_sta();
+     let env = D2dEnv::new()?;
+     let (bmp, rt) = env.create_wic_target(size, size, 96.0)?;
+-    let src_bytes = match state {
+-        TrayReceiveState::Waiting => TRAY_WAITING_PNG,
+-        _ => TRAY_RECEIVING_PNG,
++    let s = size as f32 / 32.;
++    let k = if monochrome.is_some() { s } else { s * 0.79 };
++    let point = |x: f32, y: f32| D2D_POINT_2F {
++        x: 16. * s + (x - 16.) * k, y: 16. * s + (y - 16.) * k,
+     };
+-
++    let color = monochrome.unwrap_or_else(|| RgbaColor::rgb(255, 255, 255));
+     unsafe {
+-        rt.BeginDraw();
+-        rt.Clear(Some(&D2D1_COLOR_F {
+-            r: 0.0,
+-            g: 0.0,
+-            b: 0.0,
+-            a: 0.0,
+-        }));
+-        let sz = size as f32;
+-        if let Some(src_bmp) = env.decode_bitmap_from_bytes(&rt, src_bytes) {
+-            if monochrome.is_none() {
+-                if let Some(bg_bmp) = env.decode_bitmap_from_bytes(&rt, TRAY_BACKGROUND_PNG) {
+-                    draw_bitmap_hq(&rt, &bg_bmp, 0.0, 0.0, sz, sz);
+-                }
+-                let inset = (size as f64 / 8.0).round() as f32;
+-                let inner = (sz - 2.0 * inset).max(1.0);
+-                draw_bitmap_hq(&rt, &src_bmp, inset, inset, inner, inner);
+-            } else {
+-                draw_bitmap_hq(&rt, &src_bmp, 0.0, 0.0, sz, sz);
+-            }
+-        }
+-        rt.EndDraw(None, None)?;
+-    }
+-
+-    let mut px = copy_wic_bgra(&env, &bmp, size)?;
+-    if state == TrayReceiveState::Sending {
+-        // Mirror only the arrow within the cat, not its ears or the tray plate.
+-        // The normalized arrow box in tray-receiving.png is (28,33)..(99,119)/126.
+-        let n = size as usize;
+-        let inset = if monochrome.is_some() {
+-            0
+-        } else {
+-            (size as f64 / 8.).round() as usize
++        let brush = rt.CreateSolidColorBrush(&d2d_color(color), None)?;
++        let plate = rt.CreateSolidColorBrush(&d2d_color(RgbaColor::rgb(24, 93, 154)), None)?;
++        let style = env.round_cap_stroke(false)?;
++        let path = env.d2d.CreatePathGeometry()?;
++        let sink = path.Open()?;
++        let line = |x, y, u, v| {
++            sink.BeginFigure(point(x, y), D2D1_FIGURE_BEGIN_HOLLOW);
++            sink.AddLine(point(u, v));
++            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+         };
+-        let edge = |v: usize| inset + ((n - 2 * inset) * v + 63) / 126;
+-        let (top, end) = (edge(32), edge(120));
+-        for y in top..(top + end) / 2 {
+-            for x in edge(27)..edge(100) {
+-                for channel in 0..4 {
+-                    px.swap(
+-                        4 * (y * n + x) + channel,
+-                        4 * ((end - 1 - (y - top)) * n + x) + channel,
+-                    );
++        match state {
++            TrayReceiveState::Idle => {
++                for d in [1.0f32, -1.0] {
++                    let p = |x: f32, y: f32| point(16. + (x - 16.) * d, 16. + (y - 16.) * d);
++                    sink.BeginFigure(p(3., 14.), D2D1_FIGURE_BEGIN_HOLLOW);
++                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
++                        point1: p(3., 10.5), point2: p(5.5, 8.), point3: p(9., 8.),
++                    });
++                    sink.AddLine(p(27., 8.));
++                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
++                    for dy in [-4.5f32, 4.5] {
++                        sink.BeginFigure(p(22., 8. + dy), D2D1_FIGURE_BEGIN_HOLLOW);
++                        sink.AddLine(p(28., 8.));
++                        sink.EndFigure(D2D1_FIGURE_END_OPEN);
++                    }
+                 }
+             }
++            TrayReceiveState::Waiting => {
++                line(16., 9., 16., 16.);
++                line(16., 16., 21., 19.);
++            }
++            TrayReceiveState::Sending | TrayReceiveState::Receiving => {
++                let (tail, tip, wing) = if state == TrayReceiveState::Sending {
++                    (21., 4., 11.)
++                } else { (4., 21., 14.) };
++                line(16., tail, 16., tip);
++                line(9., wing, 16., tip);
++                line(23., wing, 16., tip);
++                line(5., 27., 27., 27.);
++            }
+         }
+-    }
+-    if let Some(fg) = monochrome {
+-        for i in (0..px.len()).step_by(4) {
+-            let b = px[i] as f32 / 255.0;
+-            let g = px[i + 1] as f32 / 255.0;
+-            let r = px[i + 2] as f32 / 255.0;
+-            let a = px[i + 3] as f32;
+-            let max = r.max(g).max(b);
+-            let min = r.min(g).min(b);
+-            let brightness = (max + min) * 0.5;
+-            let coverage = ((brightness - 0.18) / 0.25).clamp(0.0, 1.0);
+-            px[i] = fg.b;
+-            px[i + 1] = fg.g;
+-            px[i + 2] = fg.r;
+-            px[i + 3] = (a * coverage).round().clamp(0.0, 255.0) as u8;
++        sink.Close()?;
++        rt.BeginDraw();
++        rt.Clear(Some(&D2D1_COLOR_F { r: 0., g: 0., b: 0., a: 0. }));
++        if monochrome.is_none() {
++            rt.FillRoundedRectangle(&crate::d2d::rrect(s, s, 30.*s, 30.*s, 8.*s), &plate);
+         }
++        if state == TrayReceiveState::Waiting {
++            rt.DrawEllipse(&D2D1_ELLIPSE {
++                point: point(16., 16.), radiusX: 12.*k, radiusY: 12.*k,
++            }, &brush, 3.4*k, None);
++        }
++        rt.DrawGeometry(&path, &brush, 3.7*k, Some(&style));
++        rt.EndDraw(None, None)?;
+     }
+-    Ok(px)
+-}
+-
+-unsafe fn draw_bitmap_hq(
+-    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+-    bmp: &ID2D1Bitmap,
+-    x: f32,
+-    y: f32,
+-    w: f32,
+-    h: f32,
+-) {
+-    let dst = D2D_RECT_F {
+-        left: x,
+-        top: y,
+-        right: x + w,
+-        bottom: y + h,
+-    };
+-    rt.DrawBitmap(
+-        bmp,
+-        Some(&dst),
+-        1.0,
+-        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+-        None,
+-    );
++    copy_wic_bgra(&env, &bmp, size)
+ }
+ 
+ fn copy_wic_bgra(
+@@ -495,9 +367,9 @@ pub fn tray_receive_status(snapshot: &ShellUiSnapshot) -> (TrayReceiveState, Str
  
  pub fn tray_hover_text(label: &str) -> String {
      if label.is_empty() {
