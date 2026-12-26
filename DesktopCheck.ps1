@@ -29,11 +29,9 @@ $registration = "$mock\Host"
 $service = "$mock\Service"
 $owner = "$mock\Owner"
 $original = Join-Path $sandbox 'nekodrop'
-$desktop = Join-Path $sandbox 'QingDropDesktop'
+$defaultDesktop = Join-Path $sandbox 'QingDropDesktop'
 $fixture = Join-Path $sandbox 'fixture.exe'
-$uninstaller = Join-Path $desktop 'unins000.exe'
 $originalImage = '"{0}\nekodrop-engine.exe" service' -f $original
-$desktopImage = '"{0}\nekodrop-engine.exe" service' -f $desktop
 foreach ($path in $mock,$sandbox,$stage) {
     if (Test-Path -LiteralPath $path) { throw "Expected an unused test path: $path" }
 }
@@ -43,6 +41,11 @@ foreach ($dir in "$PSScriptRoot\U","$PSScriptRoot\U\build") {
     }
 }
 
+function Set-DesktopFixture([string]$Directory) {
+    $script:desktop = $Directory
+    $script:uninstaller = Join-Path $Directory 'unins000.exe'
+    $script:desktopImage = '"{0}\nekodrop-engine.exe" service' -f $Directory
+}
 function Assert-File([string]$Path, [string]$Contents) {
     if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Missing fixture file: $Path" }
     if ($PSBoundParameters.ContainsKey('Contents') -and [IO.File]::ReadAllText($Path) -cne $Contents) {
@@ -89,20 +92,51 @@ function Assert-Original {
     foreach ($file in $hostFiles.Keys) { Assert-File "$original\$file" $hostFiles[$file] }
     if (@(Get-ChildItem -LiteralPath $original -Force).Count -ne $hostFiles.Count) { throw 'Wrote into the original installation' }
 }
-function Invoke-Fixture([string]$Case, [switch]$Uninstall) {
+function Invoke-Fixture([string]$Case, [switch]$Uninstall, [string]$Directory, [switch]$Reject) {
     $program = if ($Uninstall) { $uninstaller } else { $fixture }
     Assert-File $program
     $arguments = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',('/LOG="{0}\{1}.log"' -f $sandbox,$Case))
-    if (!$Uninstall) { $arguments += '/TASKS=mcp' }
+    if (!$Uninstall) {
+        $arguments += '/TASKS=mcp'
+        if ($Directory) { $arguments += ('/DIR="{0}"' -f $Directory) }
+    }
     $result = Start-Process -FilePath $program -ArgumentList $arguments -PassThru -Wait
-    if ($result.ExitCode -ne 0) {
+    # Only a refusal at PrepareToInstall counts as a rejected destination.
+    $expected = if ($Reject) { 7 } else { 0 }
+    if ($result.ExitCode -ne $expected) {
         Get-Content "$sandbox\$Case.log" -Tail 20 -ErrorAction SilentlyContinue
-        throw "$Case failed with exit code $($result.ExitCode)"
+        throw "$Case returned $($result.ExitCode), expected $expected"
     }
     if ($Uninstall) {
         foreach ($item in $owner,$uninstaller,"$desktop\nekodrop-gpui.exe","$desktop\qingdrop-engine.exe","$desktop\ordinary.txt") {
             Assert-Absent $item
         }
+    }
+}
+function Invoke-WizardFixture {
+    # Let the fixture operate the visible wizard, without /TASKS or silent mode.
+    Assert-File $fixture
+    $log = Join-Path $sandbox 'wizard.log'
+    $arguments = @('/QINGTEST=yes','/SP-','/NORESTART',('/LOG="{0}"' -f $log))
+    $process = Start-Process -FilePath $fixture -ArgumentList $arguments -PassThru
+    try {
+        if (!$process.WaitForExit(90000)) {
+            # Inno's loader starts a child process for the wizard.
+            $process.Kill($true)
+            [void]$process.WaitForExit(10000)
+            throw 'Fixture wizard did not finish within 90 seconds'
+        }
+        if ($process.ExitCode -ne 0) { throw "Fixture wizard returned $($process.ExitCode)" }
+        Assert-File $log
+        $text = [IO.File]::ReadAllText($log)
+        foreach ($marker in 'QingDrop directory page OK','QingDrop native tasks OK','QingDrop native finish OK') {
+            if (!$text.Contains($marker)) { throw "Missing wizard check: $marker" }
+        }
+    } catch {
+        Get-Content -LiteralPath $log -Tail 30 -ErrorAction SilentlyContinue
+        throw
+    } finally {
+        $process.Dispose()
     }
 }
 function Assert-Desktop([switch]$Platform) {
@@ -154,6 +188,13 @@ try {
         [IO.File]::WriteAllText($path, $contents)
     }
 
+    if ([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        $probe = Join-Path $sandbox '安全目录 QingDrop'
+        & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PSScriptRoot\SecureDir.ps1" -Probe -Target $probe
+        if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $probe -PathType Container)) { throw 'ACL probe failed' }
+        Write-Host 'PASS custom installation directory ACL'
+    }
+
     # Compile the shipping branch for syntax and source coverage only.
     & $compiler /Q "/O$sandbox" /Fcompile-only $source
     if ($LASTEXITCODE -ne 0) { throw 'Production branch failed to compile with mock files' }
@@ -170,6 +211,7 @@ try {
     New-Item -Path $mock | Out-Null
     $mockCreated = $true
 
+    Set-DesktopFixture $defaultDesktop
     Set-Original '3.6.8'
     Invoke-Fixture 'original-first'
     Assert-Desktop
@@ -224,6 +266,70 @@ try {
     Assert-Absent $registration
     Assert-Absent $service
     Write-Host 'PASS standalone desktop uninstalls its own simulated service'
+    Reset-Case
+
+    Invoke-WizardFixture
+    Assert-Desktop -Platform
+    Assert-Image $desktopImage
+    Invoke-Fixture 'remove-wizard' -Uninstall
+    Assert-Absent $service
+    Write-Host 'PASS interactive directory, tasks and finish pages, installation and uninstall'
+    Reset-Case
+
+    Set-DesktopFixture (Join-Path $sandbox '轻传 测试\自定义目录')
+    Invoke-Fixture 'custom-first' -Directory $desktop
+    Assert-Desktop -Platform
+    Assert-Image $desktopImage
+    Assert-Absent $defaultDesktop
+    [IO.File]::WriteAllText("$desktop\modules.json", $modules)
+    [IO.File]::WriteAllText("$desktop\ordinary.txt", 'older client file')
+    # No /DIR on update. The fixture has no Inno uninstall registry entry.
+    Invoke-Fixture 'custom-upgrade'
+    Assert-Desktop -Platform
+    Assert-Image $desktopImage
+    Assert-File "$desktop\modules.json" $modules
+    Assert-Absent $defaultDesktop
+    Invoke-Fixture 'reject-moved-upgrade' -Directory $defaultDesktop -Reject
+    Assert-Desktop -Platform
+    Assert-Image $desktopImage
+    Assert-File "$desktop\modules.json" $modules
+    Assert-Absent $defaultDesktop
+    Invoke-Fixture 'remove-custom' -Uninstall
+    Assert-Absent "$desktop\nekodrop-engine.exe"
+    Assert-Absent $service
+    Assert-Absent $registration
+    Write-Host 'PASS Chinese path with spaces, upgrade without /DIR, relocation refused, service ownership and uninstall'
+    Reset-Case
+
+    Set-Original '3.6.8'
+    Invoke-Fixture 'reject-original' -Directory $original -Reject
+    Assert-Original
+    Assert-Absent $owner
+    Invoke-Fixture 'reject-original-child' -Directory "$original\QingDropDesktop" -Reject
+    Assert-Original
+    Assert-Absent $owner
+    $occupied = Join-Path $sandbox '其他 应用'
+    [IO.Directory]::CreateDirectory($occupied) | Out-Null
+    [IO.File]::WriteAllText("$occupied\ordinary.txt", 'unrelated file')
+    Invoke-Fixture 'reject-occupied' -Directory $occupied -Reject
+    Assert-File "$occupied\ordinary.txt" 'unrelated file'
+    if (@(Get-ChildItem -LiteralPath $occupied -Force).Count -ne 1) { throw 'Wrote into an unrelated directory' }
+    Assert-Original
+    Assert-Absent $owner
+    Assert-Absent $defaultDesktop
+    Write-Host 'PASS conflicting destinations rejected without changing the original or unrelated files'
+
+    Invoke-Fixture 'custom-with-original' -Directory $desktop
+    Assert-Desktop
+    Assert-Original
+    [IO.File]::WriteAllText("$desktop\ordinary.txt", 'older client file')
+    Invoke-Fixture 'custom-shared-upgrade'
+    Assert-Desktop
+    Assert-Original
+    Assert-Absent $defaultDesktop
+    Invoke-Fixture 'remove-custom-shared' -Uninstall
+    Assert-Original
+    Write-Host 'PASS custom path with original installed, update and uninstall preserve original service and files'
 } finally {
     if ($mockCreated -and (Test-Path -LiteralPath $mock)) { Remove-Item -LiteralPath $mock -Recurse -Force }
     if ($stageCreated -and (Test-Path -LiteralPath $stage)) { Remove-Item -LiteralPath $stage -Recurse -Force }

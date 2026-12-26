@@ -22,9 +22,11 @@ AppVersion={#AppVersion}
 VersionInfoVersion={#AppVersion}.0
 AppPublisher=QingDrop (unofficial NekoDrop UI)
 AppPublisherURL=https://github.com/HakunaMatata-CN/qingdrop-releases
-DefaultDirName={#Home}
-DisableDirPage=yes
-UsePreviousAppDir=no
+DefaultDirName={code:DefaultLocation}
+DisableDirPage=no
+UsePreviousAppDir=yes
+AllowUNCPath=no
+DirExistsWarning=no
 DisableProgramGroupPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -45,6 +47,9 @@ Name: "mcp"; Description: "{cm:Mcp}"; Flags: unchecked
 Name: "desktop"; Description: "{cm:Desktop}"
 
 [Files]
+#ifndef Fixture
+Source: "..\..\SecureDir.ps1"; Flags: dontcopy
+#endif
 ; The installed client never loads DLLs, engines or modules from the original installation.
 Source: "..\build\stage\install.ps1"; Flags: dontcopy
 Source: "..\build\stage\nekodrop.exe"; DestDir: "{app}"; DestName: "nekodrop-gpui.exe"; Flags: ignoreversion
@@ -84,7 +89,13 @@ Filename: "{app}\nekodrop-flclash-link.exe"; Parameters: "--disable"; Flags: wai
 Filename: "{app}\nekodrop-gpui.exe"; Parameters: "--unregister"; Flags: waituntilterminated skipifdoesntexist runhidden; RunOnceId: "qingdrop-unregister"
 #endif
 
+#ifdef Fixture
+[Run]
+Filename: "{cmd}"; Parameters: "/D /C exit 0"; Description: "{cm:StartNow}"; Flags: postinstall runhidden skipifsilent
+#endif
+
 [UninstallDelete]
+Type: dirifempty; Name: "{app}"
 Type: files; Name: "{app}\modules.json"
 Type: files; Name: "{app}\lan-share-only"
 Type: files; Name: "{app}\driver\nekodrop-signing.cer"
@@ -118,21 +129,182 @@ const
   CompareKey = 'SOFTWARE\QingDropCompare';
 #endif
 var
-  Primary, Failed: Boolean;
+  Primary, Failed, Syncing: Boolean;
+  McpChoice, DesktopChoice, LaunchChoice: TNewCheckBox;
 
 function Attributes(const Path: String): Cardinal;
   external 'GetFileAttributesW@kernel32.dll stdcall';
 
-function ServiceImage: String;
+function DriveKind(const Path: String): Cardinal;
+  external 'GetDriveTypeW@kernel32.dll stdcall';
+
+function DefaultLocation(Param: String): String;
 begin
-  Result := '"' + ExpandConstant('{#Home}\nekodrop-engine.exe') + '" service';
+  if not RegQueryStringValue(Hive, OwnerKey, 'Path', Result) then
+    Result := ExpandConstant('{#Home}');
+end;
+
+{ Use Windows checkboxes instead of the owner-drawn checklist glyph.
+  Setup's actual task and run lists retain their normal persistence and effects. }
+procedure ChoiceChanged(Sender: TObject);
+begin
+  if Syncing then Exit;
+  if Sender = McpChoice then begin
+    if McpChoice.Checked then WizardSelectTasks('mcp') else WizardSelectTasks('!mcp');
+  end else if Sender = DesktopChoice then begin
+    if DesktopChoice.Checked then WizardSelectTasks('desktop') else WizardSelectTasks('!desktop');
+  end else if Sender = LaunchChoice then
+    WizardForm.RunList.Checked[0] := LaunchChoice.Checked;
+end;
+
+function NewChoice(List: TNewCheckListBox; Row: Integer; Text: String): TNewCheckBox;
+begin
+  Result := TNewCheckBox.Create(WizardForm);
+  Result.Parent := List.Parent;
+  Result.Caption := Text;
+  Result.SetBounds(List.Left + ScaleX(8), List.Top + ScaleY(2 + Row * 32),
+    List.Width - ScaleX(16), ScaleY(28));
+  Result.TabStop := True;
+  Result.OnClick := @ChoiceChanged;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+var Known: String;
+begin
+  if WizardSilent then Exit;
+  if CurPageID = wpSelectDir then begin
+    if RegQueryStringValue(Hive, OwnerKey, 'Path', Known) then begin
+      WizardForm.DirEdit.Text := Known;
+      WizardForm.DirEdit.Enabled := False;
+      WizardForm.DirBrowseButton.Enabled := False;
+      WizardForm.PageDescriptionLabel.Caption := '本次更新将沿用原安装位置。更换目录请先卸载轻传。';
+    end;
+  end else if CurPageID = wpSelectTasks then begin
+    Syncing := True;
+    if McpChoice = nil then begin
+      McpChoice := NewChoice(WizardForm.TasksList, 0, CustomMessage('Mcp'));
+      DesktopChoice := NewChoice(WizardForm.TasksList, 1, CustomMessage('Desktop'));
+    end;
+    McpChoice.Checked := WizardIsTaskSelected('mcp');
+    DesktopChoice.Checked := WizardIsTaskSelected('desktop');
+    WizardForm.TasksList.Visible := False;
+    Syncing := False;
+  end else if (CurPageID = wpFinished) and WizardForm.RunList.Visible and
+      (WizardForm.RunList.Items.Count = 1) then begin
+    Syncing := True;
+    LaunchChoice := NewChoice(WizardForm.RunList, 0, WizardForm.RunList.ItemCaption[0]);
+    LaunchChoice.Checked := WizardForm.RunList.Checked[0];
+    WizardForm.RunList.Visible := False;
+    Syncing := False;
+  end;
+#ifdef Fixture
+  if ExpandConstant('{param:QINGTEST|no}') = 'yes' then begin
+    if (CurPageID = wpSelectDir) and WizardForm.DirBrowseButton.Enabled and
+        WizardForm.DirEdit.Enabled then Log('QingDrop directory page OK');
+    if CurPageID = wpSelectTasks then begin
+      McpChoice.Checked := True;
+      DesktopChoice.Checked := False;
+      if (not WizardForm.TasksList.Visible) and (McpChoice.Left >= ScaleX(8)) and
+         (DesktopChoice.Top >= McpChoice.Top + McpChoice.Height) and
+         WizardIsTaskSelected('mcp') and (not WizardIsTaskSelected('desktop')) then
+        Log('QingDrop native tasks OK');
+    end;
+    if (CurPageID = wpFinished) and (LaunchChoice <> nil) then begin
+      LaunchChoice.Checked := False;
+      if (not WizardForm.RunList.Visible) and (not WizardForm.RunList.Checked[0]) then
+        Log('QingDrop native finish OK');
+    end;
+    if (CurPageID = wpWelcome) or (CurPageID = wpSelectDir) or
+       (CurPageID = wpSelectTasks) or (CurPageID = wpReady) or (CurPageID = wpFinished) then
+      PostMessage(WizardForm.NextButton.Handle, $00F5, 0, 0);
+  end;
+#endif
+end;
+
+function IsBelowOrSame(const Child, Parent: String): Boolean;
+begin
+  Result := (Parent <> '') and (Pos(Lowercase(AddBackslash(Parent)), Lowercase(AddBackslash(Child))) = 1);
+end;
+
+function PlainLocalPath(Dir: String): Boolean;
+var Part, Parent: String;
+begin
+  Result := False;
+  if (Length(Dir) < 4) or (Copy(Dir, 2, 2) <> ':\') or
+     (Pos('''', Dir) > 0) or (Pos('%', Dir) > 0) or
+     (Pos('[', Dir) > 0) or (Pos(']', Dir) > 0) or
+     (Pos('"', Dir) > 0) or (Pos(':', Copy(Dir, 3, Length(Dir))) > 0) or
+     (DriveKind(Copy(Dir, 1, 3)) <> 3) then Exit;
+  while Length(Dir) > 3 do begin
+    Part := ExtractFileName(Dir);
+    if (Part = '') or (Trim(Part) <> Part) or (Copy(Part, Length(Part), 1) = '.') then Exit;
+    if DirExists(Dir) and ((Attributes(Dir) and $400) <> 0) then Exit;
+    Parent := ExtractFileDir(Dir);
+    if Length(Parent) >= Length(Dir) then Exit;
+    Dir := Parent;
+  end;
+  Result := True;
+end;
+
+function IsEmptyFolder(const Dir: String): Boolean;
+var Entry: TFindRec;
+begin
+  Result := True;
+  if FindFirst(AddBackslash(Dir) + '*', Entry) then begin
+    try
+      repeat
+        if (Entry.Name <> '.') and (Entry.Name <> '..') then begin
+          Result := False;
+          Exit;
+        end;
+      until not FindNext(Entry);
+    finally
+      FindClose(Entry);
+    end;
+  end;
+end;
+
+function DestinationError(const Dir: String): String;
+var Known, HostDir: String;
+begin
+  Result := '请选择本机硬盘上的独立文件夹，路径请避开链接、方括号、单引号和百分号。';
+  if not PlainLocalPath(Dir) then Exit;
+  Result := '请单独选择轻传的安装文件夹，避开 NekoDrop 和系统目录。';
+  if IsBelowOrSame(Dir, ExpandConstant('{win}')) or FileExists(Dir) then Exit;
+  if RegQueryStringValue(Hive, HostKey, 'InstallLocation', HostDir) and
+     (IsBelowOrSame(Dir, HostDir) or IsBelowOrSame(HostDir, Dir)) then Exit;
+  if RegQueryStringValue(Hive, OwnerKey, 'Path', Known) then begin
+    Result := '更新将沿用轻传的安装位置。若要更换目录，请先卸载轻传。';
+    if CompareText(Dir, Known) <> 0 then Exit;
+  end else if DirExists(Dir) and (not IsEmptyFolder(Dir)) then begin
+    Result := '该文件夹已有其他文件。请选择新的文件夹或空文件夹。';
+    Exit;
+  end;
+  Result := '';
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var Issue: String;
+begin
+  Result := True;
+  if (CurPageID = wpSelectDir) and (not WizardSilent) then begin
+    Issue := DestinationError(RemoveBackslashUnlessRoot(WizardDirValue));
+    Result := Issue = '';
+    if not Result then MsgBox(Issue, mbError, MB_OK);
+  end;
+end;
+
+function ServiceImage(const Dir: String): String;
+begin
+  Result := '"' + AddBackslash(Dir) + 'nekodrop-engine.exe" service';
 end;
 
 function ServiceIsOurs: Boolean;
-var Image: String;
+var Image, Known: String;
 begin
-  Result := RegQueryStringValue(Hive, ServiceKey, 'ImagePath', Image) and
-    (CompareText(Image, ServiceImage) = 0);
+  Result := RegQueryStringValue(Hive, OwnerKey, 'Path', Known) and
+    RegQueryStringValue(Hive, ServiceKey, 'ImagePath', Image) and
+    (CompareText(Image, ServiceImage(Known)) = 0);
 end;
 
 function OwnPlatform: Boolean;
@@ -180,21 +352,17 @@ end;
 #endif
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
-var Dir, Known, HostDir, Watcher: String; Code: Integer;
+var Dir, Watcher: String; Code: Integer;
 begin
-  Result := '轻传安装目录与现有程序冲突。请保留原版目录，使用默认安装路径。';
-  Dir := ExpandConstant('{app}');
-  if CompareText(Dir, ExpandConstant('{#Home}')) <> 0 then Exit;
-  if RegQueryStringValue(Hive, HostKey, 'InstallLocation', HostDir) and
-     (CompareText(RemoveBackslashUnlessRoot(HostDir), Dir) = 0) then Exit;
-  if DirExists(Dir) then begin
-    if (Attributes(Dir) and $400) <> 0 then Exit;
-    if not RegQueryStringValue(Hive, OwnerKey, 'Path', Known) or
-       (CompareText(Known, Dir) <> 0) then Exit;
-  end;
+  Dir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+  Result := DestinationError(Dir);
+  if Result <> '' then Exit;
   Result := 'AirDrop 服务归属正在变化，请等待另一安装程序结束后重试。';
   if Primary <> Standalone then Exit;
 #ifndef Fixture
+  Result := '无法准备安装位置。请在本机 NTFS 或 ReFS 硬盘上选择轻传专用目录。';
+  ExtractTemporaryFile('SecureDir.ps1');
+  if not PlatformScript(ExpandConstant('{tmp}\SecureDir.ps1'), '') then Exit;
   Watcher := Dir + '\nekodrop-flclash-link.exe';
   if FileExists(Watcher) then
     ExecAsOriginalUser(Watcher, '--stop', Dir, SW_HIDE, ewWaitUntilTerminated, Code);
@@ -248,7 +416,7 @@ begin
   if CurStep <> ssPostInstall then Exit;
   if Primary then begin
 #ifdef Fixture
-    if not RegWriteStringValue(Hive, ServiceKey, 'ImagePath', ServiceImage) then RaiseException('fixture service');
+    if not RegWriteStringValue(Hive, ServiceKey, 'ImagePath', ServiceImage(ExpandConstant('{app}'))) then RaiseException('fixture service');
     SetSharedDefaults;
 #else
     WizardForm.StatusLabel.Caption := CustomMessage('Installing');
@@ -284,7 +452,7 @@ function InitializeUninstall(): Boolean;
 var Known: String;
 begin
   Result := RegQueryStringValue(Hive, OwnerKey, 'Path', Known) and
-    (CompareText(Known, ExpandConstant('{#Home}')) = 0) and
+    PlainLocalPath(Known) and
     (CompareText(Known, ExpandConstant('{app}')) = 0) and
     ((Attributes(Known) and $400) = 0);
   if ServiceIsOurs and RegKeyExists(Hive, HostKey) then Result := False;

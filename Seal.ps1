@@ -5,7 +5,7 @@ $release = Get-Content ./resolved.json -Raw | ConvertFrom-Json
 if ($release.variant -ne 'Build') { throw 'Unknown installer' }
 $stem = 'QingDrop_Windows_' + $release.version
 $guide = @"
-等文件传完后，从系统托盘退出当前程序，双击 $stem.exe 安装。
+等文件传完后，从系统托盘退出当前程序，双击 $stem.exe 安装。首次安装可选择目录，更新时沿用已安装位置。
 轻传与 NekoDrop 可以按任意顺序安装，版本无需相同。切换前请从托盘退出当前应用。
 两边各自保留设置、历史和更新。AirDrop 使用同一套系统服务和驱动。
 如卸载原版后 AirDrop 不可用，请重新运行轻传安装程序修复系统组件。

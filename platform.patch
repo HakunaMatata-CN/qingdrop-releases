@@ -1,11 +1,11 @@
 diff --git a/installer/install.ps1 b/installer/install.ps1
-index 60add96..45d0f8f 100644
+index 60add96..daf3378 100644
 --- a/installer/install.ps1
 +++ b/installer/install.ps1
 @@ -1,11 +1,13 @@
 -# Installs nekodrop from the staged folder it sits in. Changes, in order:
 -#   1. copies the files to %ProgramFiles%\nekodrop
-+# QingDrop: Inno owns all desktop files, shortcuts and application settings.
++﻿# QingDrop: Inno owns all desktop files, shortcuts and application settings.
 +# Only provision the upstream AirDrop platform on a standalone installation.
 +# -PrepareUpgrade stops an already-owned service before Inno replaces files.
 +#   1. verifies platform ownership and selects the original modules
@@ -24,12 +24,21 @@ index 60add96..45d0f8f 100644
  # always installed; modules.json only says which are on, so the plugin store
  # turns modules on and off without downloading anything.
 -param([switch]$DryRun, [string]$Target = "$env:ProgramFiles\nekodrop", [switch]$SelfTest, [string]$Modules = '*')
-+param([switch]$DryRun, [string]$Target = "$env:ProgramFiles\QingDropDesktop", [switch]$SelfTest,
++param([switch]$DryRun, [string]$Target, [switch]$SelfTest,
 +      [string]$Modules = 'auto', [switch]$PrepareUpgrade)
  $ErrorActionPreference = 'Stop'
  $explicitPlusTrust = ($Modules -split ',' | ForEach-Object { $_.Trim() }) -contains 'appleidplus'
  
-@@ -708,26 +711,82 @@ function Invoke-NekoDriverSigning([scriptblock]$Sign) {
+@@ -282,7 +285,7 @@ $ReportUrl = 'https://github.com/zheznanohana/nekodrop/blob/main/installer/repor
+ $IssuesUrl = 'https://github.com/zheznanohana/nekodrop/issues'
+ # Adapter names that say wireless. As report.ps1: not bare "Killer" (its
+ # Ethernet chips E2600/E3100 use it too). The CJK words are \u escapes so this
+-# file stays ASCII: Windows PowerShell 5.1 reads a file without a BOM in the
++# pattern stays ASCII: Windows PowerShell 5.1 reads a file without a BOM in the
+ # ANSI code page.
+ $WifiNamePattern = 'Wi-?Fi|Wireless|802\.11|WLAN|RZ[67]\d\d|FastConnect|Killer.*(?:AX|BE|1[4567]\d\d)|\u65E0\u7EBF|\u7121\u7DDA'
+ 
+@@ -708,26 +711,128 @@ function Invoke-NekoDriverSigning([scriptblock]$Sign) {
    }
  }
  
@@ -50,8 +59,64 @@ index 60add96..45d0f8f 100644
 +  return ($Image -ieq $Expected -and $ScmImage -ieq $Expected)
 +}
 +
++# QingDrop 2026-12-27. Never trust an installer argument or a service
++# command line alone. The 64-bit machine registration must name the same
++# absolute, non-root directory during setup, upgrade, removal and recovery.
++function Test-QingLocation([string]$Candidate, [string]$Registered) {
++  if (-not [string]::Equals($Candidate, $Registered, [StringComparison]::OrdinalIgnoreCase) -or
++      $Candidate -cnotmatch '\A[A-Za-z]:\\[^\\]' -or
++      $Candidate.Substring(3) -match '[/:*?"<>|\x00-\x1f]|[ .](?:\\|\z)|\\\\|\\\z') {
++    return $false
++  }
++  try {
++    return [string]::Equals($Candidate, [IO.Path]::GetFullPath($Candidate), [StringComparison]::OrdinalIgnoreCase)
++  } catch { return $false }
++}
++
++function Assert-QingLocation([Microsoft.Win32.RegistryKey]$Machine, [string]$Path) {
++  $key = $Machine.OpenSubKey('SOFTWARE\QingDropDesktop')
++  try {
++    if (-not $key -or $key.GetValueKind('Path') -ne [Microsoft.Win32.RegistryValueKind]::String) {
++      throw 'Missing QingDrop installation registration.'
++    }
++    $registered = $key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
++    if (-not (Test-QingLocation $Path $registered)) { throw 'Unexpected QingDrop installation directory.' }
++  } finally {
++    if ($key) { $key.Dispose() }
++  }
++  # Inspect the path from the drive down, before touching files under it.
++  $dir = [IO.Path]::GetPathRoot($Path)
++  $drive = [IO.DriveInfo]::new($dir)
++  if ($drive.DriveType -ne [IO.DriveType]::Fixed) { throw 'QingDrop requires a fixed local drive.' }
++  foreach ($part in $Path.Substring(3).Split('\')) {
++    $dir = [IO.Path]::Combine($dir, $part)
++    $attributes = [IO.File]::GetAttributes($dir)
++    if (-not ($attributes -band [IO.FileAttributes]::Directory) -or
++        ($attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Unsafe installation path: $dir" }
++  }
++  foreach ($file in 'nekodrop-engine.exe', 'qingdrop-engine.exe', 'nekodrop-gpui.exe', 'driver',
++      'radio', 'radio\firmware', 'awdl', 'modules.json', 'lan-share-only', 'appleid-plus-trust.ps1',
++      'appleid-plus-owned-root.txt', 'uninstall.ps1', 'setup-tap.ps1', 'restore.ps1') {
++    $item = [IO.Path]::Combine($Path, $file)
++    if ((Test-Path -LiteralPath $item) -and
++        ([IO.File]::GetAttributes($item) -band [IO.FileAttributes]::ReparsePoint)) {
++      throw "Refusing reparse point: $item"
++    }
++  }
++}
++
 +function Test-QingGuard {
-+  $ours = '"C:\Program Files\QingDropDesktop\nekodrop-engine.exe" service'
++  $custom = 'D:\轻系列 应用\轻传'
++  if (!(Test-QingLocation $custom $custom) -or
++      !(Test-QingLocation 'C:\Program Files\QingDropDesktop' 'c:\Program Files\QingDropDesktop') -or
++      (Test-QingLocation $custom '') -or (Test-QingLocation $custom 'D:\NekoDrop')) {
++    throw 'QingDrop custom directory self-test failed.'
++  }
++  foreach ($bad in 'D:\', 'D:relative', 'folder', '\\server\share', '\\?\D:\app',
++      'D:\a\..\app', 'D:\a\.\app', 'D:\app\', 'D:\app:stream', 'D:\app.', 'D:\a\\b') {
++    if (Test-QingLocation $bad $bad) { throw "Unsafe QingDrop directory accepted: $bad" }
++  }
++  $ours = '"{0}\nekodrop-engine.exe" service' -f $custom
 +  $other = '"C:\Program Files\nekodrop\nekodrop-engine.exe" service'
 +  if (!(Test-QingBinding $false $false '' $false '' $false $ours) -or
 +      !(Test-QingBinding $false $true $ours $true $ours $true $ours) -or
@@ -69,21 +134,11 @@ index 60add96..45d0f8f 100644
 +
 +function Assert-QingPlatform([switch]$RequireOwned) {
 +  if (-not [Environment]::Is64BitProcess) { throw 'Run the 64-bit Windows PowerShell.' }
-+  $base = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
-+  if (-not $base -or $Target -ine (Join-Path $base 'QingDropDesktop')) {
-+    throw "Not the fixed QingDrop installation directory: $Target"
-+  }
-+  foreach ($file in '', 'nekodrop-engine.exe', 'driver', 'radio', 'radio\firmware') {
-+    $path = if ($file) { Join-Path $Target $file } else { $Target }
-+    if ((Test-Path -LiteralPath $path) -and
-+        ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-+      throw "Refusing reparse point: $path"
-+    }
-+  }
 +  $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
 +    [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
 +  $officialKey = $svcKey = $null
 +  try {
++    Assert-QingLocation $hklm $Target
 +    $officialKey = $hklm.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{6C1F2E7A-4B8E-4E57-9C61-5E2B1D0A9F31}_is1')
 +    $svcKey = $hklm.OpenSubKey('SYSTEM\CurrentControlSet\Services\NekoDropService')
 +    $image = if ($svcKey) { $svcKey.GetValue('ImagePath', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) }
@@ -125,7 +180,7 @@ index 60add96..45d0f8f 100644
      $CertSubject = 'CN=fixture'
      $TrustStores = 'Root', 'TrustedPublisher'
      $driver = $PSScriptRoot
-@@ -1232,12 +1291,26 @@ if ($SelfTest) {
+@@ -1232,12 +1337,26 @@ if ($SelfTest) {
  $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
    [Security.Principal.WindowsBuiltInRole]::Administrator)
  if (-not $isAdmin) {
@@ -153,7 +208,7 @@ index 60add96..45d0f8f 100644
  # Reject incomplete packages before touching the running installation.
  if (-not $DryRun) {
    if (Test-Path -LiteralPath "$Source\nekodrop.dll" -PathType Leaf) {
-@@ -1255,23 +1328,28 @@ if (-not $DryRun) {
+@@ -1255,23 +1374,28 @@ if (-not $DryRun) {
  }
  # The setup runs this hidden: keep a log, and say what failed through the exit
  # code and install-error.txt, which the setup shows.
@@ -186,7 +241,7 @@ index 60add96..45d0f8f 100644
        $svc = Get-Service $Service -ErrorAction SilentlyContinue
        if ($svc -and $svc.Status -ne 'Running') {
          Start-Service $Service -ErrorAction SilentlyContinue
-@@ -1283,12 +1361,11 @@ trap {
+@@ -1283,12 +1407,11 @@ trap {
  }
  $CertSubject = 'CN=nekodrop driver (signed on this PC)'
  $TrustStores = 'Root', 'TrustedPublisher'
@@ -201,7 +256,7 @@ index 60add96..45d0f8f 100644
  }
  
  $pnpAll = @(Get-PnpDevice -PresentOnly -ErrorAction Stop)
-@@ -1299,11 +1376,16 @@ if ($lanShareOnly) {
+@@ -1299,11 +1422,16 @@ if ($lanShareOnly) {
    'No supported AirDrop adapter. Keeping Windows networking; other sharing protocols remain available.'
  }
  
@@ -221,7 +276,7 @@ index 60add96..45d0f8f 100644
    $deviceArgs = @()
    foreach ($card in $supportedCards) {
      $c = Classify-WifiCard $card.InstanceId $card.FriendlyName
-@@ -1326,40 +1408,6 @@ Step 'fetch Wi-Fi firmware matching this PC (SHA-256 verified)' {
+@@ -1326,40 +1454,6 @@ Step 'fetch Wi-Fi firmware matching this PC (SHA-256 verified)' {
  }
  }
  
@@ -262,7 +317,7 @@ index 60add96..45d0f8f 100644
  $freshLan = $false
  if ("$Modules".Trim() -eq 'auto') {
    $freshLan = $lanShareOnly -and !(Test-Path -LiteralPath (Join-Path $Target 'modules.json')) -and !(Test-Path -LiteralPath (Join-Path $Target 'nekodrop.exe'))
-@@ -1371,46 +1419,14 @@ if ($Modules -eq '*') { $Modules = ($NekoModules | Where-Object { $_ -ne 'applei
+@@ -1371,46 +1465,14 @@ if ($Modules -eq '*') { $Modules = ($NekoModules | Where-Object { $_ -ne 'applei
  if ($lanShareOnly) { $Modules = (Get-LanShareModules $Modules $freshLan) -join ',' }
  $moduleSet = Resolve-NekoModules $Modules
  "  modules: $(if ($moduleSet.Chosen) { $moduleSet.Chosen -join ', ' } else { '(none)' })"
@@ -313,7 +368,7 @@ index 60add96..45d0f8f 100644
    # Record module selection only after the explicitly selected Plus dependency is ready.
    $trust = Join-Path $Target 'appleid-plus-trust.ps1'
    $ownedRoot = Join-Path $Target 'appleid-plus-owned-root.txt'
-@@ -1431,51 +1447,6 @@ Step "copy to $Target" {
+@@ -1431,51 +1493,6 @@ Step "copy to $Target" {
      $marker = Join-Path $Target 'lan-share-only'
      if (Test-Path -LiteralPath $marker -PathType Leaf) { Remove-Item -LiteralPath $marker -Force -ErrorAction Stop }
    }
@@ -365,7 +420,7 @@ index 60add96..45d0f8f 100644
  }
  
  if ($lanShareOnly) {
-@@ -1483,17 +1454,9 @@ if ($lanShareOnly) {
+@@ -1483,17 +1500,9 @@ if ($lanShareOnly) {
    '  skipped: Windows retains the adapter. No AirDrop driver or driver certificate is installed.'
  } else {
  'Driver'
@@ -386,7 +441,7 @@ index 60add96..45d0f8f 100644
  $driver = Join-Path $Target 'driver'
  # The WinUSB package for the USB adapters. Optional in the stage: a PCI-only
  # installer carries just the register proxy.
-@@ -1574,16 +1537,6 @@ Step 'sign the driver packages (register proxy, WinUSB) with a certificate made
+@@ -1574,16 +1583,6 @@ Step 'sign the driver packages (register proxy, WinUSB) with a certificate made
          if ($check.Exit -ne 0) { "    note: signtool could not match nekodrop_winusb.inf to the catalog (exit $($check.Exit))" }
        }
      }
@@ -403,7 +458,7 @@ index 60add96..45d0f8f 100644
    }
  }
  Step 'add the driver packages to the store (binds nothing)' {
-@@ -1646,49 +1599,36 @@ if ($lanShareOnly) {
+@@ -1646,49 +1645,36 @@ if ($lanShareOnly) {
  }
  Step 'firewall: AirDrop (link-local), OPPO Share, LocalSend, Quick Share, Huawei and Xiaomi Share (local subnet)' {
    Get-NetFirewallRule -Group $FirewallGroup -ErrorAction SilentlyContinue | Remove-NetFirewallRule
@@ -469,7 +524,7 @@ index 60add96..45d0f8f 100644
      }
    }
  }
-@@ -1701,6 +1641,7 @@ if ($lanShareOnly) {
+@@ -1701,6 +1687,7 @@ if ($lanShareOnly) {
      $old = Get-Service -Name $Service -ErrorAction SilentlyContinue
      if ($old -and $old.StartType -eq 'Automatic') {
        New-Item -ItemType File -Path $restoreAuto -Force | Out-Null
@@ -477,7 +532,7 @@ index 60add96..45d0f8f 100644
        Set-Service -Name $Service -StartupType Manual -ErrorAction Stop
      }
    }
-@@ -1711,8 +1652,10 @@ Step 'install NekoDropService (LocalSystem) and start it if enabled' {
+@@ -1711,8 +1698,10 @@ Step 'install NekoDropService (LocalSystem) and start it if enabled' {
    if (-not (Get-Service $Service -ErrorAction SilentlyContinue)) {
      New-Service -Name $Service -BinaryPathName $binPathValue -DisplayName 'nekodrop AirDrop' `
        -Description 'AirDrop on the built-in Wi-Fi card: owns the card while AirDrop is on.' -StartupType Automatic | Out-Null
@@ -488,7 +543,7 @@ index 60add96..45d0f8f 100644
    if (Test-Path -LiteralPath $restoreAuto) {
      if ((Get-Service -Name $Service).StartType -eq 'Manual') {
        Set-Service -Name $Service -StartupType Automatic -ErrorAction Stop
-@@ -1738,5 +1681,5 @@ Step 'install NekoDropService (LocalSystem) and start it if enabled' {
+@@ -1738,5 +1727,5 @@ Step 'install NekoDropService (LocalSystem) and start it if enabled' {
    }
  }
  }
@@ -496,7 +551,7 @@ index 60add96..45d0f8f 100644
 +if ($DryRun) { 'Dry run: nothing was changed.' } else { 'QingDrop platform is installed.'; Stop-Transcript | Out-Null }
  exit 0
 diff --git a/installer/uninstall.ps1 b/installer/uninstall.ps1
-index 6a68e4d..806c792 100644
+index 6a68e4d..7c338d8 100644
 --- a/installer/uninstall.ps1
 +++ b/installer/uninstall.ps1
 @@ -1,20 +1,7 @@
@@ -517,14 +572,14 @@ index 6a68e4d..806c792 100644
 -# #Requires -RunAsAdministrator, so -SelfTest can run without elevation.
 -param([string]$Target = "$env:ProgramFiles\nekodrop", [switch]$Inno, [switch]$SelfTest)
 -$ErrorActionPreference = 'Continue'
-+# QingDrop platform only. Inno owns all application files and registration.
++﻿# QingDrop platform only. Inno owns all application files and registration.
 +# Never remove or unregister upstream settings, shortcuts or Explorer packages.
-+param([string]$Target = "$env:ProgramFiles\QingDropDesktop", [switch]$Inno, [switch]$SelfTest)
++param([string]$Target, [switch]$Inno, [switch]$SelfTest)
 +$ErrorActionPreference = 'Stop'
  
  # Started from PowerShell 7, Windows PowerShell inherits PS7's PSModulePath:
  # Microsoft.PowerShell.Security then loads a second time ("AuditToString is
-@@ -31,199 +18,92 @@ if ($PSVersionTable.PSEdition -eq 'Desktop') {
+@@ -31,199 +18,138 @@ if ($PSVersionTable.PSEdition -eq 'Desktop') {
  
  $Service = 'NekoDropService'
  $CertSubject = 'CN=nekodrop driver (signed on this PC)'
@@ -546,13 +601,34 @@ index 6a68e4d..806c792 100644
 -  if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $false }
 -  foreach ($name in 'nekodrop.exe', 'NekoDropService.exe') {
 -    if (Test-Path -LiteralPath (Join-Path $full $name) -PathType Leaf) { return $true }
--  }
++# Both elevated scripts must be safe even if called without the Inno checks.
++# Never take over an existing upstream install or a differently configured
++# service. Registry and SCM must agree, including the full service arguments.
++function Test-QingBinding([bool]$Official, [bool]$HasKey, [string]$Image,
++    [bool]$HasService, [string]$ScmImage, [bool]$RequireOwned, [string]$Expected) {
++  if ($Official -or ($HasKey -ne $HasService)) { return $false }
++  if (-not $HasKey) { return (-not $RequireOwned) }
++  return ($Image -ieq $Expected -and $ScmImage -ieq $Expected)
++}
++
++# QingDrop 2026-12-27. Never trust an installer argument or a service
++# command line alone. The 64-bit machine registration must name the same
++# absolute, non-root directory during setup, upgrade, removal and recovery.
++function Test-QingLocation([string]$Candidate, [string]$Registered) {
++  if (-not [string]::Equals($Candidate, $Registered, [StringComparison]::OrdinalIgnoreCase) -or
++      $Candidate -cnotmatch '\A[A-Za-z]:\\[^\\]' -or
++      $Candidate.Substring(3) -match '[/:*?"<>|\x00-\x1f]|[ .](?:\\|\z)|\\\\|\\\z') {
++    return $false
+   }
 -  # A partially uninstalled folder keeps the uninstaller and the script, but
 -  # may have lost the two application binaries already.
 -  return ((Test-Path -LiteralPath (Join-Path $full 'uninstall.ps1') -PathType Leaf) -and
 -          (Test-Path -LiteralPath (Join-Path $full 'unins000.exe') -PathType Leaf))
--}
--
++  try {
++    return [string]::Equals($Candidate, [IO.Path]::GetFullPath($Candidate), [StringComparison]::OrdinalIgnoreCase)
++  } catch { return $false }
+ }
+ 
 -# unins000.exe is the parent of this PowerShell process when Inno Setup runs
 -# the uninstaller. Keep it, this process and their ancestors out of the
 -# install-folder process sweep; otherwise Inno Setup is killed before it can
@@ -574,7 +650,36 @@ index 6a68e4d..806c792 100644
 -  }
 -  foreach ($p in $procs) {
 -    if ($p.Name -eq 'unins000.exe') { $keep += [int]$p.ProcessId }
--  }
++function Assert-QingLocation([Microsoft.Win32.RegistryKey]$Machine, [string]$Path) {
++  $key = $Machine.OpenSubKey('SOFTWARE\QingDropDesktop')
++  try {
++    if (-not $key -or $key.GetValueKind('Path') -ne [Microsoft.Win32.RegistryValueKind]::String) {
++      throw 'Missing QingDrop installation registration.'
++    }
++    $registered = $key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
++    if (-not (Test-QingLocation $Path $registered)) { throw 'Unexpected QingDrop installation directory.' }
++  } finally {
++    if ($key) { $key.Dispose() }
++  }
++  # Inspect the path from the drive down, before touching files under it.
++  $dir = [IO.Path]::GetPathRoot($Path)
++  $drive = [IO.DriveInfo]::new($dir)
++  if ($drive.DriveType -ne [IO.DriveType]::Fixed) { throw 'QingDrop requires a fixed local drive.' }
++  foreach ($part in $Path.Substring(3).Split('\')) {
++    $dir = [IO.Path]::Combine($dir, $part)
++    $attributes = [IO.File]::GetAttributes($dir)
++    if (-not ($attributes -band [IO.FileAttributes]::Directory) -or
++        ($attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Unsafe installation path: $dir" }
++  }
++  foreach ($file in 'nekodrop-engine.exe', 'qingdrop-engine.exe', 'nekodrop-gpui.exe', 'driver',
++      'radio', 'radio\firmware', 'awdl', 'modules.json', 'lan-share-only', 'appleid-plus-trust.ps1',
++      'appleid-plus-owned-root.txt', 'uninstall.ps1', 'setup-tap.ps1', 'restore.ps1') {
++    $item = [IO.Path]::Combine($Path, $file)
++    if ((Test-Path -LiteralPath $item) -and
++        ([IO.File]::GetAttributes($item) -band [IO.FileAttributes]::ReparsePoint)) {
++      throw "Refusing reparse point: $item"
++    }
+   }
 -  return @($keep | Sort-Object -Unique)
 -}
 -
@@ -601,18 +706,27 @@ index 6a68e4d..806c792 100644
 -  $ours | Stop-Process -Force -ErrorAction SilentlyContinue
 -  $ours | ForEach-Object { try { $_.WaitForExit(10000) | Out-Null } catch { } }
 -  $ours
--}
--
+ }
+ 
 -function Remove-NekodropPath([string]$Path, [switch]$KeepUninstaller) {
 -  if (-not (Test-Path -LiteralPath $Path)) { return }
 -  $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
 -  if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
 -    throw "Refusing reparse point: $Path"
--  }
++function Test-QingGuard {
++  $custom = 'D:\轻系列 应用\轻传'
++  if (!(Test-QingLocation $custom $custom) -or
++      !(Test-QingLocation 'C:\Program Files\QingDropDesktop' 'c:\Program Files\QingDropDesktop') -or
++      (Test-QingLocation $custom '') -or (Test-QingLocation $custom 'D:\NekoDrop')) {
++    throw 'QingDrop custom directory self-test failed.'
+   }
 -  if (-not $item.PSIsContainer) {
 -    Remove-Item -LiteralPath $Path -Force -ErrorAction Stop
 -    return
--  }
++  foreach ($bad in 'D:\', 'D:relative', 'folder', '\\server\share', '\\?\D:\app',
++      'D:\a\..\app', 'D:\a\.\app', 'D:\app\', 'D:\app:stream', 'D:\app.', 'D:\a\\b') {
++    if (Test-QingLocation $bad $bad) { throw "Unsafe QingDrop directory accepted: $bad" }
+   }
 -  $skip = @()
 -  if ($KeepUninstaller) { $skip = @('unins000.exe', 'unins000.dat') }
 -  $bad = @()
@@ -631,18 +745,10 @@ index 6a68e4d..806c792 100644
 -    if (-not $bad) {
 -      try { Remove-Item -LiteralPath $Path -Force -ErrorAction Stop }
 -      catch { $bad += "$($Path): $($_.Exception.Message)" }
-+# Both elevated scripts must be safe even if called without the Inno checks.
-+# Never take over an existing upstream install or a differently configured
-+# service. Registry and SCM must agree, including the full service arguments.
-+function Test-QingBinding([bool]$Official, [bool]$HasKey, [string]$Image,
-+    [bool]$HasService, [string]$ScmImage, [bool]$RequireOwned, [string]$Expected) {
-+  if ($Official -or ($HasKey -ne $HasService)) { return $false }
-+  if (-not $HasKey) { return (-not $RequireOwned) }
-+  return ($Image -ieq $Expected -and $ScmImage -ieq $Expected)
-+}
-+
-+function Test-QingGuard {
-+  $ours = '"C:\Program Files\QingDropDesktop\nekodrop-engine.exe" service'
+-    }
+-  } elseif (-not (Get-ChildItem -LiteralPath $Path -Force -ErrorAction SilentlyContinue)) {
+-    Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
++  $ours = '"{0}\nekodrop-engine.exe" service' -f $custom
 +  $other = '"C:\Program Files\nekodrop\nekodrop-engine.exe" service'
 +  if (!(Test-QingBinding $false $false '' $false '' $false $ours) -or
 +      !(Test-QingBinding $false $true $ours $true $ours $true $ours) -or
@@ -655,27 +761,10 @@ index 6a68e4d..806c792 100644
 +      (Test-QingBinding $false $true $ours $true $other $true $ours) -or
 +      (Test-QingBinding $false $true ($ours + ' extra') $true $ours $false $ours)) {
 +    throw 'QingDrop ownership self-test failed.'
-+  }
-+}
-+
-+function Assert-QingPlatform([switch]$RequireOwned) {
-+  if (-not [Environment]::Is64BitProcess) { throw 'Run the 64-bit Windows PowerShell.' }
-+  $base = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)
-+  if (-not $base -or $Target -ine (Join-Path $base 'QingDropDesktop')) {
-+    throw "Not the fixed QingDrop installation directory: $Target"
-+  }
-+  foreach ($file in '', 'nekodrop-engine.exe', 'driver', 'radio', 'radio\firmware') {
-+    $path = if ($file) { Join-Path $Target $file } else { $Target }
-+    if ((Test-Path -LiteralPath $path) -and
-+        ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-+      throw "Refusing reparse point: $path"
-     }
--  } elseif (-not (Get-ChildItem -LiteralPath $Path -Force -ErrorAction SilentlyContinue)) {
--    Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
    }
 -  if ($bad) { throw ($bad -join '; ') }
--}
--
+ }
+ 
 -function Remove-NekodropShortcuts {
 -  $names = @('nekodrop.lnk', 'nekodrop - diagnostic report.lnk', 'nekodrop - restore Windows Wi-Fi.lnk',
 -    'nekodrop - enable Clash TUN switching.lnk', 'nekodrop - disable Clash TUN switching.lnk')
@@ -692,10 +781,13 @@ index 6a68e4d..806c792 100644
 -    }
 -    if ((Test-Path -LiteralPath $folder -PathType Container) -and -not (Get-ChildItem -LiteralPath $folder -Force -ErrorAction SilentlyContinue)) {
 -      Remove-Item -LiteralPath $folder -Force -ErrorAction SilentlyContinue
++function Assert-QingPlatform([switch]$RequireOwned) {
++  if (-not [Environment]::Is64BitProcess) { throw 'Run the 64-bit Windows PowerShell.' }
 +  $hklm = [Microsoft.Win32.RegistryKey]::OpenBaseKey(
 +    [Microsoft.Win32.RegistryHive]::LocalMachine, [Microsoft.Win32.RegistryView]::Registry64)
 +  $officialKey = $svcKey = $null
 +  try {
++    Assert-QingLocation $hklm $Target
 +    $officialKey = $hklm.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{6C1F2E7A-4B8E-4E57-9C61-5E2B1D0A9F31}_is1')
 +    $svcKey = $hklm.OpenSubKey('SYSTEM\CurrentControlSet\Services\NekoDropService')
 +    $image = if ($svcKey) { $svcKey.GetValue('ImagePath', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) }
@@ -796,7 +888,7 @@ index 6a68e4d..806c792 100644
    exit 0
  }
  
-@@ -233,42 +113,28 @@ if ($SelfTest) {
+@@ -233,42 +159,28 @@ if ($SelfTest) {
  $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
    [Security.Principal.WindowsBuiltInRole]::Administrator)
  if (-not $isAdmin) {
@@ -856,7 +948,7 @@ index 6a68e4d..806c792 100644
  
  Try-Step 'Apple ID Plus root certificate' {
    $trust = Join-Path $PSScriptRoot 'appleid-plus-trust.ps1'
-@@ -305,7 +171,7 @@ Try-Step 'Driver package and certificate' {
+@@ -305,7 +217,7 @@ Try-Step 'Driver package and certificate' {
  }
  
  Try-Step 'Firewall' {
@@ -865,7 +957,7 @@ index 6a68e4d..806c792 100644
  }
  
  # The TAP-Windows package can also be in use by another program.
-@@ -317,40 +183,13 @@ if (Test-Path -LiteralPath (Join-Path $Target 'lan-share-only')) {
+@@ -317,40 +229,13 @@ if (Test-Path -LiteralPath (Join-Path $Target 'lan-share-only')) {
    Try-Step 'TAP adapter' { & (Join-Path $PSScriptRoot 'setup-tap.ps1') -Uninstall }
  }
  
