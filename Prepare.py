@@ -61,6 +61,7 @@ ISOLATION = {
     'panel.patch': {
         'rust/crates/nekodrop-gpui/src/cast_receive.rs',
         'rust/crates/nekodrop-gpui/src/cast_send.rs',
+        'rust/crates/nekodrop-gpui/src/client.rs',
         'rust/crates/nekodrop-gpui/src/desk.rs',
         'rust/crates/nekodrop-gpui/src/main.rs',
         'rust/crates/nekodrop-gpui/src/navigation.rs',
