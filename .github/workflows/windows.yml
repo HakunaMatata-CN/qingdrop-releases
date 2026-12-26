@@ -1,0 +1,50 @@
+name: QingDrop Windows test
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['**.patch', '**.ps1', '**.py', '**.nekotheme', '**.png', '**.ico', '**.pem', '.github/workflows/windows.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        task: [Build, Test]
+    runs-on: windows-2025
+    timeout-minutes: 150
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: zheznanohana/nekodrop
+          ref: d54b1dfea0e7acbc4490719e24fb7d47f2474c59
+          path: U
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: python Prepare.py
+      - run: rustup target add i686-pc-windows-msvc
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: U/rust
+          key: ${{ matrix.task }}
+          cache-on-failure: true
+      - if: matrix.task == 'Build'
+        run: choco install innosetup --no-progress -y
+      - run: ./${{ matrix.task }}.ps1
+      - if: matrix.task == 'Build'
+        run: ./Seal.ps1
+      - if: matrix.task == 'Build'
+        uses: actions/upload-artifact@v4
+        with:
+          name: QingDrop-Windows-locked
+          path: sealed.cms
+          compression-level: 0
+          retention-days: 5
+          if-no-files-found: error
