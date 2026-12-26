@@ -1,0 +1,207 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Create Windows amd64 Go installer resources without changing the supplied ICO."""
+import argparse
+import re
+import struct as st
+from pathlib import Path
+
+LANG = 0x804  # Simplified Chinese
+UNICODE = 1200
+
+
+def pad(b):
+    return b + bytes(-len(b) % 4)
+
+
+def wchar(s):
+    return (s + '\0').encode('utf-16le')
+
+
+def block(name, value=b'', children=(), *, is_text=True):
+    # VS_VERSIONINFO length fields count bytes, except the UTF-16 value length.
+    head = pad(st.pack('<HHH', 0, len(value) // (2 if is_text else 1), int(is_text)) + wchar(name))
+    chunk = head + value
+    for child in children:
+        chunk = pad(chunk) + child
+    return st.pack('<H', len(chunk)) + chunk[2:]
+
+
+def version_info(version):
+    major, minor, patch = map(int, version.split('.'))
+    ms, ls = major << 16 | minor, patch << 16
+    fixed = st.pack('<13I', 0xFEEF04BD, 0x10000, ms, ls, ms, ls,
+                    0x3F, 0, 0x40004, 1, 0, 0, 0)
+    labels = {
+        'CompanyName': 'QingDrop',
+        'FileDescription': '轻传 安装程序',
+        'FileVersion': version,
+        'InternalName': 'QingDropSetup',
+        'OriginalFilename': f'QingDrop_Windows_{version}.exe',
+        'ProductName': '轻传 QingDrop',
+        'ProductVersion': version,
+    }
+    table = block(f'{LANG:04X}{UNICODE:04X}', children=[
+        block(k, wchar(v)) for k, v in labels.items()])
+    translation = block('Translation', st.pack('<HH', LANG, UNICODE), is_text=False)
+    return block('VS_VERSION_INFO', fixed, [
+        block('StringFileInfo', children=[table]),
+        block('VarFileInfo', children=[translation]),
+    ], is_text=False)
+
+
+def manifest(version):
+    return f'''<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+ <assemblyIdentity name="QingDrop.Setup" processorArchitecture="amd64" type="win32" version="{version}.0"/>
+ <description>轻传 安装程序</description>
+ <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+  <security><requestedPrivileges>
+   <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+  </requestedPrivileges></security>
+ </trustInfo>
+ <dependency><dependentAssembly>
+  <assemblyIdentity name="Microsoft.Windows.Common-Controls" version="6.0.0.0" type="win32" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
+ </dependentAssembly></dependency>
+ <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+  <application><supportedOS Id="{{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}}"/></application>
+ </compatibility>
+ <application xmlns="urn:schemas-microsoft-com:asm.v3"><windowsSettings>
+  <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+  <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
+  <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+ </windowsSettings></application>
+</assembly>'''.encode('utf-8')
+
+
+def resource_tree(icon, version):
+    reserved, kind, count = st.unpack_from('<HHH', icon)
+    if reserved or kind != 1 or not 0 < count < 100:
+        raise ValueError('Unexpected ICO header')
+    group = icon[:6]
+    pictures = {}
+    for index in range(count):
+        pos = 6 + index * 16
+        size, start = st.unpack_from('<II', icon, pos + 8)
+        if not size or start < 6 + count * 16 or start + size > len(icon):
+            raise ValueError('Bad ICO offsets')
+        pictures[index+1] = {LANG: icon[start:start+size]}
+        group += icon[pos:pos+12] + st.pack('<H', index+1)
+    return {3: pictures, 14: {1: {LANG: group}},
+            16: {1: {LANG: version_info(version)}},
+            24: {1: {LANG: manifest(version)}}}
+
+
+def coff(tree):
+    data, blobs, reloc = bytearray(), [], bytearray()
+
+    def directory(node):
+        where = len(data)
+        data.extend(st.pack('<IIHHHH', 0, 0, 0, 0, 0, len(node)))
+        data.extend(bytes(len(node) * 8))
+        for i, (number, child) in enumerate(sorted(node.items())):
+            field = where + 16 + 8*i
+            if isinstance(child, dict):
+                target = 0x80000000 | directory(child)
+            else:
+                blobs.append((field+4, child))
+                target = 0
+            st.pack_into('<II', data, field, number, target)
+        return where
+
+    directory(tree)
+    offset = len(data) + 16 * len(blobs)
+    for field, value in blobs:
+        st.pack_into('<I', data, field, len(data))
+        # IMAGE_REL_AMD64_ADDR32NB relocation points at the .rsrc section symbol.
+        reloc.extend(st.pack('<IIH', len(data), 0, 3))
+        data.extend(st.pack('<IIII', offset, len(value), 0, 0))
+        offset += len(pad(value))
+    for _, value in blobs:
+        data.extend(pad(value))
+    name = b'.rsrc'
+    head = st.pack('<HHIIIHH', 0x8664, 1, 0, 60+len(data)+len(reloc), 1, 0, 0)
+    sec = st.pack('<8sIIIIIIHHI', name, 0, 0, len(data), 60, 60+len(data), 0,
+                  len(blobs), 0, 0x40300040)
+    sym = st.pack('<8sIhHBB', name, 0, 1, 0, 3, 0)
+    return head + sec + data + reloc + sym + st.pack('<I', 4)
+
+
+import hashlib
+import io
+import json
+import os
+import subprocess
+from zipfile import ZipFile, ZIP_DEFLATED, ZipInfo
+
+def check(condition,msg):
+    if not condition: raise ValueError(msg)
+
+def digest(b):
+    return hashlib.sha256(b).hexdigest()
+
+def material(archive,task):
+    with ZipFile(archive) as z:
+        record=json.loads(z.read("resolved.json"))
+        version=record['version']
+        check(record['variant']==task and record['repository']=='zheznanohana/nekodrop','Unexpected release variant or source')
+        check(re.fullmatch(r'[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}',version) and all(int(n)<65536 for n in version.split('.')), 'Invalid Windows release')
+        name='QingDrop_'+('Compare_' if task=='Compare' else '')+'Windows_'+version+'.exe'
+        binary=z.read(name)
+        check(binary[:2]==b'MZ' and z.read(name+'.sha256').decode('ascii').strip()==digest(binary)+'  '+name,'Installer digest mismatch')
+        src=z.read('source.zip')
+        return record,binary,src
+
+def writefile(z,name,data):
+    check('\\' not in name and '..' not in name.split('/') and ':' not in name and not name.startswith('/'),'Unexpected source path')
+    info=ZipInfo(name)
+    info.compress_type=ZIP_DEFLATED
+    info.create_system=3
+    info.external_attr=0o100644<<16
+    z.writestr(info,data)
+
+def sources(target,one,two):
+    with ZipFile(io.BytesIO(one)) as left,ZipFile(io.BytesIO(two)) as right,ZipFile(target,'w') as out:
+        check(set(left.namelist())<=set(right.namelist()),'Unexpected removal in comparison source')
+        for name in left.namelist():
+            writefile(out,name,left.read(name))
+        for name in right.namelist():
+            other=right.read(name)
+            if name not in left.namelist() or other!=left.read(name):
+                writefile(out,'Compare/'+name,other)
+        for f in sorted(Path('.').glob('*.go'))+[Path('package'),Path('README.md'),Path('go.mod')]:
+            writefile(out,'setup/'+f.name,f.read_bytes())
+        goroot=subprocess.check_output(['go','env','GOROOT'],text=True).strip()
+        writefile(out,'setup/Go-LICENSE.txt',(Path(goroot)/'LICENSE').read_bytes())
+
+def main():
+    a=argparse.ArgumentParser()
+    a.add_argument('--fixture',action='store_true')
+    a.add_argument('files',nargs='*',type=Path)
+    args=a.parse_args()
+    out=Path('payload')
+    if args.fixture:
+        out.mkdir(exist_ok=False)
+        for name in ('Build.exe','Compare.exe','source.zip'):
+            (out/name).write_bytes(b'Unit test placeholder')
+        v='1.2.3'
+    else:
+        check(len(args.files)==2,'Specify the two matching decrypted ZIP archives')
+        left,b1,s1=material(args.files[0],'Build')
+        right,b2,s2=material(args.files[1],'Compare')
+        check(all(left[k]==right[k] for k in ('version','sha','tag','overlay','repository')),'Mismatched release inputs')
+        v=left['version']
+        out.mkdir(exist_ok=True)
+        (out/'Build.exe').write_bytes(b1)
+        (out/'Compare.exe').write_bytes(b2)
+        sources(out/'source.zip',s1,s2)
+    icon=Path('../QingDrop.ico').read_bytes()
+    Path('resource_windows_amd64.syso').write_bytes(coff(resource_tree(icon,v)))
+    if args.fixture:return
+    env=dict(os.environ,GOOS='windows',GOARCH='amd64',CGO_ENABLED='0',GOPROXY='off',GOWORK='off',GOTOOLCHAIN='local')
+    flags=f'-s -w -buildid= -H=windowsgui -X main.version={v} -X main.fullSHA={digest(b1)} -X main.compareSHA={digest(b2)}'
+    target=out/f'QingDrop_Windows_{v}.exe'
+    subprocess.run(['go','build','-buildvcs=false','-trimpath','-ldflags',flags,'-o',str(target),'.'],check=True,env=env)
+    print(target.name,digest(target.read_bytes()))
+
+if __name__=='__main__':
+    main()
