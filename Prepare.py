@@ -4,8 +4,13 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 UP = ROOT / 'U'
-SHA = 'd54b1dfea0e7acbc4490719e24fb7d47f2474c59'
-VERSION = '3.6.5'
+import os, zipfile
+from Resolve import VERSION, SHA, UPSTREAM
+EXTRA = {
+    'rust/crates/nekodrop-gpui/build.rs',
+    *('rust/crates/nekodrop-gpui/src/'+f+'.rs' for f in ['about','compare','general','live','main','preferences','shell']),
+    *('rust/crates/nekodrop-win-shell/src/'+f+'.rs' for f in ['single_instance','toast'])
+}
 ALLOWED = {
     'app/shellext/shell.cpp','installer/nekodrop.iss','installer/sparse/AppxManifest.xml',
     'rust/crates/nekodrop-core/src/l10n.rs','rust/crates/nekodrop-core/src/updater.rs',
@@ -24,26 +29,56 @@ def require(ok, message):
     if not ok:
         raise SystemExit(message)
 
-def main():
-    require(git('rev-parse','HEAD')==SHA, 'Checkout the reviewed upstream commit first')
+def apply(name, targets):
+    patch=ROOT/name
+    content=patch.read_bytes().replace(b'\r\n', b'\n')
+    require(set(re.findall(r'^\+\+\+ b/(.*)$',content.decode(),re.M))==targets, 'Unexpected patch targets')
+    for check in (['--check'], []):
+        subprocess.run(['git','-C',str(UP),'apply','--index','--whitespace=error-all',*check,'-'],input=content,check=True)
+
+def snapshot():
+    with zipfile.ZipFile('source.zip','w',zipfile.ZIP_DEFLATED) as z:
+        for base,folder in [(ROOT,''),(UP,'U/')]:
+            names=subprocess.check_output(['git','-C',str(base),'ls-files','-z']).decode().strip('\0').split('\0')
+            for name in names:
+                path=base/name
+                require(not path.is_symlink() and path.is_file() and path.resolve().is_relative_to(base),'Unexpected source path')
+                z.write(path,folder+name)
+        z.write('resolved.json')
+
+def main(task,version,sha):
+    require(task in ('Build','Compare','Test') and VERSION.fullmatch(version) and SHA.fullmatch(sha),'Incorrect build parameters')
+    require(git('rev-parse','HEAD')==sha, 'Checkout the resolved release first')
     require(not git('status','--porcelain'), 'Upstream source must be clean')
+    for file,expected in [('installer/nekodrop.iss',f'#define AppVersion "{version}"'),
+                          ('rust/crates/nekodrop-core/src/platform_hooks.rs',f'pub const APP_VERSION: &str = "{version}";')]:
+        require(expected in (UP/file).read_text(encoding='utf-8').splitlines(),'Version mismatch: '+file)
     theme=json.loads((ROOT/'qingdrop.nekotheme').read_bytes())
-    require(theme['version']==VERSION and theme['id']=='qingdrop','Incorrect theme')
-    patch=ROOT/"windows.patch"
-    if b"\r\n" in patch.read_bytes():
-        patch.write_bytes(patch.read_bytes().replace(b"\r\n", b"\n"))
-    require(set(re.findall(r'^\+\+\+ b/(.*)$',patch.read_text(encoding='utf-8'),re.M))==ALLOWED,'Unexpected patch targets')
-    git('apply','--check','--whitespace=error-all',str(patch))
-    git('apply','--whitespace=error-all',str(patch))
-    require(set(git('diff','--name-only').splitlines())==ALLOWED,'Unexpected delta')
+    require(theme['id']=='qingdrop','Incorrect theme')
+    theme['version']=version
+    apply('windows.patch',ALLOWED)
     for source,dest in ASSETS.items():
-        shutil.copyfile(ROOT/source,UP/dest)
-    git('add','--force','--',*sorted(ALLOWED),*ASSETS.values())
-    require(set(git('diff','--cached','--name-only').splitlines())==ALLOWED|set(ASSETS.values()),'Review file list')
+        if source.endswith('.nekotheme'):
+            (UP/dest).write_bytes((json.dumps(theme,ensure_ascii=False,indent=2)+'\n').encode())
+        else:
+            shutil.copyfile(ROOT/source,UP/dest)
+    git('add','--force','--',*ASSETS.values())
+    expected=ALLOWED|set(ASSETS.values())
+    require(set(git('diff','--cached','--name-only').splitlines())==expected,'Review UI delta')
+    if task=='Compare':
+        apply('compare.patch',EXTRA)
+        require(set(git('diff','--cached','--name-only').splitlines())==expected|EXTRA,'Review comparison delta')
     git('diff','--cached','--check')
+    require(not git('diff','--name-only'),'Unstaged changes')
     src=(UP/'rust/crates/nekodrop-core/src/updater.rs').read_text(encoding='utf-8').split('#[cfg(test)]')[0]
     require('zheznanohana/nekodrop/releases' not in src and 'HakunaMatata-CN/qingdrop-releases/releases' in src,'Update feed mismatch')
+    record=dict(version=version,sha=sha,repository=UPSTREAM,variant=task,tag='v'+version,
+                overlay=os.environ.get('GITHUB_SHA','local'),tree=git('write-tree'))
+    Path('resolved.json').write_text(json.dumps(record,indent=2)+'\n',encoding='utf-8')
     print(git('diff','--cached','--stat'))
-    print('Upstream',SHA, 'version',VERSION)
+    print(record)
+    if task!='Test':
+        snapshot()
+
 if __name__=='__main__':
-    main()
+    main(*sys.argv[1:])

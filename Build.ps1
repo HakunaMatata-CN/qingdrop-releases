@@ -5,8 +5,9 @@
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
-$version = '3.6.5'
-$upstream = 'd54b1dfea0e7acbc4490719e24fb7d47f2474c59'
+$release = Get-Content "$PSScriptRoot/resolved.json" -Raw | ConvertFrom-Json
+$version = $release.version
+$upstream = $release.sha
 $root = Join-Path $PSScriptRoot 'U'
 $out = Join-Path $PSScriptRoot 'out'
 $theme = 'app/client/Themes/qingdrop.nekotheme'
@@ -147,9 +148,9 @@ try {
 
     $testList = Invoke-ClientCheck -Parameters @('--list-selftests')
     $tests = @($testList -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-    if ($tests.Count -ne 30 -or @($tests | Sort-Object -Unique).Count -ne 30 -or
+    if ($tests.Count -lt 30 -or @($tests | Sort-Object -Unique).Count -ne $tests.Count -or
         '--localization-selftest' -notin $tests -or '--theme-selftest' -notin $tests) {
-        throw "Expected 30 distinct v$version client checks. Received $testList"
+        throw "Expected at least 30 distinct v$version client checks. Received $testList"
     }
     foreach ($testName in $tests) {
         if ($testName -cnotmatch '^--[a-z0-9-]+-selftest$') { throw "Invalid test name: $testName" }

@@ -11,7 +11,7 @@
     "en": "Light and dark QingCast desktop colors for NekoDrop."
   },
   "author": "轻系列",
-  "version": "3.6.5",
+  "version": "0.0.0",
   "base": "fluent",
   "mode": "auto",
   "chrome": {
