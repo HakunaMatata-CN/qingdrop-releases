@@ -1483,7 +1483,7 @@ index be8300670c88404c885f20918429853c06946ced..c4753b6256b278d370233bf81388e969
                  INK,
              )))
 diff --git a/rust/crates/nekodrop-gpui/src/main.rs b/rust/crates/nekodrop-gpui/src/main.rs
-index 0505a7f10fa9c828e12775a5d32dab6acc7ab38c..65063b128df29798077af2fd25a6751e43926584 100644
+index 0505a7f10fa9c828e12775a5d32dab6acc7ab38c..e4c2be2ce2e25a9fe4f28f4b44101bbd53b28871 100644
 --- a/rust/crates/nekodrop-gpui/src/main.rs
 +++ b/rust/crates/nekodrop-gpui/src/main.rs
 @@ -1,4 +1,7 @@
@@ -1551,7 +1551,7 @@ index 0505a7f10fa9c828e12775a5d32dab6acc7ab38c..65063b128df29798077af2fd25a6751e
 -    let hover=if filled { d.hover(|s|s.border_color(rgb(SUB)).opacity(0.96)) }
 -        else {d.hover(|s|s.opacity(0.8))};
 -    press(hover,id,cx,f)
-+    let d = d;
++    let mut d = d;
 +    let primary = d.style().border_color == Some(rgb(TEAL).into());
 +    let secondary = d.style().border_color == Some(rgb(0xd6d6d6).into());
 +    let fill = skin::button_fill(primary, true);
