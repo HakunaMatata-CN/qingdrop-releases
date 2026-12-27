@@ -185,6 +185,24 @@ def integrate():
         'rust/crates/nekodrop-gpui/src/xiaomi_panel.rs',
         'rust/crates/nekodrop-win-shell/src/host.rs'
     })
+    # Apply the high DPI controls and connectivity settings on the tested UI only.
+    subprocess.run(['git','-C',str(UP),'apply','--index','--whitespace=error-all','-'],
+                   input=(ROOT/'controls.patch').read_bytes().replace(b'\r\n',b'\n'),check=True)
+    design.update({
+        'rust/crates/nekodrop-gpui/src/about.rs',
+        'rust/crates/nekodrop-gpui/src/cast_receive.rs',
+        'rust/crates/nekodrop-gpui/src/cast_send.rs',
+        'rust/crates/nekodrop-gpui/src/controls.rs',
+        'rust/crates/nekodrop-gpui/src/desk.rs',
+        'rust/crates/nekodrop-gpui/src/general.rs',
+        'rust/crates/nekodrop-gpui/src/main.rs',
+        'rust/crates/nekodrop-gpui/src/network.rs',
+        'rust/crates/nekodrop-gpui/src/pages.rs',
+        'rust/crates/nekodrop-gpui/src/plugin_views.rs',
+        'rust/crates/nekodrop-gpui/src/preferences.rs',
+        'rust/crates/nekodrop-gpui/src/shop.rs',
+        'rust/crates/nekodrop-gpui/src/targets.rs'
+    })
     return set(choices)|UI|design
 
 def snapshot():

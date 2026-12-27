@@ -1,0 +1,1195 @@
+diff --git a/rust/crates/nekodrop-gpui/src/about.rs b/rust/crates/nekodrop-gpui/src/about.rs
+index 12c6d6c1520128651ddefd60657dab1788e13101..53c24bcda082cf8697144923818d755ddac39022 100644
+--- a/rust/crates/nekodrop-gpui/src/about.rs
++++ b/rust/crates/nekodrop-gpui/src/about.rs
+@@ -274,14 +274,13 @@ impl Ui {
+             (download_logo(21., mid-30., 60., d, self.still, win),
+              desk::disabled(672.-w, mid-17., w, title).into_any_element())
+         } else {
+-            let update = at(672.-w, mid-18., w, 36.).rounded(px(8.)).bg(rgb(TEAL))
+-                .hover(|s| s.bg(skin::button_fill(true, false)))
+-                .child(desk::glyph("refresh", 13., 10., 16., ON_ACCENT))
+-                .child(center(w*0.5 + 11., 18., w-38., title, 13., ON_ACCENT));
++            let update = controls::with_icon(
++                controls::button_face(672.-w,mid-18.,w,36.,true,true),
++                "refresh",title,13.,ON_ACCENT);
+             (desk::logo(21.,mid-30.,60.,win),
+-             press(update,930,cx,move |s,_,_|{
++             click(update,930,cx,move |s,_,_|{
+                  if !s.prefs.busy {s.dispatch(live::Action::Update(release.clone()));}
+-             }).active(|s|s.bg(skin::button_fill(true,true))).into_any_element())
++             }).into_any_element())
+         };
+         let y = 96. + extra;
+         let gradient = linear_gradient(125.,linear_color_stop(rgb(CARD),0.),linear_color_stop(rgb(TINT),1.));
+@@ -321,7 +320,7 @@ impl Ui {
+             let link_button = button(671.-width,12.,width,32.,link,false);
+             root = root.child(forms::sheet(*top,detail + 76.).overflow_hidden()
+                 .child(strong(txt(23.,28.,628.-width,label,14.,INK)))
+-                .child(press(link_button,926_002,cx,move|_,_,cx|cx.open_url(&notes_page)))
++                .child(click(link_button,926_002,cx,move|_,_,cx|cx.open_url(&notes_page)))
+                 .child(forms::note(23.,55.,648.,detail,text)));
+             *top += detail + 76. + forms::GAP;
+         }
+diff --git a/rust/crates/nekodrop-gpui/src/cast_receive.rs b/rust/crates/nekodrop-gpui/src/cast_receive.rs
+index 49294e12a1f9af9a88ca34565c3d1397add7ebb1..e093438b96a4ac446921e87dd1eae2ea5083a7e0 100644
+--- a/rust/crates/nekodrop-gpui/src/cast_receive.rs
++++ b/rust/crates/nekodrop-gpui/src/cast_receive.rs
+@@ -322,8 +322,8 @@ impl Ui {
+         let target = if mode == 1 { 494. } else { 592. };
+         let x = motion::slide(win, cx, "receive-air-mode", target, self.still);
+         body = body.child(txt(260., cy, 216., status, 13., SUB))
+-            .child(at(490., cy - 19., 204., 38.).rounded(px(10.)).bg(rgb(BG)).border_1().border_color(rgb(EDGE)))
+-            .when(allow, |d| d.child(at(x, cy - 15., 98., 30.).rounded(px(7.)).bg(rgb(CARD)).border_1().border_color(rgb(EDGE))));
++            .child(controls::segment(490.,cy-19.,204.,38.,false))
++            .when(allow, |d| d.child(controls::segment(x,cy-15.,98.,30.,true)));
+         for (i, title) in [(1, tr("仅联系人", "Contacts")), (2, tr("所有人", "Everyone"))] {
+             let x = 494. + (i - 1) as f32 * 98.;
+             let label = desk::segment(x, cy - 15., 98., title, allow && mode == i);
+diff --git a/rust/crates/nekodrop-gpui/src/cast_send.rs b/rust/crates/nekodrop-gpui/src/cast_send.rs
+index 1e73c50b371909f148ef52ddf58afc9cbb30ad8d..738c232af260d16a5b2673f7f26ddf9851dae598 100644
+--- a/rust/crates/nekodrop-gpui/src/cast_send.rs
++++ b/rust/crates/nekodrop-gpui/src/cast_send.rs
+@@ -53,14 +53,13 @@ fn box_card(y: f32,h: f32) -> Div {
+         .border_1().border_color(rgb(EDGE))
+ }
+ fn command(x:f32,y:f32,w:f32,h:f32,name:&'static str,text:&'static str,primary:bool,enabled:bool)->Div{
+-    let fill=if !enabled {desk::tone(0xdbeafa,0x2c4561)} else {rgb(if primary{TEAL}else{CARD})};
+-    let c=if !enabled{SUB}else if primary{ON_ACCENT}else{INK};
+-    let border=if primary{fill}else{rgb(0xd6d6d6)};
+-    let hover=skin::button_fill(primary,false);
+-    at(x,y,w,h).rounded(px(skin::button_radius())).bg(fill).border_1().border_color(border)
+-        .when(enabled,|d|d.hover(move|s|s.bg(hover).border_color(rgb(TEAL))))
+-        .child(desk::glyph(name,14.,h*0.5-8.,16.,c))
+-        .child(center((w+24.)*0.5,h*0.5,w-38.,text,14.,c))
++    let ink=if !enabled {SUB} else if primary {ON_ACCENT} else {INK};
++    controls::with_icon(controls::button_face(x,y,w,h,primary,enabled),name,text,14.,ink)
++}
++fn payload_height(available:f32)->f32 {
++    // Shrink the empty space around the artwork first. Keep the transfer
++    // controls reachable via scrolling on very short screens or long notices.
++    (available - (66.+VISIBLE+24.+61.) - 5.).floor().clamp(230.,PAYLOAD_H)
+ }
+ fn inline(cx:&App,x:f32,y:f32,available:f32,name:&'static str,text:&'static str)->Div{
+     let w=(pages::measure_text(cx,text,13.,FontWeight::NORMAL).ceil()+42.).min(available);
+@@ -213,12 +212,13 @@ impl Ui {
+     }
+ 
+ 
+-    fn cast_payload(&self, mut d: Div, y: f32, mixed: bool, cx: &mut Context<Self>) -> (Div, f32) {
++    fn cast_payload(&self, mut d: Div, y: f32, mixed: bool, available:f32, cx: &mut Context<Self>) -> (Div, f32) {
+         let files=&self.state.files;
+         let count=files.len();
+         let zh=L::code().starts_with("zh");
+-        let h=PAYLOAD_H;
++        let h=payload_height(available);
+         if count==0 {
++            let inset=((PAYLOAD_H-h)*0.5).round();
+             let dark=skin::style().dark;
+             let drop=at(20.,y,696.,h).rounded(px(15.))
+                 .when(dark,|d|d.bg(desk::tone(0xedf6ff,0x24374e)))
+@@ -228,13 +228,15 @@ impl Ui {
+                     .when(dark,|d|d.border_color(desk::tone(0x9cbfe8,0x496e9b)))
+                     .hover(|s|s.border_color(rgb(TEAL)))
+                     .drag_over::<ExternalPaths>(|s,_,_,_|s.bg(rgb(TINT)).border_color(rgb(TEAL))))
+-                .child(artwork(3,234.,37.,228.,108.))
+-                .child(strong(center(348.,164.,620.,tr("拖放文件到这里","Drop files here"),17.,INK)));
+-            let width=if zh{114.}else{143.};
++                .child(artwork(3,234.,37.-inset,228.,108.))
++                .child(strong(center(348.,164.-inset,620.,tr("拖放文件到这里","Drop files here"),17.,INK)));
++            let width=if zh{120.}else{146.};
++            let paste=if zh{102.}else{108.};
++            let left=(736.-width-paste-12.)*0.5;
+             d=d.child(press(drop,BASE+11,cx,|s,_,_|s.pick(None)))
+-                .child(click(command(368.-width-3.,y+195.,width,38.,"folder",tr("选择文件","Choose files"),true,true),
++                .child(click(command(left,y+195.-inset,width,38.,"folder",tr("选择文件","Choose files"),true,true),
+                     BASE+2,cx,|s,_,_|s.pick(None)))
+-                .child(click(command(377.,y+195.,108.,38.,"paste",tr("粘贴","Paste"),false,true),
++                .child(click(command(left+width+12.,y+195.-inset,paste,38.,"paste",tr("粘贴","Paste"),false,true),
+                     BASE,cx,|s,_,_|s.paste()));
+             return (d,h)
+         }
+@@ -408,7 +410,7 @@ impl Ui {
+         d
+     }
+ 
+-    pub(super) fn cast_send(&mut self, win: &mut Window, cx: &mut Context<Self>) -> (Div,f32) {
++    pub(super) fn cast_send(&mut self, win: &mut Window, cx: &mut Context<Self>, available:f32) -> (Div,f32) {
+         let mut d=div().relative().w(px(736.)).flex_shrink_0();
+         let mut y=0.;
+         let auto=&self.state.default_dispatch;
+@@ -424,7 +426,7 @@ impl Ui {
+             y+=68.;
+         }
+         let mixed=mixed_batch(&self.state.files);
+-        let (mut d,payload_height)=self.cast_payload(d,y,mixed,cx);
++        let (mut d,payload_height)=self.cast_payload(d,y,mixed,available-y,cx);
+         y+=payload_height;
+         let selected=resolve(&self.state.devices,self.desk.selected.as_deref()).map(|(_,p)|p);
+         if selected.is_none() {self.desk.selected=None;}
+@@ -536,6 +538,9 @@ mod tests {
+     #[::core::prelude::v1::test]
+     fn qingdrop_card_spacing_and_keyboard_scroll() {
+         assert_eq!(PAYLOAD_H+66.+VISIBLE+24.+61.,583.);
++        assert_eq!(payload_height(624.),282.);
++        assert!(payload_height(624.-70.)+301.+70.<=624.);
++        assert_eq!(payload_height(-100.),230.);
+         assert_eq!(reveal(0.,2),0.);
+         assert_eq!(reveal(0.,3),162.);
+         assert_eq!(reveal(80.,1),0.);
+diff --git a/rust/crates/nekodrop-gpui/src/controls.rs b/rust/crates/nekodrop-gpui/src/controls.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..50db42472b567d2009d465dca0898c6d294ed310
+--- /dev/null
++++ b/rust/crates/nekodrop-gpui/src/controls.rs
+@@ -0,0 +1,223 @@
++// SPDX-License-Identifier: GPL-2.0-only
++// QingDrop 2026-12-28. Native high-DPI button and switch artwork.
++use super::*;
++use std::{cell::RefCell, collections::VecDeque, sync::Arc};
++use skin::{mix, raw};
++
++// Every edge, including the rim, is sampled in the same pass. Subpixel
++// coverage changes opacity, never the RGB of a partly covered outer pixel.
++#[derive(Clone, Copy, PartialEq, Eq)]
++struct Finish {
++    top: u32,
++    bottom: u32,
++    rim: u32,
++}
++#[derive(Clone, Copy, PartialEq, Eq)]
++struct Key {
++    width: u32,
++    height: u32,
++    radius: u32,
++    border: u32,
++    colors: Finish,
++}
++
++fn coverage(x: u32, y: u32, w: u32, h: u32, r: u32, inset: u32) -> u32 {
++    const N: u32 = 6;
++    let x = x.min(w - 1 - x);
++    let y = y.min(h - 1 - y);
++    if x < inset || y < inset { return 0; }
++    if x >= r || y >= r { return N * N; }
++    let dx = (r - x) as f32;
++    let dy = (r - y) as f32;
++    let rr = (r - inset) as f32;
++    if dx*dx + dy*dy <= rr*rr { return N*N; }
++    if (dx-1.)*(dx-1.) + (dy-1.)*(dy-1.) >= rr*rr { return 0; }
++    let mut n = 0;
++    for i in 0..N {
++        for j in 0..N {
++            let sx = dx - (i as f32 + 0.5) / N as f32;
++            let sy = dy - (j as f32 + 0.5) / N as f32;
++            if sx*sx + sy*sy <= rr*rr { n += 1; }
++        }
++    }
++    n
++}
++
++fn raster(k: Key) -> ::image::RgbaImage {
++    let Key {width:w, height:h, radius:r, border:ring, colors:c} = k;
++    let mut result = ::image::RgbaImage::new(w,h);
++    for y in 0..h {
++        let fill = mix(c.top, c.bottom, y as f32 / (h - 1).max(1) as f32);
++        for x in 0..w {
++            let a = coverage(x,y,w,h,r,0);
++            let color = if ring == 0 || a == 0 {
++                fill
++            } else {
++                let inner = coverage(x,y,w,h,r,ring);
++                if inner == a { fill } else if inner == 0 { c.rim }
++                else { mix(c.rim,fill,inner as f32 / a as f32) }
++            };
++            let [_,red,g,b] = color.to_be_bytes();
++            result.put_pixel(x,y,::image::Rgba([b,g,red,((a * 255 + 18)/36) as u8]));
++        }
++    }
++    result
++}
++
++// No PNG roundtrip on the UI thread. Bound this cache by byte size as
++// well as entries when a monitor changes scale or a theme changes color.
++fn backing(key: Key) -> Arc<RenderImage> {
++    type Cache = (VecDeque<(Key, Arc<RenderImage>)>, usize);
++    thread_local! { static PLATES: RefCell<Cache> = Default::default(); }
++    PLATES.with_borrow_mut(|(items, total)| {
++        if let Some(pos) = items.iter().position(|(k,_)| *k == key) {
++            let pair = items.remove(pos).unwrap();
++            let image = pair.1.clone();
++            items.push_front(pair);
++            return image;
++        }
++        let area = |k:Key| k.width as usize * k.height as usize;
++        let pixels = raster(key);
++        let result = Arc::new(RenderImage::new(vec![::image::Frame::new(pixels)]));
++        while *total + area(key) > 6*1024*1024 || items.len() >= 128 {
++            let Some((k,_)) = items.pop_back() else { break; };
++            *total -= area(k);
++        }
++        *total += area(key);
++        items.push_front((key,result.clone()));
++        result
++    })
++}
++
++fn layer(w:f32, h:f32, radius:f32, rim:f32, colors:Finish) -> Div {
++    at(0.,0.,w,h).child(canvas(|_,_,_|(),move |bounds,_,win,_|{
++        // Snap after all ancestor/scroll transforms, not in local DIP space.
++        let dpi = win.scale_factor().max(1.);
++        let snap = |v:Pixels| px((f32::from(v)*dpi).round()/dpi);
++        let width = (f32::from(bounds.size.width)*dpi).round().clamp(1.,4096.) as u32;
++        let height = (f32::from(bounds.size.height)*dpi).round().clamp(1.,1024.) as u32;
++        let radius = ((radius*dpi).round() as u32).min(width.min(height)/2);
++        let border = ((rim*dpi).round() as u32).min(radius);
++        let image = backing(Key{width,height,radius,border,colors});
++        let rect = Bounds::new(point(snap(bounds.origin.x),snap(bounds.origin.y)),
++            size(px(width as f32/dpi),px(height as f32/dpi)));
++        let _ = win.paint_image(rect, Corners::default(), image, 0, false);
++    }).size_full())
++}
++
++fn face(d:Div, w:f32, h:f32, radius:f32, rim:f32, normal:Finish, hover:Option<Finish>) -> Div {
++    let d=d.rounded(px(radius)).bg(gpui::rgba(0));
++    let base=layer(w,h,radius,rim,normal);
++    let Some(over)=hover else {return d.child(base);};
++    d.group("qd-button-face")
++        .child(base.group_hover("qd-button-face", |s|s.opacity(0.)))
++        .child(layer(w,h,radius,rim,over).opacity(0.)
++            .group_hover("qd-button-face", |s|s.opacity(1.)))
++}
++
++fn finish(primary:bool, enabled:bool, hot:bool) -> Finish {
++    let main=raw(TEAL);
++    let dark=skin::style().dark;
++    let card=raw(CARD);
++    let edge=raw(0xd6d6d6);
++    if !enabled {
++        let base=if primary { mix(card,raw(TINT),0.82) } else { mix(card,raw(BG),0.55) };
++        return Finish{top:base,bottom:base,rim:mix(base,edge,0.28)};
++    }
++    if primary {
++        let ink = if hot { mix(main,if dark { 0xffffff } else { 0x000000 },0.10) } else { main };
++        Finish{
++            top:mix(ink,0xffffff,if dark{0.065}else{0.075}),
++            bottom:mix(ink,0x000000,0.035),
++            rim:mix(ink,if dark{0xffffff}else{0x000000},0.06),
++        }
++    } else {
++        let back = if hot { mix(card,raw(TINT),0.78) } else { card };
++        Finish{
++            top:mix(back,0xffffff,if dark {0.035} else {0.22}),
++            bottom:mix(back,raw(BG),0.14),
++            rim:mix(edge,main,if hot{0.64}else{0.05}),
++        }
++    }
++}
++
++pub(super) fn button_face(x:f32,y:f32,w:f32,h:f32,primary:bool,enabled:bool)->Div {
++    let configured=skin::button_radius();
++    let r=if (configured-7.5).abs()<0.01 {
++        if h<=30. {7.} else if h<=36. {8.} else {9.}
++    } else {configured}.min(h*0.5);
++    if parts::get(Part::Button).is_some() {
++        // Explicit theme shapes, pixel corners and user-defined outlines win.
++        return at(x,y,w,h).bg(rgb(if primary {TEAL} else {CARD}))
++            .border_1().border_color(rgb(if primary{TEAL}else{0xd6d6d6}))
++            .shape(Part::Button,r)
++            .when(enabled,|d|d.hover(move|s|s.bg(skin::button_fill(primary,false))))
++            .when(!enabled,|d|d.opacity(0.55));
++    }
++    let d=face(at(x,y,w,h),w,h,r,1.,finish(primary,enabled,false),
++        enabled.then(||finish(primary,true,true)));
++    if !enabled || !primary || h<32. {return d;}
++    d.shadow(vec![BoxShadow{
++        color:hsla(0.58,0.5,0.15,if skin::style().dark{0.13}else{0.11}),
++        offset:point(px(0.),px(1.5)), blur_radius:px(3.), spread_radius:px(0.),
++    }])
++}
++
++pub(super) fn with_icon(face:Div, name:&str, text:impl Into<SharedString>, size:f32, ink:u32)->Div {
++    let side=if size>=14.{17.}else{16.};
++    face.flex().items_center().justify_center().gap(px(8.)).px(px(5.))
++        .child(div().relative().size(px(side)).flex_none().child(desk::glyph(name,0.,0.,side,ink)))
++        .child(label(text,size,ink).font_weight(FontWeight::MEDIUM).min_w_0().truncate())
++}
++
++pub(super) fn track(x:f32,y:f32,on:bool)->Div {
++    let c=raw(if on{TEAL}else{PANEL});
++    let rim=if on { c } else { mix(raw(EDGE),raw(0xd6d6d6),0.55) };
++    let hot=mix(c,raw(INK),0.055);
++    face(at(x,y,42.,22.),42.,22.,11.,1.,Finish{top:c,bottom:c,rim},
++        Some(Finish{top:hot,bottom:hot,rim:mix(rim,raw(TEAL),0.35)}))
++}
++
++pub(super) fn thumb(x:f32,on:bool)->Div {
++    let c=raw(if on{ON_ACCENT}else{SUB});
++    at(x,4.,14.,14.).child(layer(14.,14.,7.,0.,Finish{top:c,bottom:c,rim:c}))
++}
++
++pub(super) fn segment(x:f32,y:f32,w:f32,h:f32,selected:bool)->Div {
++    let back = if selected {
++        mix(raw(CARD),raw(TINT),if skin::style().dark {0.72}else{0.08})
++    } else { mix(raw(skin::DIALOG),raw(BG),0.56) };
++    let rim=if selected { mix(raw(EDGE),raw(TEAL),0.22) }else{raw(EDGE)};
++    face(at(x,y,w,h),w,h,if selected{7.}else{10.},1.,
++        Finish{top:back,bottom:back,rim},None)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[::core::prelude::v1::test]
++    fn button_edges_have_mirrored_partial_coverage_at_windows_scales() {
++        for scale in [1_f32,1.25,1.5,1.75,2.,2.5,3.] {
++            let w=(80.*scale).round() as u32;
++            let h=(36.*scale).round() as u32;
++            let colors=Finish{top:0x123456,bottom:0x123456,rim:0x345678};
++            let image=raster(Key{width:w,height:h,radius:(8.*scale).round() as u32,border:scale.round() as u32,colors});
++            let alpha=|x,y|image.get_pixel(x,y)[3];
++            assert_eq!(alpha(0,0),0);
++            assert_eq!(image.get_pixel(w/2,h/2).0,[0x56,0x34,0x12,255]);
++            assert_eq!(image.get_pixel(w/2,0).0,[0x78,0x56,0x34,255]);
++            assert!(image.pixels().any(|p|p[3]>0 && p[3]<255));
++            for y in 0..h { for x in 0..w {
++                assert_eq!(alpha(x,y),alpha(w-1-x,h-1-y));
++            }}
++        }
++    }
++}
++
++pub(super) fn option(x:f32,y:f32,w:f32,h:f32,on:bool,enabled:bool)->Div {
++    let fill=raw(if on {TINT}else{PANEL});
++    let line=mix(raw(EDGE),raw(TEAL),if on {0.74}else{0.});
++    let hint=mix(fill,raw(TINT),0.35);
++    face(at(x,y,w,h),w,h,10.,1.,Finish{top:fill,bottom:fill,rim:line},
++        enabled.then_some(Finish{top:hint,bottom:hint,rim:mix(line,raw(TEAL),0.52)}))
++}
+diff --git a/rust/crates/nekodrop-gpui/src/desk.rs b/rust/crates/nekodrop-gpui/src/desk.rs
+index 6e4686775118cf6afccbef422e669c2644840e92..54283c6c386a48ed3b3a04209aabae980ce1aacf 100644
+--- a/rust/crates/nekodrop-gpui/src/desk.rs
++++ b/rust/crates/nekodrop-gpui/src/desk.rs
+@@ -70,9 +70,8 @@ pub(super) fn btn(x:f32,y:f32,w:f32,t:impl Into<SharedString>,primary:bool) -> D
+     button(x,y,w,34.,t,primary)
+ }
+ pub(super) fn disabled(x:f32,y:f32,w:f32,t:impl Into<SharedString>) -> Div {
+-    let fill=if w==500. {tone(0xd6dfe8,0x303b48)} else {tone(0xe4e9ef,0x333e4c)};
+-    at(x,y,w,34.).rounded(px(skin::button_radius())).bg(fill)
+-        .flex().items_center().justify_center().overflow_hidden().px(px(4.))
++    controls::button_face(x,y,w,34.,false,false)
++        .flex().items_center().justify_center().px(px(5.))
+         .child(label(t,13.,SUB).text_color(tone(0x606f7f,0xa4b0c0)).min_w_0().truncate())
+ }
+ pub(super) fn segment(x:f32,y:f32,w:f32,t:impl Into<SharedString>,on:bool)->Div {
+@@ -86,43 +85,44 @@ pub(super) fn caption_text(_page:Page,_control:bool)->&'static str {tr("轻传",
+ // Preserve the original layout box. Only the ink is rasterized on the
+ // monitor pixel grid; this also handles a move to a different DPI display.
+ #[derive(IntoElement)]
+-struct Sprite { index:u32, side:f32, color:u32, x:f32, y:f32 }
++struct Sprite { index:u32, side:f32, color:u32 }
+ fn target_px(side:f32, scale:f32)->u32{
+     (side*scale).round().clamp(1.,256.) as u32
+ }
+-fn render_symbol(index:u32, pixels:u32, c:u32)->std::sync::Arc<Image>{
++fn render_symbol(index:u32, pixels:u32, c:u32)->std::sync::Arc<RenderImage>{
+     use std::{cell::RefCell,collections::BTreeMap,sync::Arc};
+     thread_local! {
+         static MASK: ::image::GrayImage = {
+             let img=::image::load_from_memory(include_bytes!("glyphs.png")).expect("Feiye artwork").to_rgba8();
+             ::image::GrayImage::from_fn(img.width(),img.height(),|x,y|::image::Luma([img.get_pixel(x,y)[3]]))
+         };
+-        static CACHE: RefCell<BTreeMap<(u32,u32,u32),Arc<Image>>> = Default::default();
++        static CACHE: RefCell<BTreeMap<(u32,u32,u32),Arc<RenderImage>>> = Default::default();
+     }
+     CACHE.with_borrow_mut(|cache|{
+         if cache.len()>512 {cache.clear();}
+         cache.entry((index,pixels,c)).or_insert_with(||{
+             let mask=MASK.with(|strip|{
+                 let g=::image::imageops::crop_imm(strip,(index%10)*144,(index/10)*144,144,144).to_image();
+-                ::image::imageops::resize(&g,pixels,pixels,::image::imageops::FilterType::Lanczos3)
++                ::image::imageops::resize(&g,pixels,pixels,::image::imageops::FilterType::CatmullRom)
+             });
+             let tile=::image::RgbaImage::from_fn(pixels,pixels,|x,y|{
+                 let a=mask.get_pixel(x,y)[0];
+-                ::image::Rgba([(c>>16) as u8,(c>>8) as u8,c as u8,if a<4{0}else{a}])
++                ::image::Rgba([c as u8,(c>>8) as u8,(c>>16) as u8,a])
+             });
+-            let mut out=std::io::Cursor::new(Vec::new());
+-            tile.write_to(&mut out,::image::ImageFormat::Png).expect("Feiye glyph");
+-            Arc::new(Image::from_bytes(ImageFormat::Png,out.into_inner()))
++            Arc::new(RenderImage::new(vec![::image::Frame::new(tile)]))
+         }).clone()
+     })
+ }
+ impl RenderOnce for Sprite{
+-    fn render(self,w:&mut Window,_:&mut App)->impl IntoElement{
+-        let scale=w.scale_factor().max(1.);
+-        let pixels=target_px(self.side,scale);
+-        let snap=|n:f32| (n*scale).round()/scale-n;
+-        let size=pixels as f32/scale;
+-        at(snap(self.x),snap(self.y),size,size).child(img(render_symbol(self.index,pixels,self.color)).size_full())
++    fn render(self,_:&mut Window,_:&mut App)->impl IntoElement{
++        canvas(|_,_,_|(),move |b,_,win,_|{
++            let scale=win.scale_factor().max(1.);
++            let pixels=target_px(self.side,scale);
++            let snap=|n:Pixels|px((f32::from(n)*scale).round()/scale);
++            let side=px(pixels as f32/scale);
++            let rect=Bounds::new(point(snap(b.origin.x),snap(b.origin.y)),size(side,side));
++            let _=win.paint_image(rect,Corners::default(),render_symbol(self.index,pixels,self.color),0,false);
++        }).size_full()
+     }
+ }
+ pub(super) fn mapped_glyph(c:&str)->Option<&'static str>{
+@@ -255,7 +255,7 @@ fn symbol_index(name:&str)->Option<u32>{
+ }
+ pub(super) fn glyph(name:&str,x:f32,y:f32,size:f32,color:u32)->Div{
+     let index=symbol_index(name).unwrap_or(10);
+-    at(x,y,size,size).child(Sprite{index,side:size,color:skin::raw(color),x,y})
++    at(x,y,size,size).child(Sprite{index,side:size,color:skin::raw(color)})
+ }
+ 
+ #[derive(Clone,Copy,PartialEq)]
+@@ -387,7 +387,7 @@ impl Ui {
+                 .hover(|s|s.bg(gpui::rgb(0xc42b1c)))
+                 .child(glyph("close",15.,8.,16.,SUB).group_hover("desk-close",|s|s.opacity(0.)))
+                 .child(at(15.,8.,16.,16.).opacity(0.).group_hover("desk-close",|s|s.opacity(1.))
+-                    .child(Sprite{index:17,side:16.,color:0xffffff,x:15.,y:8.})),
++                    .child(Sprite{index:17,side:16.,color:0xffffff})),
+                 112002,cx,|s,w,cx|s.close_panel(w,cx)));
+         root.child(h)
+     }
+@@ -695,10 +695,10 @@ impl Ui {
+                 if !s.desk.receive{s.desk_switch(true,false,w,cx)}
+                 s.receive_rename(w,cx);
+             }));
++            let (messages,y)=self.desk_messages(div().relative().w(px(WIDTH)).flex_shrink_0(),h,cx);
+             let (body,ph)=if self.desk.receive {self.cast_receive(w,cx)}
+                 else if self.desk.radar {self.desk_radar(w,cx)}
+-                else {self.cast_send(w,cx)};
+-            let (messages,y)=self.desk_messages(div().relative().w(px(WIDTH)).flex_shrink_0(),h,cx);
++                else {self.cast_send(w,cx,h-y)};
+             let full=ph+y;
+             let contents=messages.h(px(full)).child(at(0.,y,WIDTH,ph).opacity(fade).child(body))
+                 .on_scroll_wheel(cx.listener(Self::wheel));
+diff --git a/rust/crates/nekodrop-gpui/src/general.rs b/rust/crates/nekodrop-gpui/src/general.rs
+index f5c25e75f90b79c998fc5089d63d3eb28d846cba..fed3a7efddb8b15c52facfbae383958872706ca4 100644
+--- a/rust/crates/nekodrop-gpui/src/general.rs
++++ b/rust/crates/nekodrop-gpui/src/general.rs
+@@ -176,8 +176,8 @@ impl Ui {
+         let cy = first.row_icon(cx, tr("外观模式", "Appearance").to_owned(), String::new(), 232., false, "sun");
+         let mode = match self.state.color_mode.as_str() { "light"=>1, "dark"=>2, _=>0 };
+         let x = motion::slide(win, cx, "appearance-mode", 76. * mode as f32, self.still);
+-        first.child(panel(456., cy - 18., 236., 36., 9., skin::DIALOG));
+-        first.child(panel(460. + x, cy - 14., 76., 28., 6., CARD));
++        first.child(controls::segment(456.,cy-18.,236.,36.,false));
++        first.child(controls::segment(460.+x,cy-14.,76.,28.,true));
+         for (i, (next, name)) in [("system", tr("跟随系统","System")), ("light",tr("浅色","Light")), ("dark",tr("深色","Dark"))].into_iter().enumerate() {
+             let slot = at(460. + 76. * i as f32, cy - 14., 76., 28.)
+                 .child(center(38.,14.,74.,name,13.,if i==mode {TEAL} else {SUB}));
+@@ -220,8 +220,8 @@ impl Ui {
+                 );
+                 let selected = ["right","left","top","bottom"].iter().position(|side| *side == edge).unwrap_or(0);
+                 let pos = motion::slide(win,cx,"float-edge",56. * selected as f32,self.still);
+-                float.child(panel(END - 232., mid - 18., 232., 36., 8., skin::DIALOG));
+-                float.child(panel(END - 228. + pos, mid - 14., 56., 28., 6., CARD));
++                float.child(controls::segment(END-232.,mid-18.,232.,36.,false));
++                float.child(controls::segment(END-228.+pos,mid-14.,56.,28.,true));
+                 for (i, side) in ["right", "left", "top", "bottom"].into_iter().enumerate() {
+                     let active = edge == side || (edge.is_empty() && i == 0);
+                     float.child(click(
+@@ -419,8 +419,8 @@ impl Ui {
+             let selected = chosen.min(widths.len()-1);
+             let pos = motion::slide(win,cx,("appearance-option",group), widths[..selected].iter().sum::<f32>(),self.still);
+             let span = motion::slide(win,cx,("appearance-span",group), widths[selected],self.still);
+-            look.child(panel(END - width, mid - 18., width, 36., 8., skin::DIALOG));
+-            look.child(panel(start + pos, mid - 14., span, 28., 6., CARD));
++            look.child(controls::segment(END-width,mid-18.,width,36.,false));
++            look.child(controls::segment(start+pos,mid-14.,span,28.,true));
+             for (i, (value, width)) in values.into_iter().zip(widths).enumerate() {
+                 let active = i == chosen;
+                 let c = if active { TEAL } else { SUB };
+@@ -553,16 +553,8 @@ impl Ui {
+                 w.focus(&handle);
+             }));
+             group.child(click(
+-                panel(256., y, 64., 28., skin::button_radius(), skin::DIALOG)
+-                    .when(g.recording, |d| d.border_color(rgb(TEAL)))
+-                    .child(center(
+-                        32.,
+-                        14.,
+-                        56.,
+-                        L::t(if g.recording { "set.hotkeyActive" } else { "set.hotkeyChange" }),
+-                        11.,
+-                        INK,
+-                    )),
++                button(256.,y,64.,28.,
++                    L::t(if g.recording { "set.hotkeyActive" } else { "set.hotkeyChange" }),g.recording),
+                 89604,
+                 cx,
+                 move |s, w, _| {
+@@ -572,14 +564,7 @@ impl Ui {
+             ));
+             if custom {
+                 group.child(click(
+-                    panel(328., y, 92., 28., skin::button_radius(), skin::DIALOG).child(center(
+-                        46.,
+-                        14.,
+-                        92.,
+-                        L::t("set.hotkeyReset"),
+-                        11.,
+-                        SUB,
+-                    )),
++                    button(328.,y,92.,28.,L::t("set.hotkeyReset"),false),
+                     89602,
+                     cx,
+                     |s, w, _| {
+diff --git a/rust/crates/nekodrop-gpui/src/main.rs b/rust/crates/nekodrop-gpui/src/main.rs
+index 06304964db81f093772bd6ad56c4df880e3e8816..8fe2c88dce48ac69c421af76b5306f6ee9eda220 100644
+--- a/rust/crates/nekodrop-gpui/src/main.rs
++++ b/rust/crates/nekodrop-gpui/src/main.rs
+@@ -12,6 +12,7 @@ use nekodrop_core::{
+ use std::{f32::consts::TAU, time::Instant};
+ mod about;
+ mod desk;
++mod controls;
+ mod cast_send;
+ mod cast_receive;
+ mod identity;
+@@ -127,15 +128,11 @@ fn strong(d: Div) -> Div {
+ }
+ fn button(x: f32, y: f32, w: f32, h: f32, t: impl Into<SharedString>, primary: bool) -> Div {
+     let text: SharedString = t.into();
+-    let hover = skin::button_fill(primary, false);
+-    at(x, y, w, h)
+-        .shape(Part::Button, skin::button_radius().min(h / 2.))
+-        .bg(rgb(if primary { TEAL } else { CARD }))
+-        .border_1().border_color(rgb(if primary { TEAL } else { 0xd6d6d6 }))
++    controls::button_face(x,y,w,h,primary,true)
+         .text_color(rgb(if primary { ON_ACCENT } else { TEAL }))
+-        .hover(move |s| s.bg(hover).border_color(hover))
+-        .flex().items_center().justify_center().overflow_hidden().px(px(4.))
++        .flex().items_center().justify_center().px(px(5.))
+         .child(div().min_w_0().truncate().text_size(px(if h >= 32. { 13. } else { 12. }))
++            .font_weight(if primary { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+             .line_height(px(18.)).child(text))
+ }
+ // A synchronous Win32 file chooser pumps messages while GPUI still has
+@@ -400,6 +397,13 @@ impl Ui {
+             if has("--no-files") { ui.state.files.clear(); }
+             if has("--empty") { ui.state.devices.clear(); ui.state.files.clear(); }
+             ui.state.wifi = wireless::example();
++            if has("--demand-demo") {ui.state.wifi["mode"] = serde_json::json!("ondemand");}
++            if has("--notice-panel") {
++                ui.state.bars = vec![serde_json::json!({
++                    "pluginId":"plugin:demo.notice", "pluginName":"iPhone 通知互联", "tone":"warn",
++                    "text":"未开启「读取 iPhone 通知（ANCS）」授权 · 前往「设置 → 插件」开启", "actions":[]
++                })];
++            }
+             if has("--saved-panel") {
+                 if let Some(nets) = ui.state.wifi["networks"].as_array_mut() {
+                     nets.retain(|n| n["connected"] == true || n["security"] == "open");
+diff --git a/rust/crates/nekodrop-gpui/src/network.rs b/rust/crates/nekodrop-gpui/src/network.rs
+index 5643ce1b5213189e8d6ed80c367129479b79dadb..24750934c6f9afb4bd9a49c54ec3741f8ea43442 100644
+--- a/rust/crates/nekodrop-gpui/src/network.rs
++++ b/rust/crates/nekodrop-gpui/src/network.rs
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0-only
++// QingDrop, 2026-12-28. Wi-Fi and AirDrop selection layout. See GPUI.md.
+ use super::*;
+ use forms::{LEFT, RIGHT, WIDE};
+ const INNER: f32 = RIGHT - LEFT;
+@@ -92,15 +93,15 @@ fn segment(
+     win: &mut Window,
+     cx: &mut Context<Ui>,
+ ) -> Div {
+-    let mut bar = panel(x, y, widths.iter().sum::<f32>() + 8., 36., 8., skin::DIALOG);
++    let mut bar = controls::segment(x,y,widths.iter().sum::<f32>()+8.,36.,false);
+     let chosen = chosen.min(widths.len() - 1);
+     let pos = motion::slide(win, cx, ("network-option", group), widths[..chosen].iter().sum::<f32>(), still);
+     let span = motion::slide(win, cx, ("network-span", group), widths[chosen], still);
+-    let mut left = 3.;
+-    bar = bar.child(panel(left + pos, 3., span, 28., 6., CARD));
++    let mut left = 4.;
++    bar = bar.child(controls::segment(left+pos,4.,span,28.,true));
+     for (i, (title, size)) in items.iter().zip(widths).enumerate() {
+         let selected = chosen == i;
+-        let row = at(left, 3., *size, 28.)
++        let row = at(left, 4., *size, 28.)
+             .shape(Part::Chip, 6.)
+             .when(selected, strong)
+             .child(center(
+@@ -123,6 +124,156 @@ fn segment(
+     }
+     bar
+ }
++// The modes are alternatives on the same Wi-Fi adapter. Keep all four
++// choices stationary, even when the selected one has additional controls.
++const MODE_GAP: f32 = 12.;
++const MODE_WIDTH: f32 = (INNER - MODE_GAP) / 2.;
++const MODE_TEXT: f32 = 44.;
++const MODE_TITLE: f32 = MODE_WIDTH - MODE_TEXT - 46.;
++const MODE_HINT: f32 = MODE_WIDTH - MODE_TEXT - 14.;
++
++fn mode_origin(i: usize, height: f32) -> (f32, f32) {
++    (LEFT + (i % 2) as f32 * (MODE_WIDTH + MODE_GAP),
++     8. + (i / 2) as f32 * (height + MODE_GAP))
++}
++
++// Keep the service identifiers, translated fallback reasons and warnings.
++// Only the labels in this grid use a shorter name for the first two modes.
++fn mode_text(lang: &str, key: &str) -> String {
++    let product = match lang {
++        "zh" => "轻传",
++        "zh-Hant" => "輕傳",
++        _ => "QingDrop",
++    };
++    if lang == "zh" {
++        match key {
++            "mode.concurrent" => return "同时使用".into(),
++            "mode.ondemand" => return "按需开启".into(),
++            "mode.dedicated" => return "仅用 AirDrop".into(),
++            "mode.concurrent.hint" => return "传输时保持联网，网速会稍慢。".into(),
++            "mode.ondemand.hint" => return "传输时断开 Wi-Fi，传完自动恢复。".into(),
++            "mode.dedicated.hint" => return "上网需使用网线或另一张网卡。".into(),
++            "mode.off.hint" => return "正常上网，Apple 设备看不到这台电脑。".into(),
++            "mode.concurrent.more" => return "任务栏会隐藏 Wi-Fi 图标，请在轻传中切换网络。使用 WPA3 或企业 Wi-Fi 时会自动切换到「按需开启」。".into(),
++            _ => {}
++        }
++    }
++    let text = L::t_for(lang, key).replace("nekodrop", product).replace("NekoDrop", product);
++    if lang == "zh" { text.replace("传文件时才开 AirDrop", "按需开启") } else { text }
++}
++
++struct ModeTile {
++    glyph: &'static str,
++    enabled: bool,
++    title: String,
++    title_height: f32,
++    badge: Option<(String, f32, f32)>,
++    hint: String,
++    hint_height: f32,
++}
++
++impl ModeTile {
++    fn measure(mode: &str, frame: &Value, on: bool, cx: &App) -> Self {
++        let lang = L::code();
++        let available = mode_picture::selectable(frame, mode);
++        let enabled = on || available;
++        let key = format!("mode.{mode}");
++        let title = thai::wrap(cx, mode_text(lang, &key), MODE_TITLE, 14.);
++        let mut face = font(ui_face());
++        face.weight = FontWeight::SEMIBOLD;
++        let mut wrapper = cx.text_system().line_wrapper(face, px(14.));
++        let rows = title.split('\n').map(|line| {
++            1 + wrapper.wrap_line(&[LineFragment::Text { text: line }], px(MODE_TITLE - 4.)).count()
++        }).sum::<usize>();
++        let title_height = rows as f32 * 20.;
++        let mut hint = if enabled {
++            mode_text(lang, &format!("{key}.hint"))
++        } else {
++            mode_text(lang, "mode.concurrent.unsupported")
++        };
++        let mut badge = None;
++        if mode == "concurrent" && available && mode_picture::fallback(frame).is_none() {
++            let tag = L::t("mode.recommended");
++            let width = forms::grid(pages::measure_text(cx, &tag, 11., FontWeight::SEMIBOLD) + 16.);
++            let offset = pages::measure_text(cx, &title, 14., FontWeight::SEMIBOLD).ceil() + 10.;
++            if rows == 1 && offset + width <= MODE_TITLE {
++                badge = Some((tag, offset, width));
++            } else {
++                hint = format!("{tag} · {hint}");
++            }
++        }
++        let hint = forms::wrap_hint(cx, hint, MODE_HINT);
++        let hint_height = forms::height(cx, &hint, MODE_HINT);
++        let glyph = match mode {
++            "concurrent" => "wifi",
++            "ondemand" => "clock",
++            "dedicated" => "radar",
++            _ => "power",
++        };
++        Self { glyph, enabled, title, title_height, badge, hint, hint_height }
++    }
++
++    fn draw(self, i: usize, h: f32, on: bool, cx: &mut Context<Ui>) -> AnyElement {
++        let (x, y) = mode_origin(i, h);
++        let ink = if on { TEAL } else { INK };
++        let icon_color = if on { TEAL } else { SUB };
++        let mut tile = controls::option(x,y,MODE_WIDTH,h,on,self.enabled)
++            .child(desk::glyph(self.glyph, 14., 15., 20., icon_color))
++            .child(desk::glyph(if on { "radio_on" } else { "radio_off" },
++                MODE_WIDTH - 34., 16., 18., icon_color))
++            .child(at(MODE_TEXT, 15., MODE_TITLE, self.title_height)
++                .text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD)
++                .text_color(rgb(ink)).child(self.title))
++            .child(forms::note(MODE_TEXT, 21. + self.title_height, MODE_HINT, self.hint_height, self.hint));
++        if let Some((tag, offset, width)) = self.badge {
++            tile = tile.child(at(MODE_TEXT + offset, 15., width, 20.).rounded(px(6.))
++                .bg(rgb(if on { CARD } else { TINT }))
++                .child(strong(center(width / 2., 10., width - 4., tag, 11., TEAL))));
++        }
++        if !self.enabled {
++            return tile.opacity(0.64).into_any_element();
++        }
++        press(tile,
++            83100 + i, cx, move |s, _, _| s.prefs.network.mode = Some(i))
++            .active(|s|s.opacity(0.84))
++            .into_any_element()
++    }
++}
++
++fn mode_grid(frame: &Value, selected: usize, cx: &mut Context<Ui>) -> forms::Group {
++    let mut group = forms::Group::new().title(L::t("set.network"));
++    let mut tiles = Vec::with_capacity(MODES.len());
++    let mut height = 80_f32;
++    for (i, mode) in MODES.into_iter().enumerate() {
++        let tile = ModeTile::measure(mode, frame, i == selected, cx);
++        height = height.max(forms::grid(36. + tile.title_height + tile.hint_height));
++        tiles.push(tile);
++    }
++    let mut grid = div();
++    for (i, tile) in tiles.into_iter().enumerate() {
++        grid = grid.child(tile.draw(i, height, i == selected, cx));
++    }
++    group.append(8. + 2. * height + MODE_GAP, grid);
++
++    let fallback = mode_picture::fallback(frame);
++    let selected_note = match MODES[selected] {
++        "concurrent" => Some(fallback.unwrap_or("mode.concurrent.more")),
++        "ondemand" => Some("mode.ondemand.more"),
++        _ => None,
++    };
++    if let Some(key) = selected_note {
++        let text = forms::wrap_hint(cx, mode_text(L::code(), key), INNER - 24.);
++        let h = forms::height(cx, &text, INNER - 24.);
++        let warning = MODES[selected] == "concurrent" && fallback.is_some();
++        group.append(h + 32., div()
++            .child(desk::glyph(if warning { "warning" } else { "about" }, LEFT, 16., 16., SUB))
++            .child(forms::note(LEFT + 24., 16., INNER - 24., h, text)));
++    } else {
++        group.height += 20.;
++    }
++    group
++}
++
+ impl Ui {
+     pub fn network_page(&self, win: &mut Window, cx: &mut Context<Self>) -> Div {
+         let n = &self.prefs.network;
+@@ -134,39 +285,9 @@ impl Ui {
+                 .position(|k| frame["mode"] == *k)
+                 .unwrap_or_default()
+         });
+-        let mut top = 16.;
++        let mut top = 0.;
+         let mut d = div().relative().w_full();
+-        let mut modes = forms::Group::new().title(L::t("set.network"));
+-        for (i, mode) in MODES.into_iter().enumerate() {
+-            let key = format!("mode.{mode}");
+-            let on = i == selected;
+-            let mut hint = L::t(&format!("{key}.hint"));
+-            // The mode in use stays readable; it says what runs instead.
+-            let enabled = on || mode_picture::selectable(frame, mode);
+-            if !enabled {
+-                hint = L::t("mode.concurrent.unsupported");
+-            } else if mode == "concurrent" && mode_picture::selectable(frame, mode) {
+-                hint = format!("{} · {hint}", L::t("mode.recommended"));
+-            }
+-            let more = match mode {
+-                _ if !on => String::new(),
+-                "concurrent" => L::t(mode_picture::fallback(frame).unwrap_or("mode.concurrent.more")),
+-                "ondemand" => L::t("mode.ondemand.more"),
+-                _ => String::new(),
+-            };
+-            modes.picture_choice(
+-                L::t(&key),
+-                hint,
+-                more,
+-                on,
+-                enabled,
+-                mode,
+-                83100 + i,
+-                cx,
+-                move |s, _, _| s.prefs.network.mode = Some(i),
+-            );
+-        }
+-        modes.height += 4.;
++        let mut modes = mode_grid(frame, selected, cx);
+         let keep = n.keep.unwrap_or(frame["keepWindowsMac"] != false);
+         let quick = n.quick.unwrap_or(frame["quickReleaseOnDemand"] == true);
+         let idle = n.idle.unwrap_or_else(|| {
+@@ -428,7 +549,38 @@ impl Ui {
+ }
+ #[cfg(test)]
+ mod tests {
+-    use super::{MODES, Preferences, json};
++    use super::{LEFT, MODE_GAP, MODE_WIDTH, MODES, Preferences, RIGHT, json, mode_origin, mode_text};
++
++    #[test]
++    fn network_tiles_keep_their_gutters_when_translations_wrap() {
++        for h in [80., 96., 120., 156.] {
++            let [(x0, y0), (x1, y1), (x2, y2), (x3, y3)] =
++                [0, 1, 2, 3].map(|i| mode_origin(i, h));
++            assert_eq!(x0, LEFT);
++            assert_eq!(x1 + MODE_WIDTH, RIGHT);
++            assert_eq!(x1 - x0 - MODE_WIDTH, MODE_GAP);
++            assert_eq!((x0, x1), (x2, x3));
++            assert_eq!((y0, y2), (y1, y3));
++            assert_eq!(y2 - y0 - h, MODE_GAP);
++        }
++    }
++
++    #[test]
++    fn network_copy_identifies_the_right_client_and_explains_fallback() {
++        for (lang, app) in [("zh", "轻传"), ("zh-Hant", "輕傳"), ("en", "QingDrop")] {
++            for key in ["mode.concurrent.more", "mode.ondemand.more"] {
++                let text = mode_text(lang, key);
++                assert!(text.contains(app));
++                assert!(!text.to_lowercase().contains("nekodrop"));
++            }
++        }
++        for key in ["mode.fallback.card", "mode.fallback.wifi", "mode.concurrent.more"] {
++            assert!(mode_text("zh", key).contains(&mode_text("zh", "mode.ondemand")[..]));
++        }
++        assert!(mode_text("zh", "mode.concurrent.more").contains("WPA3"));
++        assert!(mode_text("zh", "mode.ondemand.hint").contains("恢复"));
++    }
++
+     #[test]
+     fn split_media_roundtrip() {
+         let mut s = crate::live::Snapshot::default();
+diff --git a/rust/crates/nekodrop-gpui/src/pages.rs b/rust/crates/nekodrop-gpui/src/pages.rs
+index 5629d7a7be8950d2392fc0634b0d9a6cc49ecd0a..7e947364d89bb46a6f50d9fefebd7f11682311f2 100644
+--- a/rust/crates/nekodrop-gpui/src/pages.rs
++++ b/rust/crates/nekodrop-gpui/src/pages.rs
+@@ -647,9 +647,8 @@ impl Ui {
+         let x = motion::slide(win, cx, "history-x", target, self.still);
+         let width = motion::slide(win, cx, "history-width", widths[current], self.still);
+         let search_x = 20. + total + 12.;
+-        d = d.child(at(20., 0., total, 38.).bg(desk::tone(0xf0f5fa,0x151b23)).rounded(px(10.)).border_1().border_color(rgb(EDGE)))
+-            .child(at(x, 4., width, 30.).rounded(px(7.5)).bg(rgb(CARD))
+-                .border_1().border_color(rgb(EDGE)))
++        d = d.child(controls::segment(20.,0.,total,38.,false))
++            .child(controls::segment(x,4.,width,30.,true))
+             .child(self.field(search_x, 1., 716. - search_x, 36., field_hint("hist.search"), cx)
+                 .bg(rgb(CARD)).border_color(rgb(EDGE)).rounded(px(8.)));
+         let mut filter_x = 24.;
+@@ -947,19 +946,23 @@ impl Ui {
+ // Render under the caller's stable control id. Each switch can reverse
+ // direction in place without keeping a timer alive after the thumb settles.
+ #[derive(IntoElement)]
+-struct Thumb { on:bool, still:bool }
++struct Thumb { on:bool, still:bool, smooth:bool }
+ impl RenderOnce for Thumb {
+     fn render(self,w:&mut Window,cx:&mut App)->impl IntoElement{
+         let t=motion::slide(w,cx,"switch-position",if self.on{1.}else{0.},self.still);
++        if self.smooth {return controls::thumb(4.+18.*t,self.on);}
+         at(3.+18.*t,3.,14.,14.).shape(Part::Thumb,parts::ROUND)
+             .bg(rgb(if self.on{ON_ACCENT}else{SUB}))
+     }
+ }
+ pub(super) fn toggle(x:f32,y:f32,on:bool,still:bool)->Div{
+-    slab(x-4.,y-1.,42.,22.,if on{TEAL}else{PANEL})
+-        .border_color(rgb(if on{TEAL}else{EDGE}))
+-        .shape(Part::Toggle,11.)
+-        .child(Thumb{on,still})
++    let smooth=parts::get(Part::Toggle).is_none() && parts::get(Part::Thumb).is_none();
++    let background=if smooth {controls::track(x-4.,y-1.,on)} else {
++        slab(x-4.,y-1.,42.,22.,if on{TEAL}else{PANEL})
++            .border_color(rgb(if on{TEAL}else{EDGE}))
++            .shape(Part::Toggle,11.)
++    };
++    background.child(Thumb{on,still,smooth})
+ }
+ 
+ #[cfg(test)]
+diff --git a/rust/crates/nekodrop-gpui/src/plugin_views.rs b/rust/crates/nekodrop-gpui/src/plugin_views.rs
+index e16b9beb340440aaf9e0891b2026e0d540e6c18c..572115ea2201569051edcbb8944703ec21783cdf 100644
+--- a/rust/crates/nekodrop-gpui/src/plugin_views.rs
++++ b/rust/crates/nekodrop-gpui/src/plugin_views.rs
+@@ -57,18 +57,71 @@ pub(super) fn chip(x: f32, y: f32, text: &str, size: f32, ink: u32, bg: u32) ->
+         w,
+     )
+ }
+-fn action_button(x: f32, y: f32, w: f32, label: &str, primary: bool) -> Div {
+-    panel(x, y, w, 28., 6., if primary { TEAL } else { skin::DIALOG })
+-        .border_color(rgb(if primary { TEAL } else { EDGE }))
+-        .child(center(
+-            w / 2. - 1.,
+-            13.,
+-            w - 8.,
+-            label.to_owned(),
+-            11.,
+-            if primary { ON_ACCENT } else { INK },
+-        ))
++// The transfer page scrolls as one surface. Reserve the same left edge,
++// right edge and bottom gap as a file card, even when a plugin has no actions.
++const NOTICE_TEXT: f32 = 58.;
++const NOTICE_BUTTON: f32 = 32.;
++const NOTICE_GAP: f32 = 8.;
++
++fn notice_layout(card: f32, widths: &[f32]) -> (f32, Vec<(f32, f32)>, f32) {
++    let right = card - 17.;
++    let available = right - NOTICE_TEXT;
++    if widths.is_empty() {
++        return (available, vec![], 0.);
++    }
++    let total = widths.iter().sum::<f32>() + NOTICE_GAP * (widths.len() - 1) as f32;
++    let below = available - total < 252.;
++    let mut x = if below { NOTICE_TEXT } else { right - total };
++    let mut y = 0.;
++    let mut slots = Vec::new();
++    for &w in widths {
++        if x > NOTICE_TEXT && x + w > right {
++            x = NOTICE_TEXT;
++            y += NOTICE_BUTTON + NOTICE_GAP;
++        }
++        slots.push((x, y));
++        x += w + NOTICE_GAP;
++    }
++    if below {
++        (available, slots, y + NOTICE_BUTTON + NOTICE_GAP)
++    } else {
++        (available - total - 16., slots, 0.)
++    }
+ }
++
++fn notice_icon(tone: &str, dark: bool) -> (&'static str, u32) {
++    match tone {
++        "warn" => ("warning", if dark { 0xf5bf72 } else { 0xa15a05 }),
++        "error" => ("warning", RED),
++        "ok" => ("check", GREEN),
++        _ => ("bell", TEAL),
++    }
++}
++
++#[::core::prelude::v1::test]
++fn plugin_notice_text_and_actions_do_not_overlap() {
++    for w in [340., 420., 696.] {
++        for count in 0..=3 {
++            for btn in [64., 98., 160., 226.] {
++                let (text, slots, extra) = notice_layout(w, &vec![btn; count]);
++                assert!(text >= 220.);
++                assert_eq!(slots.len(), count);
++                for (i,&(x,y)) in slots.iter().enumerate() {
++                    assert!(x >= NOTICE_TEXT && x + btn <= w - 17.);
++                    if extra == 0. { assert!(x >= NOTICE_TEXT + text + 16.); }
++                    else { assert!(y + NOTICE_BUTTON <= extra); }
++                    if i > 0 {
++                        let (left, top) = slots[i-1];
++                        assert!(y >= top + NOTICE_BUTTON + NOTICE_GAP || x >= left + btn + NOTICE_GAP);
++                    }
++                }
++            }
++        }
++    }
++    let (text, _, extra) = notice_layout(696., &[104.]);
++    assert!(text >= 500. && extra == 0.);
++}
++
+ impl Ui {
+     pub(super) fn plugin_bars(
+         &self,
+@@ -81,70 +134,87 @@ impl Ui {
+         if self.state.bars.is_empty() {
+             return (root, top);
+         }
+-        let full = self.state.bars.len() as f32 * 43.;
+-        let h = full.min((height - top - 210.).max(43.));
+-        let mut list = div().relative().w_full().h(px(full)).flex_shrink_0();
++        let desktop = column == forms::WIDE;
++        let margin = if desktop { 20. } else { 12. };
++        let card = column - 2. * margin;
++        let mut list = div().relative().w_full().flex_shrink_0();
++        let mut y = 0.;
+         for (i, bar) in self.state.bars.iter().enumerate() {
+-            let color = match string(bar, "tone") {
+-                "warn" => 0xbb7500,
+-                "ok" => GREEN,
+-                "error" => RED,
+-                _ => SUB,
+-            };
+-            let mut row = at(0., i as f32 * 43., column, 43.)
+-                .bg(rgb(CARD))
+-                .border_b_1()
+-                .border_color(rgb(EDGE))
+-                .child(radar::disc(19.5, 21., 3.5, color));
+-            let mut x = column - 16.;
+-            for (j, a) in items(&bar["actions"]).iter().enumerate().rev() {
+-                let name = string(a, "label");
+-                let w = width(name);
+-                x -= w;
+-                let b = action_button(x, 7., w, name, a["primary"] == true);
+-                let args = command(string(bar, "pluginId"), "bar", a, None);
+-                row = if a["enabled"] == true {
+-                    row.child(click(b, 82000 + i * 4 + j, cx, move |s, _, _| {
+-                        s.dispatch(Action::PluginAction(args.clone()))
+-                    }))
+-                } else {
+-                    row.child(b.opacity(0.45))
+-                };
+-                x -= 6.;
++            let tone = string(bar, "tone");
++            let (symbol, color) = notice_icon(tone, skin::style().dark);
++            let actions = items(&bar["actions"]);
++            let mut labels: Vec<String> = actions.iter().map(|a| string(a,"label").to_owned()).collect();
++            // Only offer navigation. Never infer a permission or an operation
++            // from plugin-provided text, or replace a disabled plugin action.
++            let plugins = desk::settings_slot("set.tab.plugins")
++                .filter(|_| actions.is_empty() && matches!(tone, "warn" | "error"));
++            if plugins.is_some() {
++                labels.push(L::t("mta.openPlugins"));
+             }
++            let widths: Vec<_> = labels.iter().map(|name| {
++                let wanted = pages::measure_text(cx, name, 13., FontWeight::SEMIBOLD);
++                forms::grid(wanted + 24.).max(64.).min((card - NOTICE_TEXT - 17.).max(1.))
++            }).collect();
++            let (room, slots, extra) = notice_layout(card, &widths);
+             let name = string(bar, "pluginName");
+             let text = string(bar, "text");
+-            let tip = if text.is_empty() {
+-                name.to_owned()
+-            } else {
+-                format!("{name} · {text}")
+-            };
+-            let mut summary = at(30., 3., (x - 32.).max(0.), 36.)
++            // With a visible shortcut, avoid repeating the path on the same row.
++            // The tooltip always keeps the original full plugin message.
++            let display = if plugins.is_some() {
++                text.strip_suffix(" · 前往「设置 → 插件」开启")
++                    .filter(|t| !t.trim().is_empty()).unwrap_or(text)
++            } else {text};
++            let detail = forms::wrap_hint(cx, display.to_owned(), room);
++            let detail_h = forms::height(cx, &detail, room);
++            let head = (38. + detail_h).max(52.);
++            let mut row = at(margin, y, card, head + extra)
++                .rounded(px(skin::card_radius(13.))).bg(rgb(CARD))
++                .border_1().border_color(rgb(EDGE))
++                .child(at(15., head * 0.5 - 17., 32., 32.)
++                    .rounded_full().bg(Rgba { a: 0.11, ..rgb(color) })
++                    .child(desk::glyph(symbol, 6., 6., 20., color)));
++            let tip = if text.is_empty() { name.to_owned() } else { format!("{name} · {text}") };
++            let mut summary = at(NOTICE_TEXT, 0., room, head - 2.)
+                 .id(("plugin-summary", i))
+                 .tooltip(move |_, cx| cx.new(|_| BarTip(tip.clone())).into())
+-                .flex()
+-                .items_center()
+-                .overflow_hidden();
+-            summary = summary.child(
+-                strong(label(name.to_owned(), 12., INK))
+-                    .max_w_full()
+-                    .flex_shrink_0()
+-                    .truncate(),
+-            );
++                .child(strong(txt(0., if text.is_empty() { head * 0.5 - 1. } else { 18. },
++                    room, name.to_owned(), 13., INK)));
+             if !text.is_empty() {
+-                summary = summary.child(label(format!(" · {text}"), 12., SUB).min_w_0().truncate());
++                summary = summary.child(forms::note(0., 30., room, detail_h, detail));
+             }
+-            list = list.child(row.child(summary));
++            row = row.child(summary);
++            for (j, name) in labels.into_iter().enumerate() {
++                let (x, line) = slots[j];
++                let by = if extra == 0. { (head - NOTICE_BUTTON) * 0.5 - 1. } else { head - 1. + line };
++                let primary = actions.get(j).is_some_and(|a| a["primary"] == true);
++                let b = button(x, by, widths[j], NOTICE_BUTTON, name, primary);
++                if let Some(slot) = plugins {
++                    row = row.child(click(b, 82000 + i * 4 + 3, cx, move |s, w, cx| {
++                        s.desk_goto(Some(slot), w, cx)
++                    }));
++                } else {
++                    let a = &actions[j];
++                    let args = command(string(bar, "pluginId"), "bar", a, None);
++                    row = if a["enabled"] == true {
++                        row.child(click(b, 82000 + i * 4 + j, cx, move |s, _, _| {
++                            s.dispatch(Action::PluginAction(args.clone()))
++                        }))
++                    } else {
++                        row.child(b.opacity(0.45))
++                    };
++                }
++            }
++            list = list.child(row);
++            y += head + extra + forms::GAP;
+         }
+-        (
+-            root.child(
+-                at(0., top, column, h)
+-                    .id("plugin-bars")
+-                    .overflow_y_scroll()
+-                    .child(list),
+-            ),
+-            top + h,
+-        )
++        // The classic compact window needs a bounded viewport. In the desktop
++        // workspace use the main scrollbar so the wheel never gets trapped.
++        let full = y - forms::GAP;
++        let h = if desktop { full } else { full.min((height - top - 210.).max(58.)) };
++        let viewport = at(0., top, column, h).id("plugin-bars")
++            .when(h < full, |d| d.overflow_y_scroll())
++            .child(list.h(px(full)));
++        (root.child(viewport), top + h + forms::GAP)
+     }
+     pub(super) fn peer_options(&self, root: Div, w: f32, h: f32, cx: &mut Context<Self>) -> Div {
+         let Some((id, peer, x, y)) = &self.plugin_peer else {
+@@ -365,7 +435,7 @@ impl Render for Prompt {
+         for (i, name) in labels.iter().enumerate().rev() {
+             let w = width(name).max(76.);
+             x -= w;
+-            let b = action_button(x, 308., w, name, i == last);
++            let b = button(x, 308., w, 28., name.clone(), i == last);
+             let index = if declared.is_empty() { -1 } else { i as i32 };
+             if self.armed {
+                 d = d.child(click(b, 10 + i, cx, move |s, w, cx| s.answer(index, w, cx)));
+diff --git a/rust/crates/nekodrop-gpui/src/preferences.rs b/rust/crates/nekodrop-gpui/src/preferences.rs
+index 1188124a66fbb1e91b59132fb99d12e7ebf61568..3e16940e9402c0885236ba1056039139f1c619c7 100644
+--- a/rust/crates/nekodrop-gpui/src/preferences.rs
++++ b/rust/crates/nekodrop-gpui/src/preferences.rs
+@@ -1214,8 +1214,7 @@ fn para(x: f32, y: f32, w: f32, h: f32, t: String, size: f32, c: u32) -> Div {
+ }
+ 
+ fn chip(x: f32, y: f32, w: f32, h: f32, t: String, primary: bool) -> Div {
+-    panel(x, y, w, h, 6., if primary { TEAL } else { skin::DIALOG })
+-        .border_color(rgb(if primary { TEAL } else { 0xd6d6d6 }))
++    controls::button_face(x,y,w,h,primary,true)
+         .flex()
+         .items_center()
+         .justify_center()
+diff --git a/rust/crates/nekodrop-gpui/src/shop.rs b/rust/crates/nekodrop-gpui/src/shop.rs
+index 37d813863b749321d7ac62dcf3b7d98bedec1cbc..cf58bde9536b98b80732479c0c21333f33bda6d1 100644
+--- a/rust/crates/nekodrop-gpui/src/shop.rs
++++ b/rust/crates/nekodrop-gpui/src/shop.rs
+@@ -177,11 +177,7 @@ fn install_button(cx: &App, x: f32, y: f32, width: f32, height: f32) -> Div {
+     if pages::measure_text(cx, &title, 13., FontWeight::SEMIBOLD) + 34. > width {
+         return button(x, y, width, height, title, true);
+     }
+-    panel(x, y, width, height, skin::button_radius().min(height / 2.), TEAL)
+-        .border_color(rgb(TEAL))
+-        .flex().items_center().justify_center().gap(px(5.))
+-        .child(div().relative().size(px(15.)).child(desk::glyph("recv",0.,0.,15.,ON_ACCENT)))
+-        .child(strong(label(title, 13., ON_ACCENT)))
++    controls::with_icon(controls::button_face(x,y,width,height,true,true),"recv",title,13.,ON_ACCENT)
+ }
+ 
+ /// Settings page that holds a built-in module's options, if it has any.
+diff --git a/rust/crates/nekodrop-gpui/src/targets.rs b/rust/crates/nekodrop-gpui/src/targets.rs
+index 27b1e3e511dc39416f60bdc8e9f1ba724a4d11d9..cbe1282c473862c4a17f4a0140c12091f9ebf8f5 100644
+--- a/rust/crates/nekodrop-gpui/src/targets.rs
++++ b/rust/crates/nekodrop-gpui/src/targets.rs
+@@ -144,14 +144,7 @@ impl Ui {
+                 INK,
+             ))
+             .child(icon(521., 17., "\u{e70d}", 9., SUB));
+-        let add = panel(575.,pick_y,96.,36., skin::button_radius(), skin::DIALOG).child(center(
+-            47.,
+-            17.,
+-            92.,
+-            L::t("def.add"),
+-            12.,
+-            INK,
+-        ));
++        let add = button(575.,pick_y,96.,36.,L::t("def.add"),false);
+         if let Some(pick) = pick.cloned() {
+             let selected = pick.clone();
+             content = content
