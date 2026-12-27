@@ -78,14 +78,101 @@ jobs:
         run: |
           git init -q U
           git -C U remote add origin https://github.com/zheznanohana/nekodrop
+          # Fetch a single shallow snapshot. Consecutive fetches can race
+          # Git's background maintenance on .git/shallow on hosted runners.
+          git -C U config gc.auto 0
+          git -C U config maintenance.auto false
           refs=("$HEAD_SHA")
+          fetchspec=("$HEAD_SHA")
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            refs+=(v3.6.5 v3.6.8 v3.6.9 v3.6.10 v3.7.0 v3.7.1 v3.7.2)
+            for tag in v3.6.5 v3.6.8 v3.6.9 v3.6.10 v3.7.0 v3.7.1 v3.7.2; do
+              refs+=("refs/tags/$tag")
+              fetchspec+=("refs/tags/$tag:refs/tags/$tag")
+            done
           fi
+          for attempt in 1 2 3; do
+            git -C U fetch -q --no-auto-maintenance --no-tags --depth=1 origin "${fetchspec[@]}" && break
+            if [[ "$attempt" == 3 ]]; then exit 1; fi
+            sleep "$((2 * attempt))"
+          done
           for ref in "${refs[@]}"; do
-            git -C U fetch -q --no-tags --depth=1 origin "$ref"
-            git -C U checkout --detach --force FETCH_HEAD
+            git -C U checkout --detach --force "$ref"
             python3 -c 'import Prepare as p; p.integrate(); p.git("diff","--cached","--check"); p.require(not p.git("ls-files","--unmerged"),"conflict")'
             git -C U reset -q --hard HEAD
           done
           echo "$HEAD_SHA" > .checked-head
+
+  # An already published Windows build can be checked again without repeating
+  # compilation. Only use a recent main-branch client associated with a public
+  # release and a successful publish job. Never run PR or test-only artifacts.
+  check_published:
+    needs: resolve
+    if: github.event_name == 'push' && needs.resolve.outputs.matrix == '[]'
+    runs-on: windows-2022
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: recent
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import os, re, sys
+          sys.path.insert(0, os.getcwd())
+          import Resolve as R
+          repo = R.OWNER
+          releases = [r for r in R.releases(repo) if R.public(r)]
+          if not releases:
+              raise SystemExit(0)
+          current = max(releases, key=R.number)
+          tag = current['tag_name']
+          version = tag[1:]
+          ref = R.api(f'{repo}/git/ref/tags/{tag}')['object']
+          assert ref['type'] == 'commit'
+          sha = ref['sha']
+          assert R.SHA.fullmatch(sha) and f'overlay={sha} -->' in current['body']
+          asset = next(a for a in current['assets'] if a['name']==f'QingDrop_Windows_{version}.exe')
+          assert re.fullmatch('sha256:[0-9a-f]{64}',asset['digest'])
+          assert current['body'].startswith('SHA-256: '+asset['digest'][7:])
+          print('Verified published feed entry', tag, sha)
+          for a in R.api(f'{repo}/actions/artifacts?per_page=100')['artifacts']:
+              run = a.get('workflow_run') or {}
+              if a['expired'] or run.get('head_sha') != sha or run.get('head_branch') != 'main':
+                  continue
+              if not re.fullmatch('client-'+re.escape(version)+'-[0-9]+', a['name']):
+                  continue
+              rid = int(run['id'])
+              info = R.api(f'{repo}/actions/runs/{rid}')
+              if (info['path'] != '.github/workflows/windows.yml' or info['event'] not in ('push','schedule','workflow_dispatch')
+                      or info['head_repository']['full_name'] != repo or info['head_sha'] != sha
+                      or a['name'] != f"client-{version}-{info['run_attempt']}"):
+                  continue
+              jobs = R.api(f'{repo}/actions/runs/{rid}/jobs?per_page=50')['jobs']
+              if any(j['name']==f'Windows {version} / publish' and j['conclusion']=='success' for j in jobs):
+                  with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+                      print(f"run={rid}\nclient={int(a['id'])}",file=f)
+                  break
+      - if: steps.recent.outputs.client != ''
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.recent.outputs.run }}
+          artifact-ids: ${{ steps.recent.outputs.client }}
+          merge-multiple: true
+          path: U/build/stage
+      - if: steps.recent.outputs.client != ''
+        run: |
+          Move-Item U/build/stage/nekodrop-gpui.exe U/build/stage/nekodrop.exe
+          ./Capture.ps1
+      - if: steps.recent.outputs.client != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-ui
+          path: previews/*.png
+          retention-days: 7
+          if-no-files-found: warn
