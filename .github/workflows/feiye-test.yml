@@ -1,0 +1,83 @@
+name: QingDrop Feiye • encrypted Windows trial
+on:
+  push:
+    branches: [feiye-win-374]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: qingdrop-feiye-preview
+  cancel-in-progress: true
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  PYTHONUTF8: '1'
+  UPSTREAM_SHA: 1568720919816cc937c892ef412ea119bde37ee6
+  VERSION: '3.7.4'
+jobs:
+  client:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: zheznanohana/nekodrop
+          ref: ${{ env.UPSTREAM_SHA }}
+          path: U
+          persist-credentials: false
+      - run: python Prepare.py Build $env:VERSION $env:UPSTREAM_SHA
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: U/rust
+          shared-key: qingdrop-client
+          cache-bin: 'false'
+          cache-on-failure: true
+          cache-workspace-crates: true
+      - name: Build the native client
+        working-directory: U/rust
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'false'
+        run: cargo build --release --locked -p nekodrop-gpui
+      - name: Test the GPUI client
+        working-directory: U/rust
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'false'
+        run: cargo test --release --locked -p nekodrop-gpui
+      - name: Install the setup compiler
+        run: choco install innosetup --no-progress -y
+      - name: Fetch pinned upstream dependencies
+        working-directory: U
+        run: ./scripts/fetch-deps.ps1
+      - name: Reuse unchanged engine, helpers and radio builds from this exact release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $run=gh api repos/$env:GITHUB_REPOSITORY/actions/runs/52128008373 | ConvertFrom-Json
+          if ($run.head_sha -ne '3dd836cb9bd68e424092ec42c9f544100c5f6c1d' -or $run.conclusion -ne 'success') { throw 'Wrong source run' }
+          function Copy-BuildInput([string]$Id,[string]$Sha,[string]$To) {
+            $path=Join-Path $env:RUNNER_TEMP "$Id.zip"
+            gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/$Id/zip" > $path
+            if ($LASTEXITCODE -or (Get-FileHash $path -Algorithm SHA256).Hash -ne $Sha) { throw "Unverified artifact $Id" }
+            Expand-Archive -LiteralPath $path -DestinationPath $To -Force
+          }
+          Copy-BuildInput 17984221086 025336a85f1f9553950aa9929048763bc7a1107a04e122bd5b7e962582ed751f U/build/ci-client
+          Copy-BuildInput 17983900873 21aa9bd8ebb856db89d55f7548ffe531bebc72001c1bb03a6c58fa14a875f5f5 U/build/ci-apple
+          Copy-BuildInput 17983289925 921fa0c0d245b15ca36a38db46c36c91a03a785373d9003c034e38a60912ab40 U
+          Copy-Item -Force U/rust/target/release/nekodrop-gpui.exe U/build/ci-client/nekodrop-gpui.exe
+      - name: Compile setup and run all bundled selftests
+        run: ./Build.ps1
+      - name: Capture native windows and encrypt installer
+        run: ./Seal.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: QingDrop-Feiye-locked-${{ github.run_attempt }}
+          path: sealed/
+          retention-days: 3
+          if-no-files-found: error
+          compression-level: 0
