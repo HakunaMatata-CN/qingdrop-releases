@@ -47,23 +47,36 @@ index 49294e12a1f9af9a88ca34565c3d1397add7ebb1..e093438b96a4ac446921e87dd1eae2ea
              let x = 494. + (i - 1) as f32 * 98.;
              let label = desk::segment(x, cy - 15., 98., title, allow && mode == i);
 diff --git a/rust/crates/nekodrop-gpui/src/cast_send.rs b/rust/crates/nekodrop-gpui/src/cast_send.rs
-index 1e73c50b371909f148ef52ddf58afc9cbb30ad8d..aa8fe82a75f7cc173c9214f3698f24928ab81d24 100644
+index 1e73c50b371909f148ef52ddf58afc9cbb30ad8d..aae7c38e884daa2b7532af4e316423aa2ce7bf6c 100644
 --- a/rust/crates/nekodrop-gpui/src/cast_send.rs
 +++ b/rust/crates/nekodrop-gpui/src/cast_send.rs
-@@ -30,6 +30,12 @@ fn artwork(index: usize, x: f32, y: f32, w: f32, h: f32) -> Div {
+@@ -25,8 +25,24 @@ const ART: [&[u8]; 5] = [
+ ];
+ fn artwork(index: usize, x: f32, y: f32, w: f32, h: f32) -> Div {
+     use std::sync::Arc;
++    // The drop zone is a scalable decoration with its own rounded border.
++    // Paint it into the measured target rather than letting the original
++    // aspect ratio of the PNG set a minimum height in the flex layout.
++    if index == 4 {
++        thread_local! {
++            static ZONE: std::cell::OnceCell<Arc<RenderImage>> = Default::default();
++        }
++        let zone = ZONE.with(|cache| cache.get_or_init(|| {
++            let mut pixels = ::image::load_from_memory(ART[4]).expect("drop artwork").to_rgba8();
++            for p in pixels.pixels_mut() { p.0.swap(0, 2); }
++            Arc::new(RenderImage::new(vec![::image::Frame::new(pixels)]))
++        }).clone());
++        return at(x,y,w,h).overflow_hidden().child(canvas(|_,_,_|(),move |bounds,_,win,_|{
++            let _ = win.paint_image(bounds, Corners::default(), zone, 0, false);
++        }).size_full());
++    }
+     thread_local! {
+-        static CACHE: [std::cell::OnceCell<Arc<Image>>; 5] = Default::default();
++        static CACHE: [std::cell::OnceCell<Arc<Image>>; 4] = Default::default();
      }
      let image = CACHE.with(|cache| cache[index].get_or_init(||
          Arc::new(Image::from_bytes(ImageFormat::Png, ART[index].to_vec()))).clone());
-+    // Only the decorative drop background changes aspect ratio. Keep its
-+    // fitted pixels inside the actual drop target, even on short windows.
-+    if index == 4 {
-+        return at(x,y,w,h).overflow_hidden()
-+            .child(img(image).w(px(w)).h(px(h)).object_fit(ObjectFit::Fill));
-+    }
-     at(x,y,w,h).child(img(image).size_full())
- }
- 
-@@ -53,14 +59,13 @@ fn box_card(y: f32,h: f32) -> Div {
+@@ -53,14 +69,13 @@ fn box_card(y: f32,h: f32) -> Div {
          .border_1().border_color(rgb(EDGE))
  }
  fn command(x:f32,y:f32,w:f32,h:f32,name:&'static str,text:&'static str,primary:bool,enabled:bool)->Div{
@@ -85,7 +98,7 @@ index 1e73c50b371909f148ef52ddf58afc9cbb30ad8d..aa8fe82a75f7cc173c9214f3698f2492
  }
  fn inline(cx:&App,x:f32,y:f32,available:f32,name:&'static str,text:&'static str)->Div{
      let w=(pages::measure_text(cx,text,13.,FontWeight::NORMAL).ceil()+42.).min(available);
-@@ -213,12 +218,13 @@ impl Ui {
+@@ -213,12 +228,13 @@ impl Ui {
      }
  
  
@@ -101,7 +114,7 @@ index 1e73c50b371909f148ef52ddf58afc9cbb30ad8d..aa8fe82a75f7cc173c9214f3698f2492
              let dark=skin::style().dark;
              let drop=at(20.,y,696.,h).rounded(px(15.))
                  .when(dark,|d|d.bg(desk::tone(0xedf6ff,0x24374e)))
-@@ -228,13 +234,15 @@ impl Ui {
+@@ -228,13 +244,15 @@ impl Ui {
                      .when(dark,|d|d.border_color(desk::tone(0x9cbfe8,0x496e9b)))
                      .hover(|s|s.border_color(rgb(TEAL)))
                      .drag_over::<ExternalPaths>(|s,_,_,_|s.bg(rgb(TINT)).border_color(rgb(TEAL))))
@@ -122,7 +135,7 @@ index 1e73c50b371909f148ef52ddf58afc9cbb30ad8d..aa8fe82a75f7cc173c9214f3698f2492
                      BASE,cx,|s,_,_|s.paste()));
              return (d,h)
          }
-@@ -408,7 +416,7 @@ impl Ui {
+@@ -408,7 +426,7 @@ impl Ui {
          d
      }
  
@@ -131,7 +144,7 @@ index 1e73c50b371909f148ef52ddf58afc9cbb30ad8d..aa8fe82a75f7cc173c9214f3698f2492
          let mut d=div().relative().w(px(736.)).flex_shrink_0();
          let mut y=0.;
          let auto=&self.state.default_dispatch;
-@@ -424,7 +432,7 @@ impl Ui {
+@@ -424,7 +442,7 @@ impl Ui {
              y+=68.;
          }
          let mixed=mixed_batch(&self.state.files);
@@ -140,7 +153,7 @@ index 1e73c50b371909f148ef52ddf58afc9cbb30ad8d..aa8fe82a75f7cc173c9214f3698f2492
          y+=payload_height;
          let selected=resolve(&self.state.devices,self.desk.selected.as_deref()).map(|(_,p)|p);
          if selected.is_none() {self.desk.selected=None;}
-@@ -536,6 +544,9 @@ mod tests {
+@@ -536,6 +554,9 @@ mod tests {
      #[::core::prelude::v1::test]
      fn qingdrop_card_spacing_and_keyboard_scroll() {
          assert_eq!(PAYLOAD_H+66.+VISIBLE+24.+61.,583.);
