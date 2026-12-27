@@ -384,7 +384,7 @@ index df0fe87b42591c098b40f04f45e7c1b6e4d9d8de..3713f15567ec0feff5f53d50c436c1bc
  }
  #[cfg(test)]
 diff --git a/rust/crates/nekodrop-gpui/src/general.rs b/rust/crates/nekodrop-gpui/src/general.rs
-index 620d4c085fd71dc7b335fc438b2c7f1f0627374e..318cac8ca3bcd2c75f0d8eb5fe4ea8e1502a21f4 100644
+index 620d4c085fd71dc7b335fc438b2c7f1f0627374e..fb0db5f7771a114c196756936f12fd4a311184db 100644
 --- a/rust/crates/nekodrop-gpui/src/general.rs
 +++ b/rust/crates/nekodrop-gpui/src/general.rs
 @@ -1,5 +1,7 @@
@@ -484,7 +484,7 @@ index 620d4c085fd71dc7b335fc438b2c7f1f0627374e..318cac8ca3bcd2c75f0d8eb5fe4ea8e1
 +                cx.refresh_windows();
 +            }));
 +        }
-+        let cy = first.row_icon(cx, L::t("set.language"), String::new(), 160., false, "file");
++        let cy = first.row_icon(cx, L::t("set.language"), String::new(), 160., false, "language");
 +        let lang_anchor = top + cy - 16.;
 +        first.child(self.language_button(cy - 16., 0, cx));
 +        root = first.place(root, &mut top);
@@ -541,27 +541,33 @@ index 620d4c085fd71dc7b335fc438b2c7f1f0627374e..318cac8ca3bcd2c75f0d8eb5fe4ea8e1
          let change = L::t("main.change");
          let w =
              forms::grid(pages::measure_text(cx, &change, 12., FontWeight::NORMAL) + 24.).max(80.);
-@@ -170,14 +256,14 @@ impl Ui {
+@@ -168,16 +254,16 @@ impl Ui {
+         let open_x=END-w-8.-open_w;
+         files.append(
              68.,
-             div()
+-            div()
++            div().child(glyph("folder",44.,24.,20.,SUB))
                  .child(strong(txt(
 -                    32.,
-+                    44.,
++                    80.,
                      24.,
 -                    open_x - 44.,
-+                    open_x - 56.,
++                    open_x - 92.,
                      L::t("set.folder"),
                      13.,
                      INK,
                  )))
 -                .child(txt(32., 45., open_x-44., self.folder.clone(), 12., SUB)
-+                .child(txt(44., 45., open_x-56., self.folder.clone(), 12., SUB)
++                .child(txt(80., 45., open_x-92., self.folder.clone(), 12., SUB)
                      .id("receive-path").tooltip({
                          let path=self.folder.clone();
                          move |_,cx|cx.new(|_|plugin_views::BarTip(path.clone())).into()
-@@ -201,7 +287,7 @@ impl Ui {
+@@ -199,9 +285,9 @@ impl Ui {
+                     },
+                 )),
          );
-         let y = files.row(cx, L::t("set.sortReceivedFiles"), String::new(), 40., false);
+-        let y = files.row(cx, L::t("set.sortReceivedFiles"), String::new(), 40., false);
++        let y = files.row_icon(cx, L::t("set.sortReceivedFiles"), String::new(), 40., false, "sort");
          files.child(click(
 -            pages::toggle(482., y - 10., self.sort, self.still),
 +            pages::toggle(forms::RIGHT - 38., y - 10., self.sort, self.still),
@@ -576,9 +582,10 @@ index 620d4c085fd71dc7b335fc438b2c7f1f0627374e..318cac8ca3bcd2c75f0d8eb5fe4ea8e1
 -        let cy = look.row(cx, L::t("set.language"), String::new(), 160., false);
 -        let lang_anchor = top + cy - 16.;
 -        look.child(self.language_button(cy - 16., 0, cx));
+-        let cy = look.row(cx, L::t("set.uiFont"), String::new(), 264., false);
 +        root = forms::heading(root, &mut top, tr("字体与主题", "Font and theme"));
 +        let mut look = Group::wide();
-         let cy = look.row(cx, L::t("set.uiFont"), String::new(), 264., false);
++        let cy = look.row_icon(cx, L::t("set.uiFont"), String::new(), 264., false, "type");
          let font_anchor = top + cy - 16.;
          let saved = self.prefs.general.ui_font.as_deref().unwrap_or(&self.state.ui_font);
          look.child(click(
@@ -587,16 +594,18 @@ index 620d4c085fd71dc7b335fc438b2c7f1f0627374e..318cac8ca3bcd2c75f0d8eb5fe4ea8e1
                  if self.language_open == Some(2) { TINT } else { skin::DIALOG })
                  .child(txt(12., 16., 226., fonts::label(saved), 12., INK))
                  .child(icon(248., 16., "\u{e70d}", 9., SUB)),
-@@ -239,7 +323,7 @@ impl Ui {
+@@ -239,16 +323,16 @@ impl Ui {
          ));
          if !self.state.themes.is_empty() {
              let (control, h) = self.theme_controls(cx);
 -            look.append(h, control);
 +            look.append(h, at(12., 0., forms::WIDTH, h).child(control));
          }
-         let cy = look.row(cx, L::t("set.cardRadius"), String::new(), 314., false);
+-        let cy = look.row(cx, L::t("set.cardRadius"), String::new(), 314., false);
++        let cy = look.row_icon(cx, L::t("set.cardRadius"), String::new(), 314., false, "radius");
          let radius = self.prefs.general.radius.unwrap_or(self.state.card_radius);
-@@ -248,7 +332,7 @@ impl Ui {
+         let value = radius.map(f32::from).unwrap_or_else(skin::default_radius);
+         let length = value.min(20.) * 8.;
          let start = std::rc::Rc::new(std::cell::Cell::new(0f32));
          let origin = start.clone();
          look.child(
@@ -623,9 +632,12 @@ index 620d4c085fd71dc7b335fc438b2c7f1f0627374e..318cac8ca3bcd2c75f0d8eb5fe4ea8e1
              94517,
              cx,
              |s, _, _| s.prefs.general.radius = Some(None),
-@@ -324,13 +408,17 @@ impl Ui {
+@@ -322,15 +406,19 @@ impl Ui {
+                 })
+                 .collect();
              let width = widths.iter().sum::<f32>() + 8.;
-             let mid = look.row(cx, L::t(title), hint, width, false);
+-            let mid = look.row(cx, L::t(title), hint, width, false);
++            let mid = look.row_icon(cx, L::t(title), hint, width, false, if group==0{"pc"}else{"tray"});
              let mut start = END - width + 4.;
 -            look.child(panel(END - width, mid - 16., width, 32., 8., skin::DIALOG));
 +            let selected = chosen.min(widths.len()-1);
@@ -723,7 +735,7 @@ index 620d4c085fd71dc7b335fc438b2c7f1f0627374e..318cac8ca3bcd2c75f0d8eb5fe4ea8e1
 -        let mut group = forms::Group::new();
 -        let y = group.row(cx, L::t("set.startup"), String::new(), 40., false);
 +        let mut group = forms::Group::wide();
-+        let y = group.row_icon(cx, L::t("set.startup"), String::new(), 44., false, "pc");
++        let y = group.row_icon(cx, L::t("set.startup"), String::new(), 44., false, "power");
          group.child(click(
 -            pages::toggle(482., y - 10., startup, self.still),
 +            pages::toggle(forms::RIGHT - 38., y - 10., startup, self.still),
@@ -732,7 +744,7 @@ index 620d4c085fd71dc7b335fc438b2c7f1f0627374e..318cac8ca3bcd2c75f0d8eb5fe4ea8e1
              move |s, _, _| s.prefs.general.startup = Some(!startup),
          ));
 -        let y = group.row(cx, L::t("set.hotkey"), hint, 40., false);
-+        let y = group.row_icon(cx, L::t("set.hotkey"), hint, 44., false, "prefs");
++        let y = group.row_icon(cx, L::t("set.hotkey"), hint, 44., false, "keyboard");
          group.child(click(
 -            pages::toggle(482., y - 10., hotkey, self.still),
 +            pages::toggle(forms::RIGHT - 38., y - 10., hotkey, self.still),
@@ -750,15 +762,26 @@ index 620d4c085fd71dc7b335fc438b2c7f1f0627374e..318cac8ca3bcd2c75f0d8eb5fe4ea8e1
              L::t("set.showSpeedHint"),
              40.,
 -            false,
-+            false, "sliders",
++            false, "speed",
          );
          group.child(self.switch(6, y - 10., cx));
          group.place(root, top)
 diff --git a/rust/crates/nekodrop-gpui/src/main.rs b/rust/crates/nekodrop-gpui/src/main.rs
-index 78927ca7bba61d503f7ce3dc74673ca5f2427930..ad10ac90c12bfcca959ce630db6f19bd23d7a348 100644
+index 78927ca7bba61d503f7ce3dc74673ca5f2427930..ae8605fa3fa7c5775f6c9427b1b41e4a652c27cd 100644
 --- a/rust/crates/nekodrop-gpui/src/main.rs
 +++ b/rust/crates/nekodrop-gpui/src/main.rs
-@@ -319,7 +319,7 @@ impl Ui {
+@@ -94,6 +94,10 @@ fn icon(x: f32, y: f32, t: &'static str, sz: f32, c: u32) -> Div {
+     if let Some(art) = parts::icon_art(t, x, y, sz, c) {
+         return art;
+     }
++    if let Some(name)=desk::mapped_glyph(t){
++        let side=if sz<=10. {sz+6.}else if sz<16.{sz+3.}else{sz+2.};
++        return desk::glyph(name,x-side/2.,y-side/2.,side,c)
++    }
+     let side = sz.ceil() + 6.;
+     at(x - side / 2., y - side / 2., side, side)
+         .flex()
+@@ -319,7 +323,7 @@ impl Ui {
              } else {
                  0
              },
@@ -767,7 +790,7 @@ index 78927ca7bba61d503f7ce3dc74673ca5f2427930..ad10ac90c12bfcca959ce630db6f19bd
              banner: has("--snapshot") || (demo && has("--update-banner")),
              folder: String::new(),
              name: String::new(),
-@@ -388,6 +388,7 @@ impl Ui {
+@@ -388,6 +392,7 @@ impl Ui {
                  ui.tracks.clear();
                  motion::sync(&mut ui.tracks, &ui.state.devices);
              }
@@ -775,7 +798,7 @@ index 78927ca7bba61d503f7ce3dc74673ca5f2427930..ad10ac90c12bfcca959ce630db6f19bd
              if has("--empty") { ui.state.devices.clear(); ui.state.files.clear(); }
              ui.state.wifi = wireless::example();
              // Pictures and films of one expression or of the open menu.
-@@ -395,7 +396,7 @@ impl Ui {
+@@ -395,7 +400,7 @@ impl Ui {
              ui.quick_popup = has("--menu").then(Instant::now);
              ui.state.address = ("192.168.0.5".into(), "192.168.0.1".into());
              ui.folder = r"E:\nekodrop".into();
@@ -784,7 +807,7 @@ index 78927ca7bba61d503f7ce3dc74673ca5f2427930..ad10ac90c12bfcca959ce630db6f19bd
              for (peer, name, detail, sent, failed, link) in [
                  (
                      "iPhone",
-@@ -495,9 +496,16 @@ impl Ui {
+@@ -495,9 +500,16 @@ impl Ui {
              .windows()
              .iter()
              .filter_map(|h| h.downcast::<Ui>())
@@ -802,7 +825,7 @@ index 78927ca7bba61d503f7ce3dc74673ca5f2427930..ad10ac90c12bfcca959ce630db6f19bd
                  if page==Send && self.links_ui.open(){ui.links_ui=self.links_ui.clone();cx.notify();}
                  if settings.is_some() {
                      ui.navigate(settings,w,cx);
-@@ -520,6 +528,7 @@ impl Ui {
+@@ -520,6 +532,7 @@ impl Ui {
          child.scene=Default::default();
          child.desk=desk::Desk::default();
          child.desk.control=settings.is_some();
@@ -810,7 +833,7 @@ index 78927ca7bba61d503f7ce3dc74673ca5f2427930..ad10ac90c12bfcca959ce630db6f19bd
          child.desk.receive=page==Main && !child.desk.control &&
              receive.unwrap_or(self.demo && (self.response==1 || self.desk.receive));
          child.scroll = ScrollHandle::new();
-@@ -536,8 +545,7 @@ impl Ui {
+@@ -536,8 +549,7 @@ impl Ui {
          child.language_open = None;
          child.tab = 0;
          let (w, h) = match page {
@@ -820,7 +843,7 @@ index 78927ca7bba61d503f7ce3dc74673ca5f2427930..ad10ac90c12bfcca959ce630db6f19bd
              Settings | History | Wifi => unreachable!(),
          };
          let (target, scale, edge) = placement::target(w, h, false);
-@@ -559,7 +567,7 @@ impl Ui {
+@@ -559,7 +571,7 @@ impl Ui {
                  titlebar: None,
                  kind: WindowKind::Normal,
                  is_minimizable: true,
@@ -829,7 +852,7 @@ index 78927ca7bba61d503f7ce3dc74673ca5f2427930..ad10ac90c12bfcca959ce630db6f19bd
                  ..Default::default()
              },
              move |win, cx| {
-@@ -672,11 +680,7 @@ impl Render for Ui {
+@@ -672,11 +684,7 @@ impl Render for Ui {
          let height=f32::from(size.height);
          let root = div().size_full().relative().overflow_hidden().text_color(rgb(INK)).font_family(ui_face())
              .children(parts::window_art(width, height));
@@ -1470,6 +1493,19 @@ index 843eb4c8352f8ce1c88126fd1e30366aa0e49346..96923ad63bf266d4ae58b4e570c5e24d
                          {
                              let _ = h.update(cx, |_, w, _| w.remove_window());
                          }
+diff --git a/rust/crates/nekodrop-gpui/src/shop.rs b/rust/crates/nekodrop-gpui/src/shop.rs
+index 37f4118b1b4439a12c70dd7552f9326d0348719e..dfd9ca6b596a9f94b0882271823fcfe781a090f6 100644
+--- a/rust/crates/nekodrop-gpui/src/shop.rs
++++ b/rust/crates/nekodrop-gpui/src/shop.rs
+@@ -178,7 +178,7 @@ fn install_button(cx: &App, x: f32, y: f32, width: f32, height: f32) -> Div {
+     panel(x, y, width, height, skin::button_radius().min(height / 2.), TEAL)
+         .border_color(rgb(TEAL))
+         .flex().items_center().justify_center().gap(px(5.))
+-        .child(label("\u{e896}", 12., ON_ACCENT).font_family(icon_face()))
++        .child(div().relative().size(px(15.)).child(desk::glyph("recv",0.,0.,15.,ON_ACCENT)))
+         .child(strong(label(title, 12., ON_ACCENT)))
+ }
+ 
 diff --git a/rust/crates/nekodrop-gpui/src/skin.rs b/rust/crates/nekodrop-gpui/src/skin.rs
 index b0db903bb8cb7f3694d657eb844bbff6babafdf6..647baa38234e979b8e711c047d84ebbe7e8e85f7 100644
 --- a/rust/crates/nekodrop-gpui/src/skin.rs
@@ -1486,7 +1522,7 @@ index b0db903bb8cb7f3694d657eb844bbff6babafdf6..647baa38234e979b8e711c047d84ebbe
              let p = Palette::with_material(&find(""), system, true);
              assert_eq!(p.style.mode, super::material::Mode::Solid);
 diff --git a/rust/crates/nekodrop-gpui/src/wireless.rs b/rust/crates/nekodrop-gpui/src/wireless.rs
-index 26d017823ac2f5ab372844b646dfc6e6f9294ba3..9cd3f98afdfb682441271346796367b4e99ea34b 100644
+index 26d017823ac2f5ab372844b646dfc6e6f9294ba3..8641441b7e2994836a0cd6a63b84d51bfd5405f8 100644
 --- a/rust/crates/nekodrop-gpui/src/wireless.rs
 +++ b/rust/crates/nekodrop-gpui/src/wireless.rs
 @@ -316,11 +316,9 @@ impl Ui {
@@ -1504,3 +1540,12 @@ index 26d017823ac2f5ab372844b646dfc6e6f9294ba3..9cd3f98afdfb682441271346796367b4
          let pan = cx.listener(|ui, e: &ScrollWheelEvent, w, cx| {
              #[cfg(windows)]
              if super::touch::pan_delta().is_some() {
+@@ -767,7 +765,7 @@ fn localize_wifi_error(raw: &str) -> String {
+                             .font_weight(FontWeight::MEDIUM),
+                     )
+                     .when(!open, |v| {
+-                        v.child(label("\u{e72e}", 10., SUB).font_family(icon_face()))
++                        v.child(div().relative().size(px(14.)).child(desk::glyph("lock",0.,0.,14.,SUB)))
+                     })
+                     .when(saved, |v| {
+                         v.child(

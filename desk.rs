@@ -47,7 +47,7 @@ pub(super) struct Desk {
     pub(super) search: Option<Instant>,
     pub(super) rename: bool,
     pub(super) channels: bool,
-    radar: bool,
+    pub(super) radar: bool,
     last_offer: String,
     pub(super) transition: Option<Instant>,
 }
@@ -83,71 +83,153 @@ pub(super) fn segment(x:f32,y:f32,w:f32,t:impl Into<SharedString>,on:bool)->Div 
         .child(div().min_w_0().truncate().text_size(px(13.)).line_height(px(18.)).child(text))
 }
 pub(super) fn caption_text(_page:Page,_control:bool)->&'static str {tr("轻传","QingDrop")}
-// Icons are the approved 24-unit paths rasterized at 3x. Tint once per palette.
-pub(super) fn glyph(name:&str,x:f32,y:f32,size:f32,color:u32)->Div{
-    use std::{collections::BTreeMap,sync::Arc,cell::RefCell};
-    let index:u32=match name {
-    "send" => 0,
-    "recv" => 1,
-    "near" => 2,
-    "history" => 3,
-    "prefs" => 4,
-    "wifi" => 5,
-    "user" => 6,
-    "relay" => 7,
-    "plugin" => 8,
-    "sliders" => 9,
-    "about" => 10,
-    "refresh" => 11,
-    "file" => 12,
-    "folder" => 13,
-    "paste" => 14,
-    "photo" => 15,
-    "add" => 16,
-    "close" => 17,
-    "min" => 18,
-    "max" => 19,
-    "restore" => 20,
-    "menu" => 21,
-    "edit" => 22,
-    "check" => 23,
-    "right" => 24,
-    "open" => 25,
-    "moon" => 26,
-    "sun" => 27,
-    "laptop" => 28,
-    "pc" => 29,
-    "link" => 30,
-    "layer" => 31,
-    "copy" => 32,
-    "up" => 33,
-    "down" => 34,
-    "shield" => 35,
-    "clock" => 36,
-    "floating" => 37,
-    "bell" => 38,
-    "image" => 39,
-
-        _=>return icon(x+size/2.,y+size/2.,"\u{e946}",size-2.,color)
-    };
-    thread_local!{
-        static STRIP: ::image::RgbaImage=::image::load_from_memory(include_bytes!("glyphs.png")).expect("QingDrop glyphs").to_rgba8();
-        static CACHE:RefCell<BTreeMap<(u32,u32),Arc<Image>>>=Default::default();
+// Preserve the original layout box. Only the ink is rasterized on the
+// monitor pixel grid; this also handles a move to a different DPI display.
+#[derive(IntoElement)]
+struct Sprite { index:u32, side:f32, color:u32, x:f32, y:f32 }
+fn target_px(side:f32, scale:f32)->u32{
+    (side*scale).round().clamp(1.,256.) as u32
+}
+fn render_symbol(index:u32, pixels:u32, c:u32)->std::sync::Arc<Image>{
+    use std::{cell::RefCell,collections::BTreeMap,sync::Arc};
+    thread_local! {
+        static MASK: ::image::GrayImage = {
+            let img=::image::load_from_memory(include_bytes!("glyphs.png")).expect("Feiye artwork").to_rgba8();
+            ::image::GrayImage::from_fn(img.width(),img.height(),|x,y|::image::Luma([img.get_pixel(x,y)[3]]))
+        };
+        static CACHE: RefCell<BTreeMap<(u32,u32,u32),Arc<Image>>> = Default::default();
     }
-    let c=skin::raw(color);
-    let image=CACHE.with_borrow_mut(|cache|{
-        if cache.len()>384{cache.clear()}
-        cache.entry((index,c)).or_insert_with(||{
-            let mut tile=STRIP.with(|strip|::image::imageops::crop_imm(strip,index*72,0,72,72).to_image());
-            for p in tile.pixels_mut(){
-                p[0]=(c>>16) as u8;p[1]=(c>>8) as u8;p[2]=c as u8;
-            }
+    CACHE.with_borrow_mut(|cache|{
+        if cache.len()>512 {cache.clear();}
+        cache.entry((index,pixels,c)).or_insert_with(||{
+            let mask=MASK.with(|strip|{
+                let g=::image::imageops::crop_imm(strip,(index%10)*144,(index/10)*144,144,144).to_image();
+                ::image::imageops::resize(&g,pixels,pixels,::image::imageops::FilterType::Lanczos3)
+            });
+            let tile=::image::RgbaImage::from_fn(pixels,pixels,|x,y|{
+                let a=mask.get_pixel(x,y)[0];
+                ::image::Rgba([(c>>16) as u8,(c>>8) as u8,c as u8,if a<4{0}else{a}])
+            });
             let mut out=std::io::Cursor::new(Vec::new());
-            tile.write_to(&mut out,::image::ImageFormat::Png).expect("QingDrop glyph");
+            tile.write_to(&mut out,::image::ImageFormat::Png).expect("Feiye glyph");
             Arc::new(Image::from_bytes(ImageFormat::Png,out.into_inner()))
         }).clone()
-    });
-    at(x,y,size,size).child(img(image).size_full())
+    })
+}
+impl RenderOnce for Sprite{
+    fn render(self,w:&mut Window,_:&mut App)->impl IntoElement{
+        let scale=w.scale_factor().max(1.);
+        let pixels=target_px(self.side,scale);
+        let snap=|n:f32| (n*scale).round()/scale-n;
+        let size=pixels as f32/scale;
+        at(snap(self.x),snap(self.y),size,size).child(img(render_symbol(self.index,pixels,self.color)).size_full())
+    }
+}
+pub(super) fn mapped_glyph(c:&str)->Option<&'static str>{
+    Some(match c{
+        "\u{e70d}"=>"chev_down", "\u{e70e}"=>"chev_up", "\u{e73e}"=>"check",
+        "\u{ecca}"=>"radio_off", "\u{eccb}"=>"radio_on", "\u{e946}"=>"about",
+        "\u{e8bb}"|"\u{e711}"=>"close", "\u{e74d}"=>"trash",
+        "\u{e7ba}"=>"warning", "\u{e9d9}"=>"report", "\u{e8f1}"=>"code",
+        "\u{e8bd}"=>"chat", "\u{e724}"=>"send", "\u{e8a5}"=>"license", "\u{e81e}"=>"heart",
+        "\u{e7f4}"=>"pc", "\u{e7f8}"=>"laptop", "\u{e70a}"=>"tablet", "\u{e8ea}"=>"phone",
+        "\u{e896}"=>"recv", "\u{e71b}"=>"link", "\u{e72e}"=>"lock",
+        "\u{e735}"=>"pin", "\u{e734}"=>"unpin", "\u{e774}"=>"network", "\u{e77b}"=>"user",
+        "\u{e701}"=>"wifi", "\u{e874}"=>"wifi3", "\u{e873}"=>"wifi2", "\u{e872}"=>"wifi1",
+        "\u{e7c1}"=>"speed", "\u{e8b7}"=>"folder", "\u{e70b}"=>"note", "\u{e9d2}"=>"chart",
+        "\u{e753}"=>"cloud", "\u{e90f}"=>"tools", "\u{e74c}"=>"plugin", "\u{e713}"=>"prefs",
+        "\u{e719}"=>"store", "\u{e945}"=>"code", "\u{e8ab}"=>"relay", "\u{e81c}"=>"history",
+        _=>return None
+    })
+}
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn native_settings_icons_match_monitor_pixels(){
+    for (scale,side) in [(1.,20),(1.25,25),(1.5,30),(1.75,35),(2.,40),(2.5,50)] {
+        assert_eq!(target_px(20.,scale),side);
+        for i in 0..73{let _ = render_symbol(i,side,0x185d9a);}
+    }
+}
+
+pub(super) fn glyph(name:&str,x:f32,y:f32,size:f32,color:u32)->Div{
+    let index:u32=match name {
+        "send" => 0,
+        "recv" => 1,
+        "near" => 2,
+        "history" => 3,
+        "prefs" => 4,
+        "wifi" => 5,
+        "user" => 6,
+        "relay" => 7,
+        "plugin" => 8,
+        "sliders" => 9,
+        "about" => 10,
+        "refresh" => 11,
+        "file" => 12,
+        "folder" => 13,
+        "paste" => 14,
+        "photo" => 15,
+        "add" => 16,
+        "close" => 17,
+        "min" => 18,
+        "max" => 19,
+        "restore" => 20,
+        "menu" => 21,
+        "edit" => 22,
+        "check" => 23,
+        "right" => 24,
+        "open" => 25,
+        "moon" => 26,
+        "sun" => 27,
+        "laptop" => 28,
+        "pc" => 29,
+        "link" => 30,
+        "layer" => 31,
+        "copy" => 32,
+        "up" => 33,
+        "down" => 34,
+        "shield" => 35,
+        "clock" => 36,
+        "floating" => 37,
+        "bell" => 38,
+        "image" => 39,
+        "wifi3" => 40,
+        "wifi2" => 41,
+        "wifi1" => 42,
+        "network" => 43,
+        "store" => 44,
+        "language" => 45,
+        "keyboard" => 46,
+        "power" => 47,
+        "radius" => 48,
+        "sort" => 49,
+        "type" => 50,
+        "tray" => 51,
+        "chev_down" => 52,
+        "chev_up" => 53,
+        "trash" => 54,
+        "radio_off" => 55,
+        "radio_on" => 56,
+        "warning" => 57,
+        "report" => 58,
+        "code" => 59,
+        "chat" => 60,
+        "heart" => 61,
+        "license" => 62,
+        "lock" => 63,
+        "phone" => 64,
+        "tablet" => 65,
+        "pin" => 66,
+        "unpin" => 67,
+        "speed" => 68,
+        "chart" => 69,
+        "cloud" => 70,
+        "tools" => 71,
+        "note" => 72,
+
+        _=>10
+    };
+    at(x,y,size,size).child(Sprite{index,side:size,color:skin::raw(color),x,y})
 }
 
 #[derive(Clone,Copy,PartialEq)]
@@ -158,10 +240,10 @@ impl View {
             Self::SendFiles=>"send",Self::ReceiveFiles=>"recv",Self::Nearby=>"near",
             Self::Tab(navigation::HISTORY)=>"history",Self::Tab(navigation::WIFI)=>"wifi",
             Self::Tab(i)=>match navigation::desk_items().get(i+1).map(|row|row.0) {
-                Some("set.tab.general")=>"prefs",Some("set.tab.network")=>"wifi",
+                Some("set.tab.general")=>"prefs",Some("set.tab.network")=>"network",
                 Some("set.tab.appleid")=>"user",Some("set.tab.mta")=>"relay",
-                Some("set.tab.plugins")=>"plugin",Some("set.tab.store")=>"layer",
-                Some("set.tab.hardware")=>"sliders",Some("set.tab.mcp")=>"pc",
+                Some("set.tab.plugins")=>"plugin",Some("set.tab.store")=>"store",
+                Some("set.tab.hardware")=>"sliders",Some("set.tab.mcp")=>"code",
                 Some("set.tab.updates")=>"about",_=>"plugin"
             }
         }
@@ -335,11 +417,11 @@ impl Ui {
             let title=view.label(text);
             let mut item=at(gap,sy(i),row,slot_h).rounded(px(9.))
                 .when(!active,|d|d.hover(|s|s.bg(tone(0xe2ecf7,0x233548))));
-            let gx=if tight{(row-19.)/2.}else{13.};
+            let gx=if tight{(row-20.)/2.}else{13.};
             let art=match view{
                 View::Tab(j) if j>=apps::FIRST && j!=navigation::HISTORY && j!=navigation::WIFI && !upstream.is_empty()=>
                     icon(gx+9.5,slot_h/2.,upstream,16.,line_color),
-                _=>glyph(view.icon(),gx,(slot_h-19.)/2.,19.,line_color)
+                _=>glyph(view.icon(),gx,(slot_h-20.)/2.,20.,line_color)
             };
             item=item.child(art);
             let pct=if i==3{transfer_meter(&self.state)}else{None};
@@ -372,7 +454,7 @@ impl Ui {
             let mut item=at(gap,ay,if tight{row}else{row-42.},38.).rounded(px(9.))
                 .when(on,|d|d.bg(rgb(TINT)).child(at(0.,10.,3.,18.).rounded(px(2.)).bg(rgb(TEAL))))
                 .when(!on,|d|d.hover(|s|s.bg(tone(0xe2ecf7,0x233548))))
-                .child(glyph("about",if tight{(row-19.)/2.}else{13.},9.5,19.,if on{TEAL}else{SUB}));
+                .child(glyph("about",if tight{(row-20.)/2.}else{13.},9.,20.,if on{TEAL}else{SUB}));
             if !tight{item=item.child(txt(44.,19.,row-86.,view.label(""),14.,c).when(on,strong));}
             if self.banner{item=item.child(radar::disc(if tight{row-6.}else{row-52.},10.,3.,TEAL));}
             pane=pane.child(press(item,112101,cx,move|s,w,cx|s.pick_view(view,w,cx)));

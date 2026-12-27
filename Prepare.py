@@ -145,7 +145,7 @@ def integrate():
     print('QingDrop adapters:',stats)
 
     # Feiye binds presentation only. An unmergeable author change must fail closed.
-    design = { 'rust/crates/nekodrop-gpui/src/'+f for f in ['main.rs', 'navigation.rs', 'wireless.rs', 'placement.rs', 'skin.rs', 'shell.rs', 'quick.rs', 'forms.rs', 'general.rs', 'pages.rs', 'preferences.rs', 'about.rs'] }
+    design = { 'rust/crates/nekodrop-gpui/src/'+f for f in ['main.rs', 'navigation.rs', 'wireless.rs', 'placement.rs', 'skin.rs', 'shell.rs', 'quick.rs', 'forms.rs', 'general.rs', 'pages.rs', 'preferences.rs', 'about.rs', 'shop.rs'] }
     pictures = ['glyphs.png', 'send_computer.png', 'send_folder.png', 'send_phone.png', 'send_tablet.png', 'send_zone.png', 'settings_neko.png']
     subprocess.run(['git','-C',str(UP),'apply','--index','--whitespace=error-all','-'],
                    input=(ROOT/'feiye.patch').read_bytes().replace(b'\r\n',b'\n'), check=True)
