@@ -1,0 +1,2325 @@
+diff --git a/app/shellext/shell.cpp b/app/shellext/shell.cpp
+index b5315d27e575d032e040565aa720e54c0d659708..dffd8f2c8817383f9f84a8879bdd487c273ffce5 100644
+--- a/app/shellext/shell.cpp
++++ b/app/shellext/shell.cpp
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-26 for Windows UI and distribution. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ // nekodrop's entry in the Windows 11 Explorer context menu ("用 nekodrop 发送"
+ // on the first level, not under "Show more options"). Windows 11 only shows
+@@ -44,19 +45,19 @@ static HRESULT menu_title(LPWSTR *name)
+     DWORD size = sizeof v;
+     if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\nekodrop", L"Language", RRF_RT_REG_SZ, nullptr, v, &size) == ERROR_SUCCESS)
+     {
+-        if (lstrcmpW(v, L"zh") == 0) return SHStrDupW(L"用 nekodrop 发送", name);
+-        if (lstrcmpW(v, L"en") == 0) return SHStrDupW(L"Send with nekodrop", name);
++        if (lstrcmpW(v, L"zh") == 0) return SHStrDupW(L"用轻传发送", name);
++        if (lstrcmpW(v, L"en") == 0) return SHStrDupW(L"Send with QingDrop", name);
+     }
+     LANGID lang = GetUserDefaultUILanguage();
+     switch (PRIMARYLANGID(lang))
+     {
+         case LANG_CHINESE: return SHStrDupW(SUBLANGID(lang) == SUBLANG_CHINESE_SIMPLIFIED ||
+-            SUBLANGID(lang) == SUBLANG_CHINESE_SINGAPORE ? L"用 nekodrop 发送" : L"使用 nekodrop 傳送", name);
+-        case LANG_FRENCH: return SHStrDupW(L"Envoyer avec nekodrop", name);
+-        case LANG_SPANISH: return SHStrDupW(L"Enviar con nekodrop", name);
+-        case LANG_KOREAN: return SHStrDupW(L"nekodrop으로 보내기", name);
+-        case LANG_JAPANESE: return SHStrDupW(L"nekodropで送信", name);
+-        default: return SHStrDupW(L"Send with nekodrop", name);
++            SUBLANGID(lang) == SUBLANG_CHINESE_SINGAPORE ? L"用轻传发送" : L"使用輕傳傳送", name);
++        case LANG_FRENCH: return SHStrDupW(L"Envoyer avec QingDrop", name);
++        case LANG_SPANISH: return SHStrDupW(L"Enviar con QingDrop", name);
++        case LANG_KOREAN: return SHStrDupW(L"QingDrop으로 보내기", name);
++        case LANG_JAPANESE: return SHStrDupW(L"QingDropで送信", name);
++        default: return SHStrDupW(L"Send with QingDrop", name);
+     }
+ }
+ 
+diff --git a/installer/report.ps1 b/installer/report.ps1
+index 940f1404613abf9934eb7bee42382afc8535b085..74d20057f83b5c62ffd6b7b1b86a65a71aaa97bc 100644
+--- a/installer/report.ps1
++++ b/installer/report.ps1
+@@ -1,12 +1,13 @@
+-﻿# nekodrop diagnostic report: everything a bug report needs, in one file.
++﻿# QingDrop: modified 2026-12-27 to diagnose the independent Windows client and shared service.
++# nekodrop diagnostic report: everything a bug report needs, in one file.
+ # Start menu -> "nekodrop - diagnostic report", the tray menu, or run this.
+ # Needs administrator rights (the service's logs and the driver state are
+ # readable by administrators only); it asks for them itself.
+ #
+ # Writes two files to the Desktop:
+-#   nekodrop-report-<time>.md   summary, bring-up checklist, system, card,
++#   nekodrop-report-QingDrop-<time>.md   summary, bring-up checklist, system, card,
+ #                               network, key log lines (paste into an issue)
+-#   nekodrop-logs-<time>.txt    the full logs (attach to the issue)
++#   nekodrop-logs-QingDrop-<time>.txt    the full logs (attach to the issue)
+ # SSIDs, MAC addresses, private IP addresses, the user name and the computer
+ # name are replaced by placeholders. Nothing is sent anywhere.
+ #
+@@ -276,7 +277,7 @@ function Get-AirDropWorkerStatus($workers) {
+   $unknown = $false
+   foreach ($worker in $workers) {
+     if ($worker.Name -eq 'nekodrop-airdrop.exe') { return 'running (standalone)' }
+-    if ($worker.Name -ne 'nekodrop-engine.exe') { continue }
++    if ($worker.Name -ne 'qingdrop-engine.exe') { continue }
+     $cmd = [string]$worker.CommandLine
+     if ($cmd -notmatch '^\s*(?:"[^"]+"|\S+)\s+("[^"]*"|\S+)(?:\s|$)') { $unknown = $true; continue }
+     if ($Matches[1].Trim('"') -eq 'airdrop') { return 'running (unified)' }
+@@ -476,7 +477,7 @@ function Test-NekoDropFirewallProgram([string]$program, [string]$installDir) {
+   $expanded = [Environment]::ExpandEnvironmentVariables($program.Trim().Trim('"')).Replace('/', '\')
+   $root = [Environment]::ExpandEnvironmentVariables($installDir.Trim().Trim('"')).Replace('/', '\').TrimEnd('\')
+   if ($root.Length -le 3) { return $false }
+-  foreach ($rel in 'nekodrop-engine.exe', 'nekodrop-airdrop.exe', 'python\python.exe', 'NekoDrop.exe', 'awdld.exe', 'nekodrop-service-rs.exe', 'NekoDropService.exe') {
++  foreach ($rel in 'qingdrop-engine.exe', 'nekodrop-gpui.exe', 'nekodrop-engine.exe', 'nekodrop-airdrop.exe', 'python\python.exe', 'NekoDrop.exe', 'awdld.exe', 'nekodrop-service-rs.exe', 'NekoDropService.exe') {
+     if ($expanded.Equals("$root\$rel", [StringComparison]::OrdinalIgnoreCase)) { return $true }
+   }
+   return $false
+@@ -498,11 +499,13 @@ function Get-FirewallBlockWarning($rules, [string]$installDir) {
+ 
+ if ($SelfTest) {
+   $fail = @()
+-  $unified = 'nekodrop-engine.exe'
+-  $svcOnly = [pscustomobject]@{Name=$unified;CommandLine='"C:\Program Files\nekodrop\nekodrop-engine.exe" service --name airdrop'}
+-  $air = [pscustomobject]@{Name=$unified;CommandLine='"C:\Program Files\nekodrop\nekodrop-engine.exe" "airdrop" --name private'}
++  $unified = 'qingdrop-engine.exe'
++  $svcOnly = [pscustomobject]@{Name=$unified;CommandLine='"C:\Program Files\QingDrop\qingdrop-engine.exe" service --name airdrop'}
++  $air = [pscustomobject]@{Name=$unified;CommandLine='"C:\Program Files\QingDrop\qingdrop-engine.exe" "airdrop" --name private'}
+   $legacy = [pscustomobject]@{Name='nekodrop-airdrop.exe'}
+-  $other = [pscustomobject]@{Name=$unified;CommandLine='nekodrop-engine.exe mta --name airdrop'}
++  $other = [pscustomobject]@{Name=$unified;CommandLine='qingdrop-engine.exe mta --name airdrop'}
++  $original = [pscustomobject]@{Name='nekodrop-engine.exe';CommandLine='nekodrop-engine.exe airdrop'}
++  if ((Get-AirDropWorkerStatus @($original)) -ne 'not running') { $fail += 'reported the original client' }
+   $hidden = [pscustomobject]@{Name=$unified;CommandLine=$null}
+   if ((Get-AirDropWorkerStatus @($svcOnly,$other)) -ne 'not running') { $fail += 'service or mta counted as AirDrop' }
+   if ((Get-AirDropWorkerStatus @($svcOnly,$air)) -ne 'running (unified)') { $fail += 'unified AirDrop missing' }
+@@ -731,6 +734,10 @@ if ($SelfTest) {
+   if ((Get-TransmitRow @('2026-11-21 10:00:10 radio: 10:00:10.000 radio: tx: 0 submitted, 0 done, 0 failed; unicast: 0 resent, 0 given up, 0 waiting, 0 dropped; rate step 0 (0 up, 0 down); BA answers 0; 22 held (passive channel)')) -notmatch '^\| Transmitting \| FAIL \|') { $fail += 'passive-channel transmit row must stay FAIL' }
+   if ((Get-TransmitRow @('2026-12-04 19:00:00 radio: ready on channel 149')) -ne '| Transmitting | ? | no tx statistics yet |') { $fail += 'transmit row without counters must stay ?' }
+   # Firewall Block rules targeting nekodrop executables (#277).
++  $clientDir = 'C:\Program Files\QingDropDesktop'
++  foreach ($client in 'qingdrop-engine.exe', 'nekodrop-gpui.exe') {
++    if (-not (Test-NekoDropFirewallProgram "$clientDir\$client" $clientDir)) { $fail += "missing client firewall program: $client" }
++  }
+   $fwDir = 'C:\Program Files\nekodrop'
+   $fwRules = @(
+     [pscustomobject]@{ DisplayName = 'Python'; Action = 'Block'; Enabled = 'True'; Direction = 'Inbound'; Profile = 'Public'; Program = 'C:\Program Files\nekodrop\python\python.exe' },
+@@ -823,7 +830,7 @@ if (-not $isAdmin) {
+              "-UserData `"$env:LOCALAPPDATA`" -UserName `"$env:USERNAME`""
+   if ($NoOpen) { $argLine += ' -NoOpen' }
+   try { Start-Process powershell.exe -ArgumentList $argLine -Verb RunAs | Out-Null }
+-  catch { Write-Host 'nekodrop: the diagnostic report needs administrator rights.' }
++  catch { Write-Host 'QingDrop: the diagnostic report needs administrator rights.' }
+   exit
+ }
+ if (-not $OutDir) { $OutDir = [Environment]::GetFolderPath('Desktop') }
+@@ -837,12 +844,12 @@ New-Item -ItemType Directory -Force $OutDir | Out-Null
+ 
+ $state = Join-Path $env:ProgramData 'nekodrop'
+ $app = $PSScriptRoot
+-# Downloaded on its own (for an older nekodrop): the installed copy's folder.
+-if (-not ((Test-Path (Join-Path $app 'nekodrop-engine.exe')) -or (Test-Path (Join-Path $app 'nekodrop-service-rs.exe')) -or (Test-Path (Join-Path $app 'NekoDropService.exe')))) { $app = Join-Path $env:ProgramFiles 'nekodrop' }
++# Never fall back to the original installation when the collector runs separately.
++if (-not (Test-Path -LiteralPath (Join-Path $app 'nekodrop-gpui.exe') -PathType Leaf)) { $app = Join-Path $env:ProgramFiles 'QingDropDesktop' }
+ $stamp = Get-Date -Format 'yyyyMMdd-HHmm'
+-$reportPath = Join-Path $OutDir "nekodrop-report-$stamp.md"
+-$logsPath = Join-Path $OutDir "nekodrop-logs-$stamp.txt"
+-Write-Host 'nekodrop: collecting the diagnostic report...'
++$reportPath = Join-Path $OutDir "nekodrop-report-QingDrop-$stamp.md"
++$logsPath = Join-Path $OutDir "nekodrop-logs-QingDrop-$stamp.txt"
++Write-Host 'QingDrop: collecting the diagnostic report...'
+ 
+ # ---------------------------------------------------------------- helpers
+ function Read-Tail([string]$path, [int]$n) {
+@@ -870,10 +877,10 @@ function Run-Netsh([string[]]$netshArgs) {
+ 
+ # Service log, the rotated copy first (oldest lines first).
+ $serviceLog = @(Read-All (Join-Path $state 'service.log.1')) + @(Read-All (Join-Path $state 'service.log'))
+-$engineDir = Join-Path $UserData 'nekodrop'
++$engineDir = Join-Path $UserData 'QingDrop'
+ $engineLog = @(Read-All (Join-Path $engineDir 'engine.log.old')) + @(Read-All (Join-Path $engineDir 'engine.log'))
+ $appleIdLog = Read-All (Join-Path $engineDir 'appleid\appleid.log')
+-$installLog = Read-All (Join-Path $state 'install.log')
++$installLog = Read-All (Join-Path (Join-Path $env:ProgramData 'QingDropDesktop') 'install.log')
+ $restoreLog = Read-All (Join-Path $state 'restore.log')
+ 
+ # --------------------------------------------------------------- redaction
+@@ -925,10 +932,9 @@ $cpu = Try-Get { (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
+ $dg = Try-Get { Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard }
+ $svc = Get-Service NekoDropService -ErrorAction SilentlyContinue
+ $svcStart = Try-Get { (Get-CimInstance Win32_Service -Filter "Name='NekoDropService'").StartMode }
+-$exe = @((Join-Path $app 'nekodrop-engine.exe'), (Join-Path $app 'nekodrop-service-rs.exe'), (Join-Path $app 'NekoDropService.exe')) | Where-Object { Test-Path $_ } | Select-Object -First 1
+-if (-not $exe) { $exe = Join-Path $app 'nekodrop-engine.exe' }
+-$version = Try-Get { (Get-Item (Join-Path $app 'nekodrop.exe')).VersionInfo.ProductVersion }
+-if (-not $version) { $version = Try-Get { (Get-Item $exe).VersionInfo.ProductVersion } }
++$exe = Join-Path $app 'qingdrop-engine.exe'
++$version = Try-Get { (Get-Item -LiteralPath (Join-Path $app 'nekodrop-gpui.exe')).VersionInfo.ProductVersion }
++if (-not $version) { $version = Try-Get { (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion } }
+ $config = Try-Get { Get-Content (Join-Path $state 'service.json') -Raw | ConvertFrom-Json }
+ # Every present device once: the supported card and the other wireless cards
+ # below both come from it.
+@@ -992,12 +998,12 @@ function Wireless-Summary($dev) {
+   $hw = if ($c.Bus -and $c.HardwareId -and $c.HardwareId -ne $c.Bus) { "$($c.Bus)\$($c.HardwareId)" } else { $c.HardwareId }
+   return "$(Dev-Name $dev) (``$(Redact $hw)``): $($c.Chip), $($c.Status)"
+ }
+-$procs = @('nekodrop-radio', 'nekodrop-radio-iwm', 'nekodrop-radio-rtl', 'nekodrop-radio-rtw89', 'nekodrop-radio-qca', 'nekodrop-radio-mt', 'nekodrop-radio-mtk', 'awdld', 'nekodrop', 'nekodrop-service-rs', 'NekoDropService') | ForEach-Object {
++$procs = @('nekodrop-radio', 'nekodrop-radio-iwm', 'nekodrop-radio-rtl', 'nekodrop-radio-rtw89', 'nekodrop-radio-qca', 'nekodrop-radio-mt', 'nekodrop-radio-mtk', 'awdld', 'nekodrop-gpui', 'nekodrop-service-rs', 'NekoDropService') | ForEach-Object {
+   $p = Get-Process $_ -ErrorAction SilentlyContinue
+   if ($p) { "$_ (running)" } else { "$_ (not running)" }
+ }
+ $engineStatus = try {
+-  $workers = @(Get-CimInstance Win32_Process -Filter "Name='nekodrop-airdrop.exe' OR Name='nekodrop-engine.exe'" -Property Name,CommandLine -ErrorAction Stop)
++  $workers = @(Get-CimInstance Win32_Process -Filter "Name='qingdrop-engine.exe'" -Property Name,CommandLine -ErrorAction Stop)
+   Get-AirDropWorkerStatus $workers
+ } catch { 'unknown (process query failed)' }
+ 
+@@ -1030,13 +1036,13 @@ function Stage([string]$name, [string]$ok, [string]$bad, [string]$skipIf = '') {
+ $sb = New-Object System.Text.StringBuilder
+ function W([string]$s = '') { [void]$sb.AppendLine($s) }
+ 
+-W '# nekodrop diagnostic report'
++W '# QingDrop (nekodrop) diagnostic report'
+ W ''
+ W "Generated $(Get-Date -Format 'yyyy-MM-dd HH:mm'). SSIDs, MAC and IP addresses, the user and computer names are replaced by placeholders; please look it over before posting."
+ W ''
+ W '## Summary'
+ W ''
+-W "- nekodrop: $(if ($version) { $version } else { 'not found at ' + (Redact $app) })"
++W "- QingDrop: $(if ($version) { $version } else { 'not found at ' + (Redact $app) })"
+ W "- Windows: $(if ($os) { $os.Caption }) $(if ($cv) { $cv.DisplayVersion }) (build $(if ($cv) { "$($cv.CurrentBuild).$($cv.UBR)" }))"
+ W "- Service: $(if ($svc) { "$($svc.Status), start $svcStart" } else { 'not installed' }); mode $(if ($config) { $config.Mode } else { '?' })"
+ # Without a supported card, say which card is there and why it is not (#16).
+@@ -1403,8 +1409,8 @@ foreach ($part in @(
+ }
+ [IO.File]::WriteAllText($logsPath, $full.ToString(), (New-Object System.Text.UTF8Encoding($false)))
+ 
+-Write-Host "nekodrop: report written to $reportPath"
+-Write-Host "nekodrop: full logs written to $logsPath"
++Write-Host "QingDrop: report written to $reportPath"
++Write-Host "QingDrop: full logs written to $logsPath"
+ if (-not $NoOpen) {
+   try { Set-Clipboard -Value $report } catch { }
+   Start-Process notepad.exe -ArgumentList "`"$reportPath`""
+diff --git a/rust/crates/nekodrop-airdrop/src/identity.rs b/rust/crates/nekodrop-airdrop/src/identity.rs
+index 9bbfe7849d501de6cfb9b53657c13b4beede7899..8266b832df139f215e95bb6912767b41a796dcb0 100644
+--- a/rust/crates/nekodrop-airdrop/src/identity.rs
++++ b/rust/crates/nekodrop-airdrop/src/identity.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! The TLS identity: a self-signed certificate (made here, no OpenSSL needed)
+ //! or, for Contacts Only, the Apple ID AirDrop identity in NEKODROP_IDENTITY.
+@@ -32,7 +33,7 @@ pub fn default_keys_dir() -> PathBuf {
+         .map(PathBuf::from)
+         .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+         .unwrap_or_else(|| PathBuf::from("."));
+-    base.join("winawdl").join("keys")
++    base.join("QingDrop").join("winawdl").join("keys")
+ }
+ 
+ #[allow(deprecated)]
+diff --git a/rust/crates/nekodrop-airdrop/src/receiver.rs b/rust/crates/nekodrop-airdrop/src/receiver.rs
+index b01324d648069d873ddcab604b53e95f0eb9311b..2c79f9fc52588a48b97a31e075251f28ef2be045 100644
+--- a/rust/crates/nekodrop-airdrop/src/receiver.rs
++++ b/rust/crates/nekodrop-airdrop/src/receiver.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! AirDrop HTTPS receiver: binds on awdl0 (or ::1 in loopback mode), announces
+ //! `_airdrop._tcp.local` over mDNS, and streams `/Discover`, `/Ask`, `/Upload`
+@@ -253,7 +254,7 @@ fn save_preview_icon(ask: &plist::Dictionary, key: &str) -> String {
+     } else {
+         return String::new();
+     };
+-    let root = std::env::temp_dir().join("nekodrop-previews");
++    let root = std::env::temp_dir().join("qingdrop-previews");
+     if std::fs::create_dir_all(&root).is_err() {
+         return String::new();
+     }
+diff --git a/rust/crates/nekodrop-core/src/airdrop_engine.rs b/rust/crates/nekodrop-core/src/airdrop_engine.rs
+index 7a28c88a7b542c2ff3f974afe79cb7bd0b17f3a9..f01c0cfd4426992b79b93305964664499c404f6d 100644
+--- a/rust/crates/nekodrop-core/src/airdrop_engine.rs
++++ b/rust/crates/nekodrop-core/src/airdrop_engine.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! AirDrop child-process supervisor managing `nekodrop-airdrop.exe`, mirroring
+ //! `app/NekoDrop.Core/Protocols/Engine.cs`.
+@@ -145,12 +146,14 @@ pub fn has_apple_identity(identity_dir: &Path) -> bool {
+         })
+ }
+ 
+-/// Returns `true` when `binary` is the unified multi-call `nekodrop-engine` executable.
++/// Returns `true` when `binary` is a supported unified multi-call executable.
+ pub fn is_multi_call_engine(binary: &Path) -> bool {
+     binary
+         .file_stem()
+         .and_then(|s| s.to_str())
+-        .is_some_and(|s| s.eq_ignore_ascii_case("nekodrop-engine"))
++        .is_some_and(|s| {
++            s.eq_ignore_ascii_case("qingdrop-engine") || s.eq_ignore_ascii_case("nekodrop-engine")
++        })
+ }
+ 
+ /// Checks the installed binary, then release and debug builds relative to
+@@ -158,6 +161,7 @@ pub fn is_multi_call_engine(binary: &Path) -> bool {
+ pub fn find_engine_binary(app_root: &Path) -> Option<PathBuf> {
+     let checkout = app_root.join("../../../../../rust/target");
+     [
++        app_root.join("qingdrop-engine.exe"),
+         app_root.join("nekodrop-engine.exe"),
+         app_root.join("nekodrop-airdrop.exe"),
+         app_root.join("rust/target/release/nekodrop-engine.exe"),
+@@ -709,6 +713,9 @@ mod tests {
+         fs::create_dir_all(&root).unwrap();
+         assert_eq!(find_engine_binary(&root), None);
+ 
++        assert!(is_multi_call_engine(&root.join("QingDrop-Engine.EXE")));
++        assert!(is_multi_call_engine(&root.join("nekodrop-engine.exe")));
++        assert!(!is_multi_call_engine(&root.join("nekodrop-airdrop.exe")));
+         // Add candidates from lowest to highest priority.
+         for candidate in [
+             repo.join("rust/target/debug/nekodrop-airdrop.exe"),
+@@ -716,6 +723,8 @@ mod tests {
+             root.join("rust/target/debug/nekodrop-airdrop.exe"),
+             root.join("rust/target/release/nekodrop-airdrop.exe"),
+             root.join("nekodrop-airdrop.exe"),
++            root.join("nekodrop-engine.exe"),
++            root.join("qingdrop-engine.exe"),
+         ] {
+             fs::create_dir_all(candidate.parent().unwrap()).unwrap();
+             fs::write(&candidate, b"").unwrap();
+diff --git a/rust/crates/nekodrop-core/src/appleid.rs b/rust/crates/nekodrop-core/src/appleid.rs
+index 33b2d045c3c0da1b8fcb7923a9a62fb49c9772ca..cca321782c805cfe6a98b34106d616c0b899bcfb 100644
+--- a/rust/crates/nekodrop-core/src/appleid.rs
++++ b/rust/crates/nekodrop-core/src/appleid.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! Apple ID identity, Mac certificate/key import, and sign-in/ADI helpers.
+ //! Mirrors `AppleIdentity.cs`, `PemKey.cs`, `MacImport.cs`, and `AppleIdSession.cs`.
+@@ -37,7 +38,7 @@ impl AppleIdentity {
+         let base = std::env::var_os("LOCALAPPDATA")
+             .map(PathBuf::from)
+             .unwrap_or_else(std::env::temp_dir);
+-        crate::identity::apple_profile(&base.join("nekodrop"))
++        crate::identity::apple_profile(&base.join("QingDrop"))
+     }
+ 
+     pub fn dir(out_dir: &Path) -> PathBuf {
+diff --git a/rust/crates/nekodrop-core/src/l10n.rs b/rust/crates/nekodrop-core/src/l10n.rs
+index ad651ecc00457700363056a9b310251a34e1881b..949d5bb241d79dc4fd0f176444b8dcc1da1f49fd 100644
+--- a/rust/crates/nekodrop-core/src/l10n.rs
++++ b/rust/crates/nekodrop-core/src/l10n.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-26 for Windows UI and distribution. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! 10-language localization (`zh`, `zh-Hant`, `en`, `fr`, `es`, `ko`, `ja`, `ru`, `uk`, `th`)
+ //! and Crowdin `en.json` source export, mirroring `app/NekoDrop.Core/Localization/L10n.cs`.
+@@ -159,7 +160,27 @@ impl L {
+     }
+ 
+     pub fn t(key: &str) -> String {
+-        Self::t_for(Self::code(), key)
++        let lang = Self::code();
++        let text = Self::t_for(lang, key);
++        // Only display labels. Leave protocol names, paths and instructions intact.
++        match key {
++            "verb" | "send.title" if lang == "zh" => "用轻传发送".into(),
++            "verb" | "send.title" if lang == "zh-Hant" => "使用輕傳傳送".into(),
++            "store.item.themes.hint" if lang == "zh" =>
++                "可更换强调色、选择内置主题或导入自定义主题。未安装时使用轻传默认配色。".into(),
++            "store.item.themes.hint" if lang == "zh-Hant" =>
++                "可變更強調色、選擇內建主題或匯入自訂主題。未安裝時使用輕傳預設配色。".into(),
++            "store.item.themes.hint" if lang == "en" =>
++                "Choose an accent or import a theme. Without this module, QingDrop uses its default palette.".into(),
++            "verb" | "tray.open" | "hist.title" | "set.adminDrag" | "drag.title"
++            | "report.missing" | "send.title" | "wifi.title" | "set.title"
++            | "set.updateLaunchHint" | "update.title" | "update.body" | "update.bodyPreview"
++            | "store.hint" | "demo.windowTitle" | "mx.keepOn" => {
++                let label = match lang { "zh" => "轻传", "zh-Hant" => "輕傳", _ => "QingDrop" };
++                text.replace("nekodrop", label).replace("NekoDrop", label)
++            }
++            _ => text,
++        }
+     }
+ 
+     pub fn t_for(code: &str, key: &str) -> String {
+diff --git a/rust/crates/nekodrop-core/src/modules.rs b/rust/crates/nekodrop-core/src/modules.rs
+index a4131048b891731c8147ae28687933b4aa596622..09276fc2da0e05a0f544cf99e67e1159ba7cb24a 100644
+--- a/rust/crates/nekodrop-core/src/modules.rs
++++ b/rust/crates/nekodrop-core/src/modules.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! Built-in module configuration and plugin dialogs.
+ 
+@@ -202,7 +203,7 @@ impl EnabledModules {
+ // Per-module settings store (`ModuleSettings.cs`)
+ // ---------------------------------------------------------------------------
+ 
+-/// Per-module settings repository (`%LocalAppData%\nekodrop\module-settings\<id>.json`).
++/// Per-module settings repository (`%LocalAppData%\QingDrop\module-settings\<id>.json`).
+ /// Values marked `secret` are encrypted via [`DpapiCipher`] and stored as `"dpapi:<base64>"`.
+ pub struct ModuleSettingsStore {
+     folder: PathBuf,
+@@ -224,7 +225,7 @@ impl ModuleSettingsStore {
+         let base = std::env::var_os("LOCALAPPDATA")
+             .map(PathBuf::from)
+             .unwrap_or_else(std::env::temp_dir);
+-        base.join("nekodrop").join("module-settings")
++        base.join("QingDrop").join("module-settings")
+     }
+ 
+     pub fn folder(&self) -> &Path {
+diff --git a/rust/crates/nekodrop-core/src/networking.rs b/rust/crates/nekodrop-core/src/networking.rs
+index 81c05d6f2e8bd05cfe99361430d2098c8c6840e6..790aeea5b4a7f2a67fbbf1479da433deb656a272 100644
+--- a/rust/crates/nekodrop-core/src/networking.rs
++++ b/rust/crates/nekodrop-core/src/networking.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! LAN IPv4 address selection and Clash TUN detection, mirroring
+ //! `app/NekoDrop.Core/Networking/LanAddress.cs` and
+@@ -440,7 +441,7 @@ impl ClashTun {
+     pub const AUTO: &'static str = "auto";
+     pub const OFF: &'static str = "off";
+     pub const RUN_KEY: &'static str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+-    pub const RUN_NAME: &'static str = "nekodrop-clash-egress";
++    pub const RUN_NAME: &'static str = "qingdrop-clash-egress";
+     pub const WATCHER_EXE: &'static str = "nekodrop-flclash-link.exe";
+ 
+     /// True when the adapter is up and described by mihomo/Clash as `"Meta Tunnel"`
+diff --git a/rust/crates/nekodrop-core/src/persistence.rs b/rust/crates/nekodrop-core/src/persistence.rs
+index baec9397c458d3bcf749fbb368152e873b90ef24..c0fef3f6ccd5fe8bc838dc8782d511ddde93f395 100644
+--- a/rust/crates/nekodrop-core/src/persistence.rs
++++ b/rust/crates/nekodrop-core/src/persistence.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! Paths shared with the desktop client and atomic per-user JSON storage.
+ use crate::media_and_folders::ReceiveFolders;
+@@ -24,7 +25,7 @@ impl AppPaths {
+         }
+     }
+ 
+-    /// The desktop client's per-user data folder (`%LOCALAPPDATA%\nekodrop`).
++    /// The desktop client's per-user data folder (`%LOCALAPPDATA%\QingDrop`).
+     pub fn data_dir() -> io::Result<PathBuf> {
+         let local = env::var_os("LOCALAPPDATA")
+             .map(PathBuf::from)
+@@ -33,7 +34,7 @@ impl AppPaths {
+             .ok_or_else(|| {
+                 io::Error::new(io::ErrorKind::NotFound, "missing user data directory")
+             })?;
+-        Ok(local.join("nekodrop"))
++        Ok(local.join("QingDrop"))
+     }
+ 
+     pub fn discover() -> io::Result<Self> {
+diff --git a/rust/crates/nekodrop-core/src/plugin_installer.rs b/rust/crates/nekodrop-core/src/plugin_installer.rs
+index 9b731540e379eb356fb28bbefe27f2e20dc0de9a..d438af81794f2f8a504bd81249db57b2113d48b7 100644
+--- a/rust/crates/nekodrop-core/src/plugin_installer.rs
++++ b/rust/crates/nekodrop-core/src/plugin_installer.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! Plugin installation, update, removal, and per-user cleanup (`--plugin-op`).
+ //! Mirrors `app/NekoDrop.Core/Modules/PluginInstaller.cs` and `ModuleCleanup`.
+@@ -516,7 +517,7 @@ impl ModuleCleanup {
+         let base = std::env::var_os("LOCALAPPDATA")
+             .map(PathBuf::from)
+             .unwrap_or_else(std::env::temp_dir);
+-        base.join("nekodrop").join("plugins")
++        base.join("QingDrop").join("plugins")
+     }
+ 
+     pub fn forget(
+diff --git a/rust/crates/nekodrop-core/src/system.rs b/rust/crates/nekodrop-core/src/system.rs
+index deb7b773970f0df39509b3bc6404d3c112ef236c..63ce89d7f6f8cf3454c8109e8733ae900a723f2e 100644
+--- a/rust/crates/nekodrop-core/src/system.rs
++++ b/rust/crates/nekodrop-core/src/system.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! System-level helpers matching `Wake.cs`, `WifiPortal.cs`, `QuickModeSelection.cs`,
+ //! and `ClashTun.cs` in `app/NekoDrop.Core`.
+@@ -128,7 +129,7 @@ pub mod clash_tun {
+     use super::*;
+ 
+     pub const WATCHER_EXE: &str = "nekodrop-flclash-link.exe";
+-    pub const RUN_VALUE_NAME: &str = "nekodrop-clash-egress";
++    pub const RUN_VALUE_NAME: &str = "qingdrop-clash-egress";
+ 
+     pub fn watcher_path(app_dir: &Path) -> Option<PathBuf> {
+         let p = app_dir.join(WATCHER_EXE);
+diff --git a/rust/crates/nekodrop-core/src/transport.rs b/rust/crates/nekodrop-core/src/transport.rs
+index 6104ae1b3d55ddbe520feb2f775a46a4b3a78ec8..5d2a8f7f8dca9f0016c1560149b38c18fbd2c1ee 100644
+--- a/rust/crates/nekodrop-core/src/transport.rs
++++ b/rust/crates/nekodrop-core/src/transport.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! Supervised protocol processes. Only fixed application binaries are launched here.
+ use crate::{
+@@ -76,15 +77,15 @@ impl Launch {
+         self.resolve_command().0
+     }
+ 
+-    /// Resolves `(executable, prefix_args)`. Prefers the unified multi-call
+-    /// `nekodrop-engine.exe` for GPL-2.0 built-ins; keeps `nekodrop-huaweishare.exe`
+-    /// (GPL-3.0) and `nekodrop-plugin-host.exe` standalone, and falls back to
+-    /// standalone `nekodrop-<stem>.exe` when `nekodrop-engine.exe` is absent.
++    /// For GPL-2.0 built-ins prefer the adjacent QingDrop engine, then the upstream
++    /// build name and standalone workers. Huawei and plugin hosts stay standalone.
+     pub fn resolve_command(&self) -> (PathBuf, Vec<String>) {
+         if let Some(applet) = self.applet_name() {
+-            let unified = self.app.join("nekodrop-engine.exe");
+-            if unified.is_file() {
+-                return (unified, vec![applet.to_string()]);
++            for name in ["qingdrop-engine.exe", "nekodrop-engine.exe"] {
++                let unified = self.app.join(name);
++                if unified.is_file() {
++                    return (unified, vec![applet.to_string()]);
++                }
+             }
+         }
+         let stem = if self.plugin.is_some() {
+@@ -728,6 +729,10 @@ mod tests {
+             let applet = name.trim_end_matches("-lyra");
+             assert_eq!(launch.resolve_command(), (engine.clone(), vec![applet.into()]));
+         }
++        let private = app.join("qingdrop-engine.exe");
++        std::fs::write(&private, b"fixture").unwrap();
++        launch.name = "airdrop".into();
++        assert_eq!(launch.resolve_command(), (private, vec!["airdrop".into()]));
+         launch.name = "huaweishare".into();
+         assert_eq!(launch.resolve_command(), (app.join("nekodrop-huaweishare.exe"), vec![]));
+     }
+diff --git a/rust/crates/nekodrop-core/src/updater.rs b/rust/crates/nekodrop-core/src/updater.rs
+index 1eee2740c9520d96550a0bd3b6bff9e96707eb5d..43f3e8b2b6e00572f42c52259f5b887e37a6c575 100644
+--- a/rust/crates/nekodrop-core/src/updater.rs
++++ b/rust/crates/nekodrop-core/src/updater.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-26 for Windows UI and distribution. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! Software update metadata parsing, channel selection, proxy resolution, and
+ //! SHA-256 verification matching `app/NekoDrop.Core/Settings/Updater.cs`.
+@@ -13,14 +14,15 @@ use std::path::{Path, PathBuf};
+ use std::sync::OnceLock;
+ use std::time::{Duration, Instant};
+ 
++// QingDrop 2026-12-26: independent release feed and installer names.
+ pub const RELEASES_API: &str =
+-    "https://api.github.com/repos/zheznanohana/nekodrop/releases?per_page=15";
+-pub const RELEASES_ATOM: &str = "https://github.com/zheznanohana/nekodrop/releases.atom";
+-pub const RELEASES_LATEST: &str = "https://github.com/zheznanohana/nekodrop/releases/latest";
+-pub const TAG_URL_PREFIX: &str = "https://github.com/zheznanohana/nekodrop/releases/tag/";
++    "https://api.github.com/repos/HakunaMatata-CN/qingdrop-releases/releases?per_page=100";
++pub const RELEASES_ATOM: &str = "https://github.com/HakunaMatata-CN/qingdrop-releases/releases.atom";
++pub const RELEASES_LATEST: &str = "https://github.com/HakunaMatata-CN/qingdrop-releases/releases/latest";
++pub const TAG_URL_PREFIX: &str = "https://github.com/HakunaMatata-CN/qingdrop-releases/releases/tag/";
+ pub const DOWNLOAD_URL_PREFIX: &str =
+-    "https://github.com/zheznanohana/nekodrop/releases/download/";
+-pub const RELEASES_PAGE: &str = "https://github.com/zheznanohana/nekodrop/releases";
++    "https://github.com/HakunaMatata-CN/qingdrop-releases/releases/download/";
++pub const RELEASES_PAGE: &str = "https://github.com/HakunaMatata-CN/qingdrop-releases/releases";
+ 
+ /// Public GitHub mirrors offered when github.com cannot deliver the installer bytes.
+ /// The SHA-256 digest always comes from GitHub's release metadata, never from a mirror.
+@@ -111,6 +113,25 @@ pub struct Release {
+     pub sha256: String,
+     pub preview: bool,
+     pub page: String,
++    #[serde(default)]
++    pub notes: String,
++}
++
++// Render a short, plain-text summary only. The full notes stay on GitHub.
++fn release_notes(release: &Value) -> String {
++    let mut notes = String::new();
++    for line in release["body"].as_str().unwrap_or_default().lines() {
++        let line = line.trim().trim_start_matches(&['#', '-', ' ', '*'][..]);
++        if line.is_empty() || line.starts_with("SHA-256:") || line.starts_with("https://") {
++            continue;
++        }
++        if !notes.is_empty() { notes.push_str(" · "); }
++        notes.extend(line.chars().filter(|c| !c.is_control()).take(180));
++        if notes.chars().count() >= 180 {
++            return notes.chars().take(179).chain(std::iter::once('…')).collect();
++        }
++    }
++    notes
+ }
+ 
+ #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+@@ -129,7 +150,7 @@ fn is_sha256_hex(s: &str) -> bool {
+ 
+ /// Parses GitHub `/releases` JSON and returns the newest eligible installer release
+ /// strictly newer than `current`. Never returns a release without a `sha256:` digest
+-/// or a valid `github.com/zheznanohana/nekodrop/releases/download/` asset URL.
++/// or a valid `github.com/HakunaMatata-CN/qingdrop-releases/releases/download/` asset URL.
+ pub fn parse_releases(
+     json: &str,
+     current: NumericVersion,
+@@ -165,7 +186,7 @@ pub fn parse_releases(
+         };
+         for a in assets {
+             let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+-            if !name.starts_with("nekodrop-") || !name.ends_with("-setup.exe") {
++            if name != format!("QingDrop_Windows_{ver}.exe").as_str() {
+                 continue;
+             }
+             let digest = a.get("digest").and_then(|v| v.as_str()).unwrap_or("");
+@@ -180,7 +201,7 @@ pub fn parse_releases(
+                 .get("browser_download_url")
+                 .and_then(|v| v.as_str())
+                 .unwrap_or("");
+-            if !url.starts_with(DOWNLOAD_URL_PREFIX) {
++            if url != format!("{}{tag}/{name}", DOWNLOAD_URL_PREFIX).as_str() {
+                 continue;
+             }
+             if best.as_ref().is_none_or(|b| ver > b.version) {
+@@ -191,6 +212,7 @@ pub fn parse_releases(
+                     sha256: sha,
+                     preview,
+                     page: page.clone(),
++                    notes: release_notes(r),
+                 });
+             }
+         }
+@@ -478,7 +500,7 @@ pub fn parse_atom_latest(atom_xml: &str, tag_url_prefix: &str) -> Option<(String
+ 
+ /// Finds the first tag + release URL on the `/releases` HTML listing page.
+ pub fn parse_releases_page_latest(html: &str, tag_url_prefix: &str) -> Option<(String, String)> {
+-    let tag_re = Regex::new(r#"/zheznanohana/nekodrop/releases/tag/(v?\d+(?:\.\d+){1,3})""#).ok()?;
++    let tag_re = Regex::new(r#"/HakunaMatata-CN/qingdrop-releases/releases/tag/(v?\d+(?:\.\d+){1,3})""#).ok()?;
+     let caps = tag_re.captures(html)?;
+     let tag = caps[1].to_string();
+     let url = format!("{tag_url_prefix}{tag}");
+@@ -528,7 +550,7 @@ pub fn default_update_cache_path() -> PathBuf {
+     let base = std::env::var_os("LOCALAPPDATA")
+         .map(PathBuf::from)
+         .unwrap_or_else(std::env::temp_dir);
+-    base.join("nekodrop").join("update-cache.json")
++    base.join("QingDrop").join("update-cache.json")
+ }
+ 
+ fn read_cache(path: &Path) -> (Option<String>, Option<String>) {
+@@ -598,7 +620,7 @@ fn parse_releases_with_prefix(
+         };
+         for a in assets {
+             let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+-            if !name.starts_with("nekodrop-") || !name.ends_with("-setup.exe") {
++            if name != format!("QingDrop_Windows_{ver}.exe").as_str() {
+                 continue;
+             }
+             let digest = a.get("digest").and_then(|v| v.as_str()).unwrap_or("");
+@@ -613,7 +635,7 @@ fn parse_releases_with_prefix(
+                 .get("browser_download_url")
+                 .and_then(|v| v.as_str())
+                 .unwrap_or("");
+-            if !url.starts_with(download_prefix) {
++            if url != format!("{}{tag}/{name}", download_prefix).as_str() {
+                 continue;
+             }
+             if best.as_ref().is_none_or(|b| ver > b.version) {
+@@ -624,6 +646,7 @@ fn parse_releases_with_prefix(
+                     sha256: sha,
+                     preview,
+                     page: page.clone(),
++                    notes: release_notes(r),
+                 });
+             }
+         }
+@@ -661,7 +684,7 @@ pub async fn check_updates_with(
+     cache_path: &Path,
+     endpoints: &UpdateEndpoints,
+ ) -> CheckResult {
+-    let Ok(http) = build_http_client(Duration::from_secs(20), "nekodrop-updater") else {
++    let Ok(http) = build_http_client(Duration::from_secs(20), "qingdrop-updater") else {
+         return CheckResult {
+             status: CheckStatus::Failed,
+             release: None,
+@@ -813,7 +836,8 @@ async fn find_newer_from_web(
+         }
+     }
+ 
+-    if tag.is_none() {
++    // Atom does not reliably identify previews. Stable checks only trust /latest.
++    if tag.is_none() && include_preview {
+         if let Ok(resp) = http.get(&endpoints.releases_atom).send().await {
+             if resp.status().is_success() {
+                 reached = true;
+@@ -887,14 +911,14 @@ async fn find_newer_from_web(
+             {
+                 if resp.status().is_success() {
+                     if let Ok(frag) = resp.text().await {
+-                        sha = digest_from_expanded_assets(&frag, &format!("nekodrop-{ver}-setup.exe"));
++                        sha = digest_from_expanded_assets(&frag, &format!("QingDrop_Windows_{ver}.exe"));
+                     }
+                 }
+             }
+         }
+         if let Some(sha) = sha {
+             let dl_url = format!(
+-                "{}{tag}/nekodrop-{ver}-setup.exe",
++                "{}{tag}/QingDrop_Windows_{ver}.exe",
+                 endpoints.download_url_prefix
+             );
+             return (
+@@ -906,6 +930,7 @@ async fn find_newer_from_web(
+                     sha256: sha,
+                     preview: is_preview,
+                     page: page_url,
++                    notes: String::new(),
+                 }),
+                 None,
+                 None,
+@@ -925,8 +950,8 @@ pub async fn download_verified_installer(
+     progress: Option<&(dyn Fn(DownloadProgress) + Send + Sync)>,
+ ) -> Result<PathBuf, String> {
+     fs::create_dir_all(dest_dir).map_err(|e| format!("create update dir: {e}"))?;
+-    let path = dest_dir.join(format!("nekodrop-{}-setup.exe", release.version));
+-    let http = build_http_client(Duration::from_secs(600), "nekodrop-updater")?;
++    let path = dest_dir.join(format!("QingDrop_Windows_{}.exe", release.version));
++    let http = build_http_client(Duration::from_secs(600), "qingdrop-updater")?;
+     let mut errors = Vec::new();
+ 
+     for attempt in download_sources(&release.url, source) {
+@@ -1119,6 +1144,56 @@ pub fn verify_file_sha256(path: &Path, expected_hex: &str) -> io::Result<bool> {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn qingdrop_picks_each_channel_and_displays_notes() {
++        let item = |v: &str, preview: bool, draft: bool| {
++            let name = format!("QingDrop_Windows_{v}.exe");
++            serde_json::json!({
++                "tag_name": format!("v{v}"), "draft": draft, "prerelease": preview,
++                "body": format!("SHA-256: {}\n\n- 改善拖放体验", "a".repeat(64)),
++                "assets": [{"name": name.clone(), "digest": format!("sha256:{}", "a".repeat(64)),
++                    "browser_download_url": format!("{DOWNLOAD_URL_PREFIX}v{v}/{name}")}]
++            })
++        };
++        let data = serde_json::json!([item("3.9.0",false,true),item("3.7.2",true,false),
++            item("3.6.5",false,false)]).to_string();
++        for preview in [true,false] {
++            let current = NumericVersion::parse("3.6.4").unwrap();
++            let r = parse_releases_with_prefix(&data,current,preview,DOWNLOAD_URL_PREFIX)
++                .unwrap().unwrap();
++            assert_eq!(r,parse_releases(&data,current,preview).unwrap().unwrap());
++            assert_eq!(r.tag,if preview {"v3.7.2"} else {"v3.6.5"});
++            assert_eq!(r.notes,"改善拖放体验");
++            assert_eq!(r.preview,preview);
++            assert!(parse_releases(&data,r.version,preview).unwrap().is_none());
++        }
++    }
++
++    #[test]
++    fn qingdrop_requires_own_repo_exact_asset_and_digest() {
++        let current = NumericVersion::parse("3.6.5").unwrap();
++        let name = "QingDrop_Windows_3.6.6.exe";
++        let expected = format!("{DOWNLOAD_URL_PREFIX}v3.6.6/{name}");
++        let digest = format!("sha256:{}", "a".repeat(64));
++        let check = |file: &str, url: &str, hash: &str, accept: bool| {
++            let data = serde_json::json!([{
++                "tag_name": "v3.6.6",
++                "assets": [{"name": file, "browser_download_url": url, "digest": hash}]
++            }]).to_string();
++            assert_eq!(parse_releases(&data, current, false).unwrap().is_some(), accept);
++            assert_eq!(parse_releases_with_prefix(&data, current, false,
++                       DOWNLOAD_URL_PREFIX).unwrap().is_some(), accept);
++        };
++        check(name, &expected, &digest, true);
++        check(name, &expected, "", false);
++        check(name, &expected, "sha256:00", false);
++        check(name, &expected.replace("v3.6.6/", "v3.6.7/"), &digest, false);
++        check(name, &format!("https://github.com/other/project/releases/download/v3.6.6/{name}"), &digest, false);
++        check("other-3.6.6-setup.exe", &expected, &digest, false);
++        let html = r#"<a href="/HakunaMatata-CN/qingdrop-releases/releases/tag/v3.6.6">test</a>"#;
++        assert_eq!(parse_releases_page_latest(html, TAG_URL_PREFIX).unwrap().0, "v3.6.6");
++    }
++
+     #[test]
+     fn numeric_version_rejects_alpha_and_compares_correctly() {
+         assert!(NumericVersion::parse("v3.0.2-alpha").is_none());
+@@ -1141,33 +1216,33 @@ mod tests {
+                 "tag_name": "v3.0.2-alpha",
+                 "draft": false,
+                 "prerelease": true,
+-                "html_url": "https://github.com/zheznanohana/nekodrop/releases/tag/v3.0.2-alpha",
++                "html_url": "https://github.com/HakunaMatata-CN/qingdrop-releases/releases/tag/v3.0.2-alpha",
+                 "assets": [{
+-                    "name": "nekodrop-3.0.2-alpha-setup.exe",
++                    "name": "QingDrop_Windows_3.0.2-alpha.exe",
+                     "digest": format!("sha256:{sha}"),
+-                    "browser_download_url": "https://github.com/zheznanohana/nekodrop/releases/download/v3.0.2-alpha/nekodrop-3.0.2-alpha-setup.exe"
++                    "browser_download_url": "https://github.com/HakunaMatata-CN/qingdrop-releases/releases/download/v3.0.2-alpha/QingDrop_Windows_3.0.2-alpha.exe"
+                 }]
+             },
+             {
+                 "tag_name": "v3.0.3",
+                 "draft": false,
+                 "prerelease": true,
+-                "html_url": "https://github.com/zheznanohana/nekodrop/releases/tag/v3.0.3",
++                "html_url": "https://github.com/HakunaMatata-CN/qingdrop-releases/releases/tag/v3.0.3",
+                 "assets": [{
+-                    "name": "nekodrop-3.0.3-setup.exe",
++                    "name": "QingDrop_Windows_3.0.3.exe",
+                     "digest": format!("sha256:{sha}"),
+-                    "browser_download_url": "https://github.com/zheznanohana/nekodrop/releases/download/v3.0.3/nekodrop-3.0.3-setup.exe"
++                    "browser_download_url": "https://github.com/HakunaMatata-CN/qingdrop-releases/releases/download/v3.0.3/QingDrop_Windows_3.0.3.exe"
+                 }]
+             },
+             {
+                 "tag_name": "v3.0.2",
+                 "draft": false,
+                 "prerelease": false,
+-                "html_url": "https://github.com/zheznanohana/nekodrop/releases/tag/v3.0.2",
++                "html_url": "https://github.com/HakunaMatata-CN/qingdrop-releases/releases/tag/v3.0.2",
+                 "assets": [{
+-                    "name": "nekodrop-3.0.2-setup.exe",
++                    "name": "QingDrop_Windows_3.0.2.exe",
+                     "digest": format!("sha256:{sha}"),
+-                    "browser_download_url": "https://github.com/zheznanohana/nekodrop/releases/download/v3.0.2/nekodrop-3.0.2-setup.exe"
++                    "browser_download_url": "https://github.com/HakunaMatata-CN/qingdrop-releases/releases/download/v3.0.2/QingDrop_Windows_3.0.2.exe"
+                 }]
+             }
+         ])
+@@ -1203,23 +1278,23 @@ mod tests {
+ 
+     #[test]
+     fn strip_xml_control_chars_and_expanded_assets_digest() {
+-        let dirty = "<feed>\u{0001}<link href=\"https://github.com/zheznanohana/nekodrop/releases/tag/v3.2.4\"/></feed>";
++        let dirty = "<feed>\u{0001}<link href=\"https://github.com/HakunaMatata-CN/qingdrop-releases/releases/tag/v3.2.4\"/></feed>";
+         let clean = strip_invalid_xml_chars(dirty);
+         assert!(!clean.contains('\u{0001}'));
+         assert_eq!(
+             parse_atom_latest(dirty, TAG_URL_PREFIX),
+             Some((
+                 "v3.2.4".into(),
+-                "https://github.com/zheznanohana/nekodrop/releases/tag/v3.2.4".into()
++                "https://github.com/HakunaMatata-CN/qingdrop-releases/releases/tag/v3.2.4".into()
+             ))
+         );
+ 
+         let sha = "b".repeat(64);
+         let html = format!(
+-            r#"<ul><li><a href="/zheznanohana/nekodrop/releases/download/v3.2.4/nekodrop-3.2.4-setup.exe">setup</a><span>sha256:{sha}</span></li></ul>"#
++            r#"<ul><li><a href="/HakunaMatata-CN/qingdrop-releases/releases/download/v3.2.4/QingDrop_Windows_3.2.4.exe">setup</a><span>sha256:{sha}</span></li></ul>"#
+         );
+         assert_eq!(
+-            digest_from_expanded_assets(&html, "nekodrop-3.2.4-setup.exe"),
++            digest_from_expanded_assets(&html, "QingDrop_Windows_3.2.4.exe"),
+             Some(sha)
+         );
+     }
+@@ -1241,9 +1316,9 @@ mod tests {
+             "prerelease": false,
+             "html_url": format!("{base}/releases/tag/v3.9.9"),
+             "assets": [{
+-                "name": "nekodrop-3.9.9-setup.exe",
++                "name": "QingDrop_Windows_3.9.9.exe",
+                 "digest": format!("sha256:{sha}"),
+-                "browser_download_url": format!("{base}/releases/download/v3.9.9/nekodrop-3.9.9-setup.exe")
++                "browser_download_url": format!("{base}/releases/download/v3.9.9/QingDrop_Windows_3.9.9.exe")
+             }]
+         }])
+         .to_string();
+@@ -1271,7 +1346,7 @@ mod tests {
+                         );
+                         let _ = sock.write_all(resp.as_bytes()).await;
+                     }
+-                } else if first.contains("nekodrop-3.9.9-setup.exe") {
++                } else if first.contains("QingDrop_Windows_3.9.9.exe") {
+                     let hdr = format!(
+                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                         srv_bytes.len()
+diff --git a/rust/crates/nekodrop-core/src/xiaomi_account.rs b/rust/crates/nekodrop-core/src/xiaomi_account.rs
+index 9da5bffa4ad758c4e178316c1d7b956d1cd64777..5eb87f1b7c2b6b5d44978692ee46672653685089 100644
+--- a/rust/crates/nekodrop-core/src/xiaomi_account.rs
++++ b/rust/crates/nekodrop-core/src/xiaomi_account.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! Xiaomi MiConnect account identity & Lyra certificate manager
+ //! (`app/NekoDrop.Core/Protocols/xiaomi/XiaomiLyraIdentity.cs`).
+@@ -385,7 +386,7 @@ impl XiaomiLyraQrLogin {
+     }
+ }
+ 
+-/// Manages `%LocalAppData%\nekodrop\xiaomi-account*` credentials and Lyra certificates.
++/// Manages `%LocalAppData%\QingDrop\xiaomi-account*` credentials and Lyra certificates.
+ pub struct XiaomiLyraAccountManager;
+ 
+ impl XiaomiLyraAccountManager {
+@@ -393,7 +394,7 @@ impl XiaomiLyraAccountManager {
+         let base = std::env::var_os("LOCALAPPDATA")
+             .map(PathBuf::from)
+             .unwrap_or_else(std::env::temp_dir);
+-        base.join("nekodrop").join("xiaomi-account")
++        base.join("QingDrop").join("xiaomi-account")
+     }
+ 
+     pub fn receive_account_directory() -> PathBuf {
+diff --git a/rust/crates/nekodrop-desktop/src/desktop.rs b/rust/crates/nekodrop-desktop/src/desktop.rs
+index 06b7211aac9d7ac4d0e682ab841fa6bd0eb17c04..a0002a036a0295858d1c9cc5515bc0a56c5c4867 100644
+--- a/rust/crates/nekodrop-desktop/src/desktop.rs
++++ b/rust/crates/nekodrop-desktop/src/desktop.rs
+@@ -1,3 +1,4 @@
++// QingDrop, modified 2026-12-27 for isolated Windows notification links. See GPUI.md.
+ use nekodrop_core::{l10n::L, runtime::CoreRuntime};
+ use nekodrop_win_shell::{clipboard, single_instance::*};
+ use serde_json::{json, Value};
+@@ -313,7 +314,7 @@ fn activate(app: &AppHandle, args: Vec<String>) {
+     }
+     if let Some(uri) = args
+         .first()
+-        .filter(|s| s.starts_with("nekodrop:"))
++        .filter(|s| s.starts_with("qingdrop:"))
+         .and_then(|s| tauri::Url::parse(s).ok())
+     {
+         let params: HashMap<_, _> = uri.query_pairs().into_owned().collect();
+diff --git a/rust/crates/nekodrop-desktop/src/desktop/notifications.rs b/rust/crates/nekodrop-desktop/src/desktop/notifications.rs
+index afc0d5d50129170d4fad44212ca259d6f71e3c8f..029bad12e11d17dd26673127290f8bcce97ab062 100644
+--- a/rust/crates/nekodrop-desktop/src/desktop/notifications.rs
++++ b/rust/crates/nekodrop-desktop/src/desktop/notifications.rs
+@@ -1,3 +1,5 @@
++// QingDrop, modified 2026-12-27 for isolated Windows notification links. See GPUI.md.
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! Transfer notification policy. Keep activation IDs tied to the saved record,
+ //! never to a URL or file name supplied by the external protocol handler.
+@@ -55,7 +57,7 @@ pub(super) fn icon(protocol: &str, msg: &Value) -> Option<PathBuf> {
+         return None;
+     }
+     let path = PathBuf::from(msg["icon"].as_str()?);
+-    if path.parent()? != std::env::temp_dir().join("nekodrop-previews")
++    if path.parent()? != std::env::temp_dir().join("qingdrop-previews")
+         || !path.file_name()?.to_str()?.starts_with("ask-")
+         || path.is_symlink()
+         || path.metadata().ok()?.len() > preview::MAX_PREVIEW_BYTES as u64
+@@ -247,8 +249,8 @@ mod tests {
+             "%20%23.jpg",
+             "A &amp; B",
+             "b23.tv/example",
+-            "nekodrop:openurl?id=row",
+-            "nekodrop:copy?id=row",
++            "qingdrop:openurl?id=row",
++            "qingdrop:copy?id=row",
+         ] {
+             assert!(xml.contains(value), "{xml}");
+         }
+@@ -258,7 +260,7 @@ mod tests {
+             dir.path().into(),
+             LinkPreview::default(),
+         ));
+-        assert!(fallback.contains("https://b23.tv/example") && fallback.contains("openurl?id=row"));
++        assert!(fallback.contains("https://b23.tv/example") && fallback.contains("qingdrop:openurl?id=row"));
+         std::fs::write(&path, "[InternetShortcut]\nURL=file:///C:/secret").unwrap();
+         assert!(link(&msg, &row.paths, true).is_empty());
+     }
+@@ -285,8 +287,8 @@ mod tests {
+             build_toast_xml(&payload(&row, "offer".into(), dir.path().into(), preview));
+         assert!(
+             xml.contains("placement=\"hero\"")
+-                && xml.contains("copy?id=row")
+-                && xml.contains("folder?path=")
++                && xml.contains("qingdrop:copy?id=row")
++                && xml.contains("qingdrop:folder?path=")
+         );
+         assert!(!xml.contains("openurl"));
+         row.paths.pop();
+diff --git a/rust/crates/nekodrop-desktop/src/desktop/selftests.rs b/rust/crates/nekodrop-desktop/src/desktop/selftests.rs
+index 0f988454516437f0a0e18f50956265f1e05fc2c0..96a88455e38942c6919aa374a93e83f64b366b08 100644
+--- a/rust/crates/nekodrop-desktop/src/desktop/selftests.rs
++++ b/rust/crates/nekodrop-desktop/src/desktop/selftests.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ //! These are executable checks, not a list of test names lifted from a build log.
+ //! Do not start a service, open the user's settings or replace their clipboard here.
+ use super::*;
+@@ -50,7 +51,8 @@ macro_rules! check {
+ }
+ fn worker(protocol: &str) -> Test {
+     let path = std::env::current_exe()?.with_file_name(format!("nekodrop-{protocol}.exe"));
+-    let engine=path.with_file_name("nekodrop-engine.exe");
++    let private = path.with_file_name("qingdrop-engine.exe");
++    let engine = if private.is_file() { private } else { path.with_file_name("nekodrop-engine.exe") };
+     let mut cmd=if !path.is_file() && engine.is_file() && matches!(protocol,"airdrop"|"localsend"|"mta"|"xiaomi"|"quickshare"){
+         let mut cmd=Command::new(engine);cmd.arg(protocol);cmd
+     }else{Command::new(path)};
+diff --git a/rust/crates/nekodrop-flclash-link/src/lib.rs b/rust/crates/nekodrop-flclash-link/src/lib.rs
+index 3e46cd283f71d106c79f195a6d197b89a14ad999..6202840d8748d723175a9315b33fbbc01cf80939 100644
+--- a/rust/crates/nekodrop-flclash-link/src/lib.rs
++++ b/rust/crates/nekodrop-flclash-link/src/lib.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! Rust implementation of `nekodrop-flclash-link`, shared by standalone
+ //! `nekodrop-flclash-link` and the unified `nekodrop-engine` multi-call binary.
+@@ -112,13 +113,15 @@ impl ManagedTarget {
+ }
+ 
+ /// Picks the best executable to register in HKCU Run: if running inside
+-/// `nekodrop-engine.exe` and a GUI-subsystem `nekodrop-flclash-link.exe` shim
++/// a unified engine and a GUI-subsystem `nekodrop-flclash-link.exe` shim
+ /// sits beside it, register that shim so sign-in never flashes a console window.
+ fn autorun_target(current_exe: &std::path::Path) -> PathBuf {
+     let is_engine = current_exe
+         .file_stem()
+         .and_then(|s| s.to_str())
+-        .is_some_and(|s| s.eq_ignore_ascii_case("nekodrop-engine"));
++        .is_some_and(|s| {
++            s.eq_ignore_ascii_case("qingdrop-engine") || s.eq_ignore_ascii_case("nekodrop-engine")
++        });
+     if is_engine {
+         if let Some(parent) = current_exe.parent() {
+             let shim = parent.join("nekodrop-flclash-link.exe");
+diff --git a/rust/crates/nekodrop-flclash-link/src/link_store.rs b/rust/crates/nekodrop-flclash-link/src/link_store.rs
+index aee79a590b1b3e10692c74cec5a01b84d361641d..49bfdb2122780f0ce02b4ced3fff90ea9a9bf25f 100644
+--- a/rust/crates/nekodrop-flclash-link/src/link_store.rs
++++ b/rust/crates/nekodrop-flclash-link/src/link_store.rs
+@@ -1,5 +1,6 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+-//! Persistent lease and status storage for `nekodrop-flclash-link` (`%LocalAppData%\nekodrop\flclash-link`).
++//! Persistent lease and status storage for `nekodrop-flclash-link` (`%LocalAppData%\QingDrop\flclash-link`).
+ 
+ use serde::{Deserialize, Serialize};
+ use std::io;
+@@ -39,7 +40,7 @@ impl LinkStore {
+         let base = std::env::var_os("LOCALAPPDATA")
+             .map(PathBuf::from)
+             .unwrap_or_else(std::env::temp_dir);
+-        base.join("nekodrop").join("flclash-link")
++        base.join("QingDrop").join("flclash-link")
+     }
+ 
+     pub fn new(dir: impl Into<PathBuf>, lease_file: &str, status_file: &str) -> Self {
+diff --git a/rust/crates/nekodrop-flclash-shim/src/main.rs b/rust/crates/nekodrop-flclash-shim/src/main.rs
+index 80b96cd2945361ed431e17f86a5b8c8009a3d6d9..0675b1b48236162f4dd98fd7b22e8fe220534380 100644
+--- a/rust/crates/nekodrop-flclash-shim/src/main.rs
++++ b/rust/crates/nekodrop-flclash-shim/src/main.rs
+@@ -1,10 +1,11 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! Minimal GUI-subsystem launcher staged as `nekodrop-flclash-link.exe`.
+ //!
+ //! Because `HKCU\...\Run` starts the Clash TUN watcher at Windows sign-in,
+ //! a console-subsystem binary would briefly flash a terminal window. This
+ //! zero-dependency shim uses `windows_subsystem = "windows"` and launches the
+-//! sibling `nekodrop-engine.exe flclash-link ...` with `CREATE_NO_WINDOW`.
++//! sibling `qingdrop-engine.exe flclash-link ...` with `CREATE_NO_WINDOW`.
+ 
+ #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+ 
+@@ -23,7 +24,8 @@ fn main() -> ExitCode {
+     let Some(dir) = exe.parent() else {
+         return ExitCode::FAILURE;
+     };
+-    let engine = dir.join("nekodrop-engine.exe");
++    let private = dir.join("qingdrop-engine.exe");
++    let engine = if private.is_file() { private } else { dir.join("nekodrop-engine.exe") };
+     let mut cmd = Command::new(&engine);
+     cmd.arg("flclash-link").args(&args);
+     #[cfg(windows)]
+diff --git a/rust/crates/nekodrop-gpui/build.rs b/rust/crates/nekodrop-gpui/build.rs
+index 54a7f41d37b31da346da8c7a26bfb3f6ae85d8d9..9e71bdcf4ee249f581d738a5df70eee84bdb1e5f 100644
+--- a/rust/crates/nekodrop-gpui/build.rs
++++ b/rust/crates/nekodrop-gpui/build.rs
+@@ -1,3 +1,5 @@
++// QingDrop, modified 2026-12-27 for separate Windows registration and startup. See GPUI.md.
++// QingDrop: modified 2026-12-26 for Windows UI and distribution. See GPUI.md.
+ fn main() {
+     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+         const ICON: &str = "../../../app/assets/nekodrop.ico";
+@@ -15,9 +17,9 @@ fn main() {
+         use tauri_winres::{VersionInfo, WindowsResource};
+         WindowsResource::new()
+             .set_icon(ICON)
+-            .set("ProductName", "nekodrop")
+-            .set("FileDescription", "nekodrop")
+-            .set("OriginalFilename", "nekodrop.exe")
++            .set("ProductName", "轻传 QingDrop")
++            .set("FileDescription", "轻传 QingDrop")
++            .set("OriginalFilename", "nekodrop-gpui.exe")
+             .set("FileVersion", version)
+             .set("ProductVersion", version)
+             .set_version_info(VersionInfo::FILEVERSION, numeric)
+diff --git a/rust/crates/nekodrop-gpui/src/about.rs b/rust/crates/nekodrop-gpui/src/about.rs
+index 4a427b4ea32821249d9ea2678b8bb4c3a4656475..f983013f37e1ef2b581d30c82fc40e1bfed03a51 100644
+--- a/rust/crates/nekodrop-gpui/src/about.rs
++++ b/rust/crates/nekodrop-gpui/src/about.rs
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0-only
++// QingDrop UI, modified 2026-12-26. Display changes only. GPUI exception: docs/GPUI.md.
+ //! Native About page. The update controls remain in the normal settings draft.
+ use super::*;
+ use std::sync::Arc;
+@@ -141,7 +142,7 @@ pub(super) fn download_logo(
+             }
+         }).absolute().size_full());
+     }
+-    tile.child(img(art.cat.clone()).size_full())
++    tile.child(qingdrop_logo(0., 0., w).opacity(if level >= 1. { 1. } else { 0.66 }))
+ }
+ 
+ #[::core::prelude::v1::test]
+@@ -171,7 +172,8 @@ fn project(art: &Art, github: bool, cx: &mut Context<Ui>) -> Div {
+             [
+                 ("about.issues", "/issues"),
+                 ("about.talk", "/discussions"),
+-                ("about.release", "/releases"),
++                // QingDrop 2026-12-26: link to this distribution.
++                ("about.release", nekodrop_core::updater::RELEASES_PAGE),
+             ],
+         )
+     } else {
+@@ -181,7 +183,7 @@ fn project(art: &Art, github: bool, cx: &mut Context<Ui>) -> Div {
+             "nekodrop.studiozhe.com",
+             SITE,
+             [
+-                ("about.download", "/releases/latest"),
++                ("about.download", nekodrop_core::updater::RELEASES_LATEST),
+                 ("", "/wiki"),
+                 ("about.history", "/blob/main/CHANGELOG.md"),
+             ],
+@@ -230,6 +232,10 @@ impl Ui {
+     pub(super) fn about_header(&self, root: Div, top: &mut f32, win: &Window, cx: &mut Context<Self>) -> Div {
+         let art = Art::current();
+         let release = self.state.update_tag.clone();
++        let notes_page = match &release {
++            Some(tag) => format!("{}{tag}", nekodrop_core::updater::TAG_URL_PREFIX),
++            None => nekodrop_core::updater::RELEASES_PAGE.to_owned(),
++        };
+         let status = if self.state.update_status.is_empty() {
+             "Windows 10 / 11  ·  x64".into()
+         } else {
+@@ -268,28 +274,37 @@ impl Ui {
+             (download_logo(16., 19., 50., d, self.still, win),
+              button(80., h - 49., w, 32., L::t("update.now"), true).opacity(0.5).into_any_element())
+         } else {
+-            (art.logo(16., 19., 50., false),
++            (qingdrop_logo(16., 19., 50.),
+              click(button(80., h - 49., w, 32., title, true), 930, cx,
+-                move |s, _, _| s.dispatch(live::Action::Update(release.clone()))).into_any_element())
++                move |s, _, _| {
++                    if !s.prefs.busy { s.dispatch(live::Action::Update(release.clone())); }
++                }).into_any_element())
+         };
+         head = head
+             .child(logo)
+-            .child(strong(txt(80., 29., 102., "nekodrop", 19., INK)))
+-            .child(txt(184., 31., 140., nekodrop_core::APP_VERSION, 12., SUB))
++            .child(strong(txt(80., 29., 48., "轻传", 19., INK)))
++            .child(txt(128., 31., 80., nekodrop_core::APP_VERSION, 12., SUB))
++            .child(txt(212., 31., 210., if L::code() == "zh" { "基于 NekoDrop · 非官方界面版" } else { "Based on NekoDrop · Unofficial" }, 11., SUB))
+             .child(forms::note(80., 47., 280., detail, status))
+             .child(action)
+-            .child(link(
++            .child(click(
+                 button(88. + w, h - 49., b, 32., notes, false),
+-                926_001,
+-                "/blob/main/CHANGELOG.md",
+-                cx,
++                926_001, cx, move |_, _, cx| cx.open_url(&notes_page),
+             ));
+         *top += h + forms::GAP;
++        let mut root = root.child(head);
++        if self.state.update_tag.is_some() && !self.state.update_notes.is_empty() {
++            let text = forms::wrap_hint(cx, self.state.update_notes.clone(), 488.);
++            let detail = forms::height(cx, &text, 488.);
++            root = root.child(forms::surface(*top, detail + 24.).overflow_hidden()
++                .child(forms::note(16., 12., 488., detail, text)));
++            *top += detail + 24. + forms::GAP;
++        }
+         let cards = at(0., *top, forms::WIDTH, 96.)
+             .child(project(&art, false, cx))
+             .child(project(&art, true, cx));
+         *top += 96. + forms::GAP;
+-        root.child(head).child(cards)
++        root.child(cards)
+     }
+ 
+     pub(super) fn update_heading(&self, cx: &mut Context<Self>) -> forms::Group {
+@@ -299,23 +314,10 @@ impl Ui {
+         } else {
+             "\u{e70d}"
+         };
+-        let mut row = at(16., 0., 520., 48.)
++        let row = at(16., 0., 520., 48.)
+             .child(icon(24., 24., "\u{e713}", 15., SUB))
+             .child(strong(txt(42., 24., 164., L::t("about.updates"), 13., INK)))
+             .child(icon(496., 24., arrow, 11., SUB));
+-        if !self.prefs.updates_expanded {
+-            let mut end = 474.;
+-            for (i, key) in [(8, "set.previewUpdates"), (7, "set.checkUpdates")] {
+-                if self.options.get(i) == Some(&true) {
+-                    let t = L::t(key);
+-                    let w = pages::measure_text(cx, &t, 11., FontWeight::NORMAL).ceil() + 3.;
+-                    if end - w >= 200. {
+-                        row = row.child(txt(end - w, 24., w, t, 11., SUB));
+-                        end -= w + 12.;
+-                    }
+-                }
+-            }
+-        }
+         checks.append(
+             48.,
+             click(row, 926_040, cx, |s, _, _| s.prefs.updates_expanded ^= true),
+diff --git a/rust/crates/nekodrop-gpui/src/client.rs b/rust/crates/nekodrop-gpui/src/client.rs
+index 6ea041a8153a7a50dfe68e3aa17a2f94a7fe2a4f..43b228e8b0cab256f35a31cfa77fa2d9d7e75fee 100644
+--- a/rust/crates/nekodrop-gpui/src/client.rs
++++ b/rust/crates/nekodrop-gpui/src/client.rs
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0-only
++// QingDrop, 2026-12-27. Keep the independent settings window in sync with the receive panel.
+ use super::*;
+ use nekodrop_core::l10n::L;
+ use live::{Action, Snapshot};
+@@ -107,6 +108,38 @@ impl Ui {
+             self.contacts = state.contacts;
+             self.folder = state.folder.clone();
+             self.options = state.options.clone();
++        } else if self.desk.control {
++            // Save compares the draft with the newest snapshot. Follow external
++            // changes only for fields the user has not edited in this window.
++            // Enabling drag-to-send from the panel must also update an open
++            // module list, without resetting unrelated draft selections.
++            if !self.state.available.contains(&"dragfloat") && state.available.contains(&"dragfloat") {
++                if let Some(list) = self.prefs.installed["modules"].as_array_mut() {
++                    if !list.iter().any(|id| id == "dragfloat") {
++                        list.push(json!("dragfloat"));
++                    }
++                }
++                if let Some(pending) = self.prefs.shop.pending.as_mut() {
++                    if !pending.iter().any(|id| id == "dragfloat") {
++                        pending.push("dragfloat".into());
++                    }
++                }
++            }
++            if self.folder == self.state.folder && self.folder != state.folder {
++                self.folder.clone_from(&state.folder);
++            }
++            if self.sort == self.state.sort {
++                self.sort = state.sort;
++            }
++            if self.contacts == self.state.contacts {
++                self.contacts = state.contacts;
++            }
++            self.options.resize(state.options.len(), false);
++            for (i, (draft, &next)) in self.options.iter_mut().zip(&state.options).enumerate() {
++                if self.state.options.get(i).is_none_or(|old| *draft == *old) {
++                    *draft = next;
++                }
++            }
+         }
+         if !Arc::ptr_eq(&self.state.history, &state.history) {
+             self.records = state
+@@ -327,3 +360,60 @@ impl Ui {
+         ))
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::{Snapshot, Ui};
++
++    #[::core::prelude::v1::test]
++    fn independent_settings_follow_receive_changes_per_field() {
++        let mut editor = Ui::new(&["qa".into(), "--settings".into()]);
++        editor.desk.control = true;
++        editor.apply(Snapshot {
++            version: 1,
++            folder: "old".into(),
++            options: vec![true, true, false],
++            ..Default::default()
++        });
++        editor.options[2] = true; // Unsaved Quick Share change.
++        editor.apply(Snapshot {
++            version: 2,
++            folder: "received".into(),
++            sort: true,
++            contacts: true,
++            options: vec![false, false, false, true],
++            ..Default::default()
++        });
++        assert_eq!(editor.folder, editor.state.folder);
++        assert!(editor.sort && editor.contacts);
++        assert_eq!(editor.options, vec![false, false, true, true]);
++        assert!(!editor.state.options[2]);
++
++        editor.folder = "draft".into();
++        editor.sort = false;
++        editor.contacts = false;
++        editor.apply(Snapshot {
++            version: 3,
++            folder: "another".into(),
++            options: vec![false, true, false],
++            ..editor.state.clone()
++        });
++        assert_eq!(editor.folder, "draft");
++        assert!(!editor.sort && !editor.contacts);
++        assert_eq!(editor.options, vec![false, true, true]);
++        assert_eq!(editor.state.folder, "another");
++    }
++
++    #[::core::prelude::v1::test]
++    fn other_settings_editors_keep_their_existing_drafts() {
++        let mut editor = Ui::new(&["qa".into(), "--settings".into()]);
++        editor.apply(Snapshot {
++            version: 1, folder: "before".into(), options: vec![true], ..Default::default()
++        });
++        editor.apply(Snapshot {
++            version: 2, folder: "after".into(), options: vec![false], ..Default::default()
++        });
++        assert_eq!(editor.folder, "before");
++        assert_eq!(editor.options, vec![true]);
++    }
++}
+diff --git a/rust/crates/nekodrop-gpui/src/live.rs b/rust/crates/nekodrop-gpui/src/live.rs
+index 56ea41f36cfedb6029a4c14b4c61714d168387ae..36901001427a4d05daaceecdf6b9934879af606e 100644
+--- a/rust/crates/nekodrop-gpui/src/live.rs
++++ b/rust/crates/nekodrop-gpui/src/live.rs
+@@ -38,9 +38,49 @@ mod catalog {
+ }
+ use nekodrop_core::modules::{Modules, load_enabled_modules};
+ use nekodrop_core::updater;
+-use nekodrop_win_platform::uac;
+ use std::path::Path;
+-include!("../../nekodrop-desktop/src/desktop/launch_update.rs");
++
++// The QingDrop installer checks AppMutex and never terminates either app.
++// Start this helper only after an explicit update click. It runs as the user,
++// waits for our normal shutdown, verifies the locked bytes, then requests UAC.
++fn launch_update(path: &Path, sha: &str, delete_after: bool, show: bool) -> Result<(), String> {
++    use std::os::windows::process::CommandExt;
++    let system = std::env::var_os("SystemRoot").ok_or_else(|| "SystemRoot".to_owned())?;
++    let powershell = Path::new(&system).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
++    const INSTALL: &str = r#"
++$ErrorActionPreference = 'Stop'
++$owner = Get-Process -Id ([int]$env:QD_OWNER) -ErrorAction SilentlyContinue
++if ($owner -and !$owner.WaitForExit(60000)) { exit 2 }
++$file = $env:QD_INSTALLER
++try {
++    $stream = [IO.File]::OpenRead($file)
++    try {
++        if ((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash -ine $env:QD_HASH) { throw 'SHA-256 mismatch' }
++        $setup = Start-Process -FilePath $file -ArgumentList '/SILENT','/NORESTART' -Verb RunAs -Wait -PassThru
++    } finally { $stream.Dispose() }
++    if ($setup.ExitCode -ne 0) { throw ('Setup failed (' + $setup.ExitCode + ')') }
++    if ($env:QD_DELETE -eq '1') { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
++} catch {
++    Add-Type -AssemblyName System.Windows.Forms
++    [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'QingDrop')
++}
++if (Test-Path -LiteralPath $env:QD_APP) {
++    if ($env:QD_SHOW -eq '1') { Start-Process -FilePath $env:QD_APP }
++    else { Start-Process -FilePath $env:QD_APP -ArgumentList '--background' }
++}
++"#;
++    std::process::Command::new(powershell)
++        .args(["-NoProfile", "-NonInteractive", "-Command", INSTALL])
++        .env("QD_OWNER", std::process::id().to_string())
++        .env("QD_INSTALLER", path)
++        .env("QD_HASH", sha)
++        .env("QD_DELETE", if delete_after { "1" } else { "0" })
++        .env("QD_SHOW", if show { "1" } else { "0" })
++        .env("QD_APP", std::env::current_exe().map_err(err)?)
++        .creation_flags(0x08000000)
++        .spawn().map_err(err)?;
++    Ok(())
++}
+ type Reply = Result<Value, String>;
+ fn err(e: impl std::fmt::Display) -> String {
+     e.to_string()
+@@ -127,6 +167,8 @@ pub struct Snapshot {
+     pub update_status: String,
+     pub download: Option<crate::motion::Download>,
+     pub update_tag: Option<String>,
++    pub update_notes: String,
++    pub exit_for_update: bool,
+     pub saved: u64,
+ }
+ impl Desktop {
+@@ -1036,9 +1078,10 @@ async fn run(
+     let (results, mut updates) = mpsc::unbounded_channel::<Input>();
+     let mut pending: Option<updater::Release> = None;
+     let mut updating = false;
++    let mut checked_preview = settings.preview_updates;
+     let mut timer = tokio::time::interval_at(
+-        tokio::time::Instant::now() + Duration::from_secs(60),
+-        Duration::from_secs(6 * 3600),
++        tokio::time::Instant::now() + Duration::from_secs(10),
++        Duration::from_secs(3600),
+     );
+     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+     // Separate diagnostic ring. No pipe, permissions, or MCP session is opened.
+@@ -1048,6 +1091,7 @@ async fn run(
+     enum Input {
+         Identity(bool,bool,bool),
+         Updated(String, Option<updater::Release>),
++        Downloaded(updater::Release, Result<std::path::PathBuf, String>),
+         Progress(updater::DownloadProgress),
+         Command(Option<Action>),
+         Frame(Result<Value, tokio::sync::broadcast::error::RecvError>),
+@@ -1097,7 +1141,7 @@ async fn run(
+                  Some(msg)=race_rx.recv()=>Input::Command(Some(Action::Race(msg))),
+                  Some(event)=identity_rx.recv()=>event,
+                  Some(event)=updates.recv()=>event,
+-                 _=timer.tick()=>{if !settings.check_updates||updating||pending.is_some(){continue} Input::Command(Some(Action::BackgroundCheck))},
++                 _=timer.tick()=>{if !settings.check_updates||updating||s.exit_for_update{continue} Input::Command(Some(Action::BackgroundCheck))},
+                  ev=events.recv()=>Input::Frame(ev),
+                  _=tick.tick()=>Input::Tick,
+         Some(sig)=radio.events.recv()=>Input::Radio(sig),
+@@ -1138,13 +1182,43 @@ async fn run(
+                     dirty = true;
+                 }
+             }
++            Input::Downloaded(r, result) => {
++                updating = false;
++                dirty = true;
++                s.download = None;
++                if r.preview && !settings.preview_updates {
++                    s.update_status = L::t("update.channelChanged");
++                    if settings.check_updates { timer.reset_immediately(); }
++                    continue;
++                }
++                let result = result.and_then(|path| {
++                    if !tr.finished() {
++                        return Err(if L::code() == "zh" { "请在传输结束后重试" } else { "Finish transfers first" }.to_owned());
++                    }
++                    launch_update(&path, &r.sha256, settings.delete_installer_after_install,
++                                  settings.update_launch == "window")
++                });
++                match result {
++                    Ok(()) => {
++                        s.exit_for_update = true;
++                        s.update_status = L::t("update.installerStarted");
++                    }
++                    Err(e) => {
++                        s.update_status = format!("{}: {e}", L::t("update.failed"));
++                        s.update_tag = Some(r.tag.clone());
++                        pending = Some(r);
++                    }
++                }
++            }
+             Input::Updated(msg, r) => {
+                 updating = false;
+-                if r.is_some() {
+-                    s.download = None;
+-                } else if let Some(download) = &mut s.download {
+-                    download.finished = true;
++                if checked_preview != settings.preview_updates {
++                    s.update_status = L::t("update.channelChanged");
++                    if settings.check_updates { timer.reset_immediately(); }
++                    dirty = true;
++                    continue;
+                 }
++                s.update_notes = r.as_ref().map(|r| r.notes.clone()).unwrap_or_default();
+                 s.update_status = msg;
+                 s.update_preview = r.as_ref().is_some_and(|r| r.preview);
+                 s.update_tag = r.as_ref().map(|r| r.tag.clone());
+@@ -1273,8 +1347,6 @@ async fn run(
+                             s.download = Some(crate::motion::Download::new(tag, std::time::Instant::now()));
+                             let folder = d.core.paths().settings.with_file_name("updates");
+                             let source = settings.update_source.clone();
+-                            let delete = settings.delete_installer_after_install;
+-                            let show = settings.update_launch == "window";
+                             tokio::spawn(async move {
+                                 let result = async {
+                                     let path = updater::download_verified_installer(
+@@ -1288,19 +1360,16 @@ async fn run(
+                                     {
+                                         return Err(L::t("update.verifyFailed"));
+                                     }
+-                                    launch_update(&path, delete, show)
++                                    Ok(path)
+                                 }
+                                 .await;
+-                                let (msg, release) = match result {
+-                                    Ok(()) => (L::t("update.installerStarted"), None),
+-                                    Err(e) => (format!("{}: {e}", L::t("update.failed")), Some(r)),
+-                                };
+-                                let _ = tx.send(Input::Updated(msg, release));
++                                let _ = tx.send(Input::Downloaded(r, result));
+                             });
+                         } else {
+                             s.download = None;
+                             s.update_status = L::t("update.checking");
+                             let preview = settings.preview_updates;
++                            checked_preview = preview;
+                             tokio::spawn(async move {
+                                 let result = updater::check_updates(
+                                     preview,
+@@ -1722,6 +1791,14 @@ async fn run(
+                             tr.cancel_defaults();
+                             s.reload_links(&updated.linked_devices);
+                         }
++                        if (settings.preview_updates != updated.preview_updates
++                            || (!settings.check_updates && updated.check_updates)) && s.download.is_none() {
++                            pending = None;
++                            s.update_tag = None;
++                            s.update_notes.clear();
++                            s.update_status = L::t("update.channelChanged");
++                            if updated.check_updates { timer.reset_immediately(); }
++                        }
+                         settings = updated;
+                         if !settings.xiaomi_share_on {
+                             if let Some(task) = repair.take() { task.abort(); }
+diff --git a/rust/crates/nekodrop-gpui/src/live/mcp.rs b/rust/crates/nekodrop-gpui/src/live/mcp.rs
+index b9da8dc8c6360ab6df42ba20d65a80886c437445..203f663a42e154ef07c4bedbad67f4c809bbe7c4 100644
+--- a/rust/crates/nekodrop-gpui/src/live/mcp.rs
++++ b/rust/crates/nekodrop-gpui/src/live/mcp.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! The desktop actor owns the permission gate. Each connection carries one
+ //! request, never a permission; revocation drops queued calls with the receiver.
+@@ -310,8 +311,8 @@ impl Access {
+                 save_text(&folder, &name, &text).map_err(|_| "report_save_failed")?;
+                 s.mcp.changes += 1;
+                 Ok(json!({"verified":true, "report":text,
+-                    "path":format!(r"%LOCALAPPDATA%\nekodrop\reports\{name}"),
+-                    "open_with":format!(r#"notepad.exe "%LOCALAPPDATA%\nekodrop\reports\{name}""#),
++                    "path":format!(r"%LOCALAPPDATA%\QingDrop\reports\{name}"),
++                    "open_with":format!(r#"notepad.exe "%LOCALAPPDATA%\QingDrop\reports\{name}""#),
+                     "next":"复制 open_with 整行，按 Win+R，粘贴后回车。记事本打开后按 Ctrl+A、Ctrl+C 复制报告。"}))
+             }
+             "repair_discovery" => {
+@@ -678,7 +679,7 @@ pub(super) async fn exercise(
+     assert!(pending["question"].is_string());
+     let brief = parse(call("prepare_feedback",json!({"kind":"group","github_answer":"no"})));
+     let file = parse(call("save_report",json!({})));
+-    assert!(file["path"].as_str().unwrap().starts_with(r"%LOCALAPPDATA%\nekodrop\reports\"));
++    assert!(file["path"].as_str().unwrap().starts_with(r"%LOCALAPPDATA%\QingDrop\reports\"));
+     assert!(file["path"].as_str().unwrap().ends_with(".md"));
+     let report = file["report"].as_str().unwrap();
+     assert!(report.contains("CurrentBuildNumber") && report.contains("本次会话的操作和结果"));
+diff --git a/rust/crates/nekodrop-gpui/src/placement.rs b/rust/crates/nekodrop-gpui/src/placement.rs
+index ce1f88d81c7f79a6fbb11c9193e313c45db6f48b..cefc5d542d93df1f9c342d0b81d1e233ef508059 100644
+--- a/rust/crates/nekodrop-gpui/src/placement.rs
++++ b/rust/crates/nekodrop-gpui/src/placement.rs
+@@ -1,3 +1,4 @@
++// QingDrop 2026-12-27. Independent control panel and Windows navigation. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ use super::*;
+ use nekodrop_win_shell::chrome::{self, PixelRect};
+@@ -118,6 +119,8 @@ pub fn show_main(win: &Window, cx: &mut App) {
+                     if IsWindowVisible(hwnd as _) == 0 {
+                         SendMessageW(hwnd as _, WM_PAINT, 0, 0);
+                     }
++                    use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic,ShowWindow,SW_RESTORE};
++                    if IsIconic(hwnd as _) != 0 { ShowWindow(hwnd as _, SW_RESTORE); }
+                     SetWindowPos(
+                         hwnd as _,
+                         HWND_TOP,
+@@ -321,6 +324,9 @@ fn install(win: &Window, kind: usize) {
+         // Only a user sizing gesture writes geometry. A programmatic page
+         // change, a drag, or a temporary work-area clamp must never save it.
+         let main = kind & MAIN != 0;
++        if msg == windows_sys::Win32::UI::WindowsAndMessaging::WM_DPICHANGED {
++            nekodrop_win_shell::tray::set_window_logo(hwnd, (wp & 0xffff) as u32);
++        }
+         if main
+             && msg == windows_sys::Win32::UI::WindowsAndMessaging::WM_SIZE
+             && MOVING.get() == hwnd
+@@ -420,6 +426,9 @@ fn install(win: &Window, kind: usize) {
+                     }
+                 }
+                 let height = rect.height() as f32 / scale;
++                if kind == 0 && x >= 0. && x < width && y >= 0. && y < height {
++                    return if y < 32. && x < width - 92. { 2 } else { 1 };
++                }
+                 let cap_top = if main {
+                     skin::layout().header_y(height)
+                 } else {
+@@ -455,6 +464,7 @@ fn install(win: &Window, kind: usize) {
+         unsafe {
+             touch::install(hwnd);
+             SetWindowSubclass(hwnd, caption, 0x4e44, kind);
++            nekodrop_win_shell::tray::set_window_logo(hwnd, GetDpiForWindow(hwnd));
+         }
+     }
+ }
+@@ -509,7 +519,7 @@ pub(crate) fn bezier(x: f32, (a, b, c, d): (f32, f32, f32, f32)) -> f32 {
+ impl Ui {
+     pub fn close_panel(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+         self.flush_editor(cx);
+-        if self.page != Main || self.still {
++        if self.page != Main || self.still || self.desk.control {
+             if self.page == Settings {
+                 self.flush_fields(cx);
+             }
+diff --git a/rust/crates/nekodrop-gpui/src/preferences.rs b/rust/crates/nekodrop-gpui/src/preferences.rs
+index 0351132afe42c17430fc41a7e3c5eb0ccb7f2033..d2a57a6d0040d6d880e75d8c206508f973a6fb2e 100644
+--- a/rust/crates/nekodrop-gpui/src/preferences.rs
++++ b/rust/crates/nekodrop-gpui/src/preferences.rs
+@@ -1,4 +1,6 @@
++// QingDrop 2026-12-27. Independent control panel and Windows navigation. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
++// QingDrop: modified 2026-12-26 for the relay diagram label. See GPUI.md.
+ use super::*;
+ use nekodrop_core::l10n::L;
+ use nekodrop_core::relay::{Relay, RelayEnd, RelayRule};
+@@ -9,7 +11,7 @@ pub(super) const PLUS_OPTION: usize = 14;
+ pub(super) const MTA_V1_OPTION: usize = 15;
+ pub(super) const PLUS_NO_FALLBACK_OPTION: usize = 16;
+ pub(super) const PLUS_APP_PASSWORD_OPTION: usize = 17;
+-const KEYS: [&str; PLUS_APP_PASSWORD_OPTION + 1] = [
++pub(super) const KEYS: [&str; PLUS_APP_PASSWORD_OPTION + 1] = [
+     "Discoverable",
+     "LocalSendOn",
+     "QuickShareOn",
+@@ -253,7 +255,7 @@ impl Ui {
+             move |s, w, cx| {
+                 if matches!(
+                     index,
+-                    PLUS_OPTION | PLUS_NO_FALLBACK_OPTION | PLUS_APP_PASSWORD_OPTION
++                    7 | 8 | PLUS_OPTION | PLUS_NO_FALLBACK_OPTION | PLUS_APP_PASSWORD_OPTION
+                 ) {
+                     s.apply_immediate_option(index, w, cx);
+                 } else if let Some(v) = s.options.get_mut(index) {
+@@ -263,6 +265,7 @@ impl Ui {
+         )
+     }
+ 
++    // Update channel changes must take effect before a manual check.
+     // Plus selects the helper and its options for the next sign-in or refresh.
+     // Apply them immediately so the account dialog cannot use a stale draft.
+     fn apply_immediate_option(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+@@ -438,14 +441,17 @@ impl Ui {
+                 let mut top = 16.;
+                 list = self.about_header(list, &mut top, win, cx);
+                 let mut checks = self.update_heading(cx);
++                let preview = if L::code() == "zh" {
++                    "同时检查预发布版，关闭后仅检查正式版。".to_owned()
++                } else { String::new() };
++                for (i,key,hint) in [(7,"set.checkUpdates",L::t("set.updates.hint")),(8,"set.previewUpdates",preview)] {
++                    let cy=checks.row(cx,L::t(key),hint,40.,false);
++                    checks.child(self.switch(i,cy-10.,cx));
++                }
+                 if !self.prefs.updates_expanded {
+                     list = checks.place(list, &mut top);
+                     return self.about_support(list, &mut top, cx);
+                 }
+-                for (i,key,hint) in [(7,"set.checkUpdates",L::t("set.updates.hint")),(8,"set.previewUpdates",String::new())]{
+-                    let cy=checks.row(cx,L::t(key),hint,40.,false);
+-                    checks.child(self.switch(i,cy-10.,cx));
+-                }
+                 let source_y = top + checks.row(cx, L::t("set.updateSource"), L::t("set.updateSourceHint"), 160., false) - 16.;
+                 let cy = checks.row(cx, L::t("set.deleteInstaller"), L::t("set.deleteInstallerHint"), 40., false);
+                 checks.child(self.switch(9, cy - 10., cx));
+@@ -683,7 +689,7 @@ impl Ui {
+                 ),
+             );
+             list = list.child(panel(230., mid - 21., 92., 42., 8., CARD));
+-            list = list.child(center(276., mid, 88., "nekodrop", 11.5, INK));
++            list = list.child(center(276., mid, 88., "轻传", 11.5, INK));
+             for (i, e) in srcs.iter().enumerate() {
+                 let by = lane_y(i) - 18.;
+                 list = list
+@@ -1192,7 +1198,7 @@ fn main_panels_open(cx: &gpui::App) -> bool {
+     cx.windows()
+         .iter()
+         .filter_map(|h| h.downcast::<Ui>())
+-        .any(|h| h.read(cx).is_ok_and(|u| matches!(u.page, Page::Main | Page::Send)))
++        .any(|h| h.read(cx).is_ok_and(|u| matches!(u.page, Page::Main | Page::Send) && !u.desk.control))
+ }
+ 
+ fn para(x: f32, y: f32, w: f32, h: f32, t: String, size: f32, c: u32) -> Div {
+diff --git a/rust/crates/nekodrop-gpui/src/quick.rs b/rust/crates/nekodrop-gpui/src/quick.rs
+index 705d001a464b4585405d7fa957dbf0465fa753d8..0e31597e8262d482a06262d895663003d531c6c0 100644
+--- a/rust/crates/nekodrop-gpui/src/quick.rs
++++ b/rust/crates/nekodrop-gpui/src/quick.rs
+@@ -1,3 +1,4 @@
++// QingDrop 2026-12-27. Independent control panel and Windows navigation. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ use super::*;
+ use nekodrop_core::{l10n::L, relay::Relay, settings::Settings as Config};
+@@ -28,11 +29,11 @@ pub fn relay_label(s: &Config) -> String {
+         L::f("relay.rulesCount", &[&n])
+     }
+ }
+-fn auto_patch(enabled: bool) -> serde_json::Value {
++pub(super) fn auto_patch(enabled: bool) -> serde_json::Value {
+     json!({"AutoAcceptMode":if enabled{"everyone"}else{"off"},"Ask":!enabled})
+ }
+ // GPUI receives raw service state, not the desktop projection's "air" field.
+-fn channel_tip(wifi: &serde_json::Value, demo: bool) -> String {
++pub(super) fn channel_tip(wifi: &serde_json::Value, demo: bool) -> String {
+     if wifi["modeChanging"] == true {
+         return L::t("mode.switching");
+     }
+@@ -56,7 +57,7 @@ fn channel_tip(wifi: &serde_json::Value, demo: bool) -> String {
+ 
+ impl Ui {
+     pub fn quick_menu(&self, mut root: Div, height: f32, w: &mut Window, cx: &mut Context<Self>) -> Div {
+-        let bottom_header = skin::layout().header == skin::HeaderPosition::Bottom;
++        let bottom_header = true;
+         let open = self.quick_popup.is_some();
+         let p = motion::glide_to(
+             w,
+@@ -251,7 +252,7 @@ impl Ui {
+         };
+         root.child(
+             at(
+-                if skin::mac() { 188. } else { 134. },
++                254.,
+                 popup_y,
+                 264.,
+                 cur_h,
+diff --git a/rust/crates/nekodrop-huaweishare/src/identity.rs b/rust/crates/nekodrop-huaweishare/src/identity.rs
+index b14cb6b3b01433a5c8e3158a15d105b9d89216a0..d464de7b7cd660fb08251d8cf017b45c79bc1d03 100644
+--- a/rust/crates/nekodrop-huaweishare/src/identity.rs
++++ b/rust/crates/nekodrop-huaweishare/src/identity.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-3.0-only
+ //! This PC's RSA-2048 Huawei Share identity. Phones remember it after a
+ //! transfer; it is never a credential for a phone.
+@@ -48,7 +49,7 @@ impl Identity {
+     /// The same file the Python worker used, so phones keep knowing this PC.
+     pub fn default_path() -> PathBuf {
+         let base = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
+-        base.join("nekodrop").join("huawei").join("identity.pem")
++        base.join("QingDrop").join("huawei").join("identity.pem")
+     }
+ 
+     pub fn load(path: &Path) -> io::Result<Self> {
+diff --git a/rust/crates/nekodrop-localsend/src/cli.rs b/rust/crates/nekodrop-localsend/src/cli.rs
+index 4d228d979c3b5a001bc2309bb51995260d7968bd..3231c0c09e7617bd4868c5317c31b439beac7dc0 100644
+--- a/rust/crates/nekodrop-localsend/src/cli.rs
++++ b/rust/crates/nekodrop-localsend/src/cli.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ use crate::{selftest, tls::Identity, Config, Engine, DEFAULT_PORT};
+ use nekodrop_plugin_sdk::{dispatch_message, NekoDropPlugin, PluginContext, PluginLaunchOptions};
+@@ -119,7 +120,7 @@ async fn run_async(raw_args: Vec<String>) -> Result<(), Box<dyn std::error::Erro
+         env::var_os("LOCALAPPDATA")
+             .map(PathBuf::from)
+             .unwrap_or_else(|| home.join(".local/share"))
+-            .join("nekodrop")
++            .join("QingDrop")
+     } else {
+         opts.data_folder.into()
+     };
+diff --git a/rust/crates/nekodrop-media/src/preview.rs b/rust/crates/nekodrop-media/src/preview.rs
+index ca2cf0b17f2749d238a73b61bfddbef021e60ae5..6b8e93890a72bde4173187f6d5af04d604f4f44c 100644
+--- a/rust/crates/nekodrop-media/src/preview.rs
++++ b/rust/crates/nekodrop-media/src/preview.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! PR #510 / #514 bounded 2 MiB streaming thumbnail fetch + YouTube oEmbed / Bilibili OpenGraph
+ //! preview extraction (`MediaHelper.cs`).
+@@ -242,7 +243,7 @@ async fn fetch_youtube_title(client: &reqwest::Client, video_id: &str) -> Option
+ }
+ 
+ async fn fetch_youtube_thumb_16x9(client: &reqwest::Client, video_id: &str) -> Option<PathBuf> {
+-    let dir = std::env::temp_dir().join("nekodrop-previews");
++    let dir = std::env::temp_dir().join("qingdrop-previews");
+     std::fs::create_dir_all(&dir).ok()?;
+     let target = dir.join(format!("yt16x9-{video_id}.jpg"));
+     if target
+@@ -414,7 +415,7 @@ async fn download_preview_image(
+     file_name: &str,
+     referer: &str,
+ ) -> Option<PathBuf> {
+-    let dir = std::env::temp_dir().join("nekodrop-previews");
++    let dir = std::env::temp_dir().join("qingdrop-previews");
+     std::fs::create_dir_all(&dir).ok()?;
+     let target = dir.join(file_name);
+     if target
+@@ -495,7 +496,7 @@ fn thumbnail_once(path: &Path, video: bool) -> Option<PathBuf> {
+         image::ImageFormat::Png => "png",
+         _ => return None,
+     };
+-    let dir = std::env::temp_dir().join("nekodrop-previews");
++    let dir = std::env::temp_dir().join("qingdrop-previews");
+     std::fs::create_dir_all(&dir).ok()?;
+     // Not every protocol has an AirDrop FileIcon to trigger cache maintenance.
+     // Bound our own generated stills without touching received media.
+diff --git a/rust/crates/nekodrop-win-shell/src/toast.rs b/rust/crates/nekodrop-win-shell/src/toast.rs
+index c47860427644fb480829d0b9f5b3ce4824dd4379..868ddf721c6e3949208d1feda817d526e09c9cae 100644
+--- a/rust/crates/nekodrop-win-shell/src/toast.rs
++++ b/rust/crates/nekodrop-win-shell/src/toast.rs
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0-only
++// QingDrop, modified 2026-12-27 for separate Windows registration and startup. See GPUI.md.
+ //! WinRT XML Toast notifications (`Windows.UI.Notifications`) (`app/client/Shell.cs`).
+ 
+ use crate::contract::ToastPayload;
+@@ -16,7 +17,7 @@ pub fn blocked_reason(setting: NotificationSetting) -> Option<&'static str> {
+     match setting {
+         NotificationSetting::Enabled => None,
+         NotificationSetting::DisabledForApplication => {
+-            Some("nekodrop's notifications are turned off in Windows Settings")
++            Some("QingDrop's notifications are turned off in Windows Settings")
+         }
+         NotificationSetting::DisabledForUser => {
+             Some("notifications are turned off in Windows Settings")
+@@ -96,9 +97,9 @@ pub fn build_toast_xml(payload: &ToastPayload) -> (String, Option<String>, Optio
+             ..
+         } => {
+             let eid = percent_encode_component(id);
+-            let accept = xml_escape(&format!("nekodrop:answer?id={eid}&accept=1"));
+-            let always = xml_escape(&format!("nekodrop:answer?id={eid}&accept=1&always=1"));
+-            let decline = xml_escape(&format!("nekodrop:answer?id={eid}&accept=0"));
++            let accept = xml_escape(&format!("qingdrop:answer?id={eid}&accept=1"));
++            let always = xml_escape(&format!("qingdrop:answer?id={eid}&accept=1&always=1"));
++            let decline = xml_escape(&format!("qingdrop:answer?id={eid}&accept=0"));
+             let always_xml = if *allow_always {
+                 format!(
+                     "<action content=\"{}\" arguments=\"{always}\" activationType=\"protocol\"/>",
+@@ -109,7 +110,7 @@ pub fn build_toast_xml(payload: &ToastPayload) -> (String, Option<String>, Optio
+             };
+             let hero = hero_xml(hero_image_path.as_deref());
+             let xml = format!(
+-                "<toast scenario=\"reminder\" launch=\"nekodrop:open\" activationType=\"protocol\">\n\
++                "<toast scenario=\"reminder\" launch=\"qingdrop:open\" activationType=\"protocol\">\n\
+                  <visual><binding template=\"ToastGeneric\">\n\
+                    <text>{}</text>\n\
+                    <text>{}</text>{hero}\n\
+@@ -135,13 +136,13 @@ pub fn build_toast_xml(payload: &ToastPayload) -> (String, Option<String>, Optio
+             ..
+         } => {
+             let xml = format!(
+-                "<toast launch=\"nekodrop:update\" activationType=\"protocol\">\n\
++                "<toast launch=\"qingdrop:update\" activationType=\"protocol\">\n\
+                  <visual><binding template=\"ToastGeneric\">\n\
+                    <text>{}</text>\n\
+                    <text>{}</text>\n\
+                  </binding></visual>\n\
+                  <actions>\n\
+-                   <action content=\"{}\" arguments=\"nekodrop:update\" activationType=\"protocol\"/>\n\
++                   <action content=\"{}\" arguments=\"qingdrop:update\" activationType=\"protocol\"/>\n\
+                    <action content=\"{}\" arguments=\"dismiss\" activationType=\"system\"/>\n\
+                  </actions>\n\
+                 </toast>",
+@@ -160,10 +161,10 @@ pub fn build_toast_xml(payload: &ToastPayload) -> (String, Option<String>, Optio
+         } => {
+             let launch = match folder {
+                 Some(f) => format!(
+-                    "nekodrop:folder?path={}",
++                    "qingdrop:folder?path={}",
+                     percent_encode_component(&f.to_string_lossy())
+                 ),
+-                None => "nekodrop:open".to_string(),
++                None => "qingdrop:open".to_string(),
+             };
+             let xml = format!(
+                 "<toast launch=\"{}\" activationType=\"protocol\">\n\
+@@ -196,16 +197,16 @@ pub fn build_toast_xml(payload: &ToastPayload) -> (String, Option<String>, Optio
+             let folder_s = folder.to_string_lossy();
+             let launch = if *is_link {
+                 if let Some(ref rid) = record_id {
+-                    format!("nekodrop:openurl?id={}", percent_encode_component(rid))
++                    format!("qingdrop:openurl?id={}", percent_encode_component(rid))
+                 } else {
+                     format!(
+-                        "nekodrop:folder?path={}",
++                        "qingdrop:folder?path={}",
+                         percent_encode_component(&folder_s)
+                     )
+                 }
+             } else {
+                 format!(
+-                    "nekodrop:folder?path={}",
++                    "qingdrop:folder?path={}",
+                     percent_encode_component(&folder_s)
+                 )
+             };
+@@ -218,12 +219,12 @@ pub fn build_toast_xml(payload: &ToastPayload) -> (String, Option<String>, Optio
+             };
+             let actions_xml = if let Some(ref rid) = record_id {
+                 let copy_arg = if let Some(ref bid) = batch_id {
+-                    format!("nekodrop:copy?batch={}", percent_encode_component(bid))
++                    format!("qingdrop:copy?batch={}", percent_encode_component(bid))
+                 } else {
+-                    format!("nekodrop:copy?id={}", percent_encode_component(rid))
++                    format!("qingdrop:copy?id={}", percent_encode_component(rid))
+                 };
+                 if *is_link {
+-                    let open_arg = format!("nekodrop:openurl?id={}", percent_encode_component(rid));
++                    let open_arg = format!("qingdrop:openurl?id={}", percent_encode_component(rid));
+                     format!(
+                         "<actions>\n\
+                            <action content=\"{}\" arguments=\"{}\" activationType=\"protocol\"/>\n\
+@@ -236,7 +237,7 @@ pub fn build_toast_xml(payload: &ToastPayload) -> (String, Option<String>, Optio
+                     )
+                 } else {
+                     let folder_arg = format!(
+-                        "nekodrop:folder?path={}",
++                        "qingdrop:folder?path={}",
+                         percent_encode_component(&folder_s)
+                     );
+                     format!(
+@@ -273,7 +274,7 @@ pub fn build_toast_xml(payload: &ToastPayload) -> (String, Option<String>, Optio
+             body,
+         } => {
+             let xml = format!(
+-                "<toast launch=\"nekodrop:open\" activationType=\"protocol\">\n\
++                "<toast launch=\"qingdrop:open\" activationType=\"protocol\">\n\
+                  <visual><binding template=\"ToastGeneric\">\n\
+                    <text>{}</text>\n\
+                    <text>{}</text>\n\
+@@ -288,7 +289,7 @@ pub fn build_toast_xml(payload: &ToastPayload) -> (String, Option<String>, Optio
+         }
+         ToastPayload::Copied { title, body } => {
+             let xml = format!(
+-                "<toast launch=\"nekodrop:open\" activationType=\"protocol\">\n\
++                "<toast launch=\"qingdrop:open\" activationType=\"protocol\">\n\
+                  <visual><binding template=\"ToastGeneric\">\n\
+                    <text>{}</text>\n\
+                    <text>{}</text>\n\
+@@ -323,7 +324,7 @@ fn remove_tag(ask_tag: &str) {
+     if let Ok(hist) = ToastNotificationManager::History() {
+         let _ = hist.RemoveGroupedTagWithId(
+             &HSTRING::from(ask_tag),
+-            &HSTRING::from("nekodrop"),
++            &HSTRING::from("QingDrop"),
+             &HSTRING::from(AUMID),
+         );
+     }
+@@ -343,7 +344,7 @@ fn show_xml(xml: &str, tag: Option<&str>) -> Option<String> {
+     };
+     if let Some(t) = tag {
+         let _ = toast.SetTag(&HSTRING::from(t));
+-        let _ = toast.SetGroup(&HSTRING::from("nekodrop"));
++        let _ = toast.SetGroup(&HSTRING::from("QingDrop"));
+     }
+     let notifier = match ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(AUMID))
+     {
+diff --git a/rust/crates/nekodrop-win-shell/src/tray.rs b/rust/crates/nekodrop-win-shell/src/tray.rs
+index 9d6ae2ed15de2c609311d70eb63a8575e1601dbc..e87880ca2dff6f58302668e6048f17c4ee71c14b 100644
+--- a/rust/crates/nekodrop-win-shell/src/tray.rs
++++ b/rust/crates/nekodrop-win-shell/src/tray.rs
+@@ -1,7 +1,9 @@
++// QingDrop: panel shortcut and live tray status, 2026-12-27. See GPUI.md.
++// QingDrop: modified 2026-12-26 for Windows UI and distribution. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! System tray icon (`Shell_NotifyIconW`) and multi-DPI `TrayGlyph` renderer (`app/client/TrayGlyph.cs` & `App.Tray.cs`).
+ 
+-use crate::assets::{NEKODROP_ICO, TRAY_BACKGROUND_PNG, TRAY_RECEIVING_PNG, TRAY_WAITING_PNG};
++use crate::assets::NEKODROP_ICO;
+ use crate::chrome::windows_build_number;
+ use crate::contract::{RgbaColor, ShellUiSnapshot};
+ use crate::d2d::{d2d_color, ensure_com_sta, D2dEnv};
+@@ -9,10 +11,10 @@ use std::mem::size_of;
+ use std::ptr::{null, null_mut};
+ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+ use windows::Win32::Graphics::Direct2D::Common::{
+-    D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D_POINT_2F, D2D_RECT_F,
++    D2D1_COLOR_F, D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_OPEN, D2D_POINT_2F,
+ };
+ use windows::Win32::Graphics::Direct2D::{
+-    ID2D1Bitmap, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_ELLIPSE,
++    D2D1_ELLIPSE,
+ };
+ use windows::Win32::Graphics::Gdi::{
+     CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+@@ -27,7 +29,7 @@ use windows::Win32::UI::Shell::{
+ };
+ use windows::Win32::UI::WindowsAndMessaging::{
+     CreateIconFromResourceEx, CreateIconIndirect, DestroyIcon, GetSystemMetrics,
+-    LookupIconIdFromDirectoryEx, HICON, ICONINFO, LR_DEFAULTCOLOR, SM_CXSMICON,
++    HICON, ICONINFO, LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON,
+ };
+ 
+ pub const WM_TRAY_CALLBACK: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 101;
+@@ -64,11 +66,9 @@ pub fn wanted() -> bool {
+ }
+ 
+ pub fn chosen(setting: &str) -> bool {
+-    match setting {
+-        "mono" => true,
+-        "colour" => false,
+-        _ => wanted(),
+-    }
++    // Auto uses the QingDrop logo on both Windows 10 and 11. Respect an
++    // explicit choice of the high contrast monochrome glyph.
++    setting == "mono"
+ }
+ 
+ pub fn taskbar_is_light() -> bool {
+@@ -108,112 +108,12 @@ pub fn taskbar_is_light() -> bool {
+     }
+ }
+ 
+-/// Draws the monochrome cat-head glyph at `size`x`size` in straight BGRA (`len = size * size * 4`).
++/// Render the QingDrop mark at the taskbar's actual DPI.
+ pub fn draw_glyph_bgra(size: u32, color: RgbaColor) -> windows::core::Result<Vec<u8>> {
+-    ensure_com_sta();
+-    let env = D2dEnv::new()?;
+-    let scale = size as f32 / 32.0;
+-
+-    // 1. Render head + two ears
+-    let (bmp_head, rt_head) = env.create_wic_target(size, size, 96.0)?;
+-    unsafe {
+-        let b = rt_head.CreateSolidColorBrush(&d2d_color(color), None)?;
+-        rt_head.BeginDraw();
+-        rt_head.Clear(Some(&D2D1_COLOR_F {
+-            r: 0.0,
+-            g: 0.0,
+-            b: 0.0,
+-            a: 0.0,
+-        }));
+-        rt_head.FillEllipse(
+-            &D2D1_ELLIPSE {
+-                point: D2D_POINT_2F {
+-                    x: 16.0 * scale,
+-                    y: 19.25 * scale,
+-                },
+-                radiusX: 13.0 * scale,
+-                radiusY: 9.75 * scale,
+-            },
+-            &b,
+-        );
+-        for tri in [
+-            [(4.0f32, 18.0f32), (6.0, 2.5), (15.5, 11.0)],
+-            [(28.0, 18.0), (26.0, 2.5), (16.5, 11.0)],
+-        ] {
+-            let path = env.d2d.CreatePathGeometry()?;
+-            let sink = path.Open()?;
+-            sink.BeginFigure(
+-                D2D_POINT_2F {
+-                    x: tri[0].0 * scale,
+-                    y: tri[0].1 * scale,
+-                },
+-                D2D1_FIGURE_BEGIN_FILLED,
+-            );
+-            sink.AddLine(D2D_POINT_2F {
+-                x: tri[1].0 * scale,
+-                y: tri[1].1 * scale,
+-            });
+-            sink.AddLine(D2D_POINT_2F {
+-                x: tri[2].0 * scale,
+-                y: tri[2].1 * scale,
+-            });
+-            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+-            sink.Close()?;
+-            rt_head.FillGeometry(&path, &b, None);
+-        }
+-        rt_head.EndDraw(None, None)?;
+-    }
+-
+-    // 2. Render eyes coverage mask
+-    let (bmp_eyes, rt_eyes) = env.create_wic_target(size, size, 96.0)?;
+-    unsafe {
+-        let eb = rt_eyes.CreateSolidColorBrush(
+-            &D2D1_COLOR_F {
+-                r: 0.0,
+-                g: 0.0,
+-                b: 0.0,
+-                a: 1.0,
+-            },
+-            None,
+-        )?;
+-        rt_eyes.BeginDraw();
+-        rt_eyes.Clear(Some(&D2D1_COLOR_F {
+-            r: 0.0,
+-            g: 0.0,
+-            b: 0.0,
+-            a: 0.0,
+-        }));
+-        for (ex, ey) in [(11.5f32, 19.4f32), (20.5f32, 19.4f32)] {
+-            rt_eyes.FillEllipse(
+-                &D2D1_ELLIPSE {
+-                    point: D2D_POINT_2F {
+-                        x: ex * scale,
+-                        y: ey * scale,
+-                    },
+-                    radiusX: 2.3 * scale,
+-                    radiusY: 2.3 * scale,
+-                },
+-                &eb,
+-            );
+-        }
+-        rt_eyes.EndDraw(None, None)?;
+-    }
+-
+-    let mut head_px = copy_wic_bgra(&env, &bmp_head, size)?;
+-    let eyes_px = copy_wic_bgra(&env, &bmp_eyes, size)?;
+-
+-    for i in (0..head_px.len()).step_by(4) {
+-        let cut = eyes_px[i + 3] as u32;
+-        if cut == 0 {
+-            continue;
+-        }
+-        let a = head_px[i + 3] as u32;
+-        head_px[i + 3] = ((a * (255 - cut)) / 255) as u8;
+-    }
+-    Ok(head_px)
++    draw_receive_state_bgra(size, TrayReceiveState::Idle, Some(color))
+ }
+ 
+-/// Draws `Waiting` or `Receiving` icon at `size`x`size` in straight BGRA.
++/// Preserve the upstream state and high-contrast policies. Change only the artwork.
+ pub fn draw_receive_state_bgra(
+     size: u32,
+     state: TrayReceiveState,
+@@ -222,98 +122,69 @@ pub fn draw_receive_state_bgra(
+     ensure_com_sta();
+     let env = D2dEnv::new()?;
+     let (bmp, rt) = env.create_wic_target(size, size, 96.0)?;
+-    let src_bytes = match state {
+-        TrayReceiveState::Waiting => TRAY_WAITING_PNG,
+-        _ => TRAY_RECEIVING_PNG,
++    let s = size as f32 / 32.;
++    let k = if monochrome.is_some() { s } else { s * 0.79 };
++    let point = |x: f32, y: f32| D2D_POINT_2F {
++        x: 16. * s + (x - 16.) * k, y: 16. * s + (y - 16.) * k,
+     };
+-
++    let color = monochrome.unwrap_or_else(|| RgbaColor::rgb(255, 255, 255));
+     unsafe {
+-        rt.BeginDraw();
+-        rt.Clear(Some(&D2D1_COLOR_F {
+-            r: 0.0,
+-            g: 0.0,
+-            b: 0.0,
+-            a: 0.0,
+-        }));
+-        let sz = size as f32;
+-        if let Some(src_bmp) = env.decode_bitmap_from_bytes(&rt, src_bytes) {
+-            if monochrome.is_none() {
+-                if let Some(bg_bmp) = env.decode_bitmap_from_bytes(&rt, TRAY_BACKGROUND_PNG) {
+-                    draw_bitmap_hq(&rt, &bg_bmp, 0.0, 0.0, sz, sz);
+-                }
+-                let inset = (size as f64 / 8.0).round() as f32;
+-                let inner = (sz - 2.0 * inset).max(1.0);
+-                draw_bitmap_hq(&rt, &src_bmp, inset, inset, inner, inner);
+-            } else {
+-                draw_bitmap_hq(&rt, &src_bmp, 0.0, 0.0, sz, sz);
+-            }
+-        }
+-        rt.EndDraw(None, None)?;
+-    }
+-
+-    let mut px = copy_wic_bgra(&env, &bmp, size)?;
+-    if state == TrayReceiveState::Sending {
+-        // Mirror only the arrow within the cat, not its ears or the tray plate.
+-        // The normalized arrow box in tray-receiving.png is (28,33)..(99,119)/126.
+-        let n = size as usize;
+-        let inset = if monochrome.is_some() {
+-            0
+-        } else {
+-            (size as f64 / 8.).round() as usize
++        let brush = rt.CreateSolidColorBrush(&d2d_color(color), None)?;
++        let plate = rt.CreateSolidColorBrush(&d2d_color(RgbaColor::rgb(24, 93, 154)), None)?;
++        let style = env.round_cap_stroke(false)?;
++        let path = env.d2d.CreatePathGeometry()?;
++        let sink = path.Open()?;
++        let line = |x, y, u, v| {
++            sink.BeginFigure(point(x, y), D2D1_FIGURE_BEGIN_HOLLOW);
++            sink.AddLine(point(u, v));
++            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+         };
+-        let edge = |v: usize| inset + ((n - 2 * inset) * v + 63) / 126;
+-        let (top, end) = (edge(32), edge(120));
+-        for y in top..(top + end) / 2 {
+-            for x in edge(27)..edge(100) {
+-                for channel in 0..4 {
+-                    px.swap(
+-                        4 * (y * n + x) + channel,
+-                        4 * ((end - 1 - (y - top)) * n + x) + channel,
+-                    );
++        match state {
++            TrayReceiveState::Idle => {
++                for d in [1.0f32, -1.0] {
++                    let p = |x: f32, y: f32| point(16. + (x - 16.) * d, 16. + (y - 16.) * d);
++                    sink.BeginFigure(p(3., 14.), D2D1_FIGURE_BEGIN_HOLLOW);
++                    sink.AddBezier(&D2D1_BEZIER_SEGMENT {
++                        point1: p(3., 10.5), point2: p(5.5, 8.), point3: p(9., 8.),
++                    });
++                    sink.AddLine(p(27., 8.));
++                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
++                    for dy in [-4.5f32, 4.5] {
++                        sink.BeginFigure(p(22., 8. + dy), D2D1_FIGURE_BEGIN_HOLLOW);
++                        sink.AddLine(p(28., 8.));
++                        sink.EndFigure(D2D1_FIGURE_END_OPEN);
++                    }
+                 }
+             }
++            TrayReceiveState::Waiting => {
++                line(16., 9., 16., 16.);
++                line(16., 16., 21., 19.);
++            }
++            TrayReceiveState::Sending | TrayReceiveState::Receiving => {
++                let (tail, tip, wing) = if state == TrayReceiveState::Sending {
++                    (21., 4., 11.)
++                } else { (4., 21., 14.) };
++                line(16., tail, 16., tip);
++                line(9., wing, 16., tip);
++                line(23., wing, 16., tip);
++                line(5., 27., 27., 27.);
++            }
+         }
+-    }
+-    if let Some(fg) = monochrome {
+-        for i in (0..px.len()).step_by(4) {
+-            let b = px[i] as f32 / 255.0;
+-            let g = px[i + 1] as f32 / 255.0;
+-            let r = px[i + 2] as f32 / 255.0;
+-            let a = px[i + 3] as f32;
+-            let max = r.max(g).max(b);
+-            let min = r.min(g).min(b);
+-            let brightness = (max + min) * 0.5;
+-            let coverage = ((brightness - 0.18) / 0.25).clamp(0.0, 1.0);
+-            px[i] = fg.b;
+-            px[i + 1] = fg.g;
+-            px[i + 2] = fg.r;
+-            px[i + 3] = (a * coverage).round().clamp(0.0, 255.0) as u8;
++        sink.Close()?;
++        rt.BeginDraw();
++        rt.Clear(Some(&D2D1_COLOR_F { r: 0., g: 0., b: 0., a: 0. }));
++        if monochrome.is_none() {
++            rt.FillRoundedRectangle(&crate::d2d::rrect(s, s, 30.*s, 30.*s, 8.*s), &plate);
++        }
++        if state == TrayReceiveState::Waiting {
++            rt.DrawEllipse(&D2D1_ELLIPSE {
++                point: point(16., 16.), radiusX: 12.*k, radiusY: 12.*k,
++            }, &brush, 3.4*k, None);
+         }
++        rt.DrawGeometry(&path, &brush, 3.7*k, Some(&style));
++        rt.EndDraw(None, None)?;
+     }
+-    Ok(px)
+-}
+-
+-unsafe fn draw_bitmap_hq(
+-    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
+-    bmp: &ID2D1Bitmap,
+-    x: f32,
+-    y: f32,
+-    w: f32,
+-    h: f32,
+-) {
+-    let dst = D2D_RECT_F {
+-        left: x,
+-        top: y,
+-        right: x + w,
+-        bottom: y + h,
+-    };
+-    rt.DrawBitmap(
+-        bmp,
+-        Some(&dst),
+-        1.0,
+-        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+-        None,
+-    );
++    copy_wic_bgra(&env, &bmp, size)
+ }
+ 
+ fn copy_wic_bgra(
+@@ -386,15 +257,45 @@ pub fn bgra_to_hicon(bgra: &[u8], size: u32) -> windows::core::Result<HICON> {
+     }
+ }
+ 
++// A .ico file stores 16-byte directory entries with file offsets. The Win32
++// resource-directory API instead expects 14-byte entries with resource IDs.
++fn ico_frame(data: &[u8], size: i32) -> Option<&[u8]> {
++    if size <= 0 || data.get(..4)? != [0, 0, 1, 0] {
++        return None;
++    }
++    let count = u16::from_le_bytes(data.get(4..6)?.try_into().ok()?) as usize;
++    let end = 6 + count * 16;
++    data.get(6..end)?.chunks_exact(16).filter_map(|entry| {
++        let side = if entry[0] == 0 { 256 } else { i32::from(entry[0]) };
++        let len = u32::from_le_bytes(entry[8..12].try_into().ok()?) as usize;
++        let offset = u32::from_le_bytes(entry[12..16].try_into().ok()?) as usize;
++        if offset < end || len == 0 { return None; }
++        let bytes = data.get(offset..offset.checked_add(len)?)?;
++        Some(((side < size, side.abs_diff(size)), bytes))
++    }).min_by_key(|(key, _)| *key).map(|(_, bytes)| bytes)
++}
++
+ pub fn load_app_ico_hicon(size: i32) -> Option<HICON> {
+-    unsafe {
+-        let offset =
+-            LookupIconIdFromDirectoryEx(NEKODROP_ICO.as_ptr(), true, size, size, LR_DEFAULTCOLOR);
+-        if offset <= 0 || (offset as usize) >= NEKODROP_ICO.len() {
+-            return None;
++    let frame = ico_frame(NEKODROP_ICO, size)?;
++    unsafe { CreateIconFromResourceEx(frame, true, 0x0003_0000, size, size, LR_DEFAULTCOLOR).ok() }
++}
++
++/// GPUI windows use the same logo as the executable and the idle tray.
++/// WM_SETICON borrows its handle, so share one per size for the process lifetime.
++pub fn set_window_logo(raw: isize, dpi: u32) {
++    use std::{collections::BTreeMap, sync::{Mutex, OnceLock}};
++    use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
++    use windows_sys::Win32::UI::WindowsAndMessaging::{ICON_BIG, ICON_SMALL, PostMessageW, WM_SETICON};
++    static ICONS: OnceLock<Mutex<BTreeMap<i32, isize>>> = OnceLock::new();
++    let Ok(mut handles) = ICONS.get_or_init(Default::default).lock() else { return };
++    for (kind, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
++        let size = unsafe { GetSystemMetricsForDpi(metric, dpi.max(96)) }.max(16);
++        let handle = handles.entry(size).or_insert_with(|| {
++            load_app_ico_hicon(size).map(|icon| icon.0 as isize).unwrap_or(0)
++        });
++        if *handle != 0 {
++            unsafe { PostMessageW(raw as _, WM_SETICON, kind as usize, *handle); }
+         }
+-        let slice = &NEKODROP_ICO[offset as usize..];
+-        CreateIconFromResourceEx(slice, true, 0x0003_0000, size, size, LR_DEFAULTCOLOR).ok()
+     }
+ }
+ 
+@@ -494,10 +395,15 @@ pub fn tray_receive_status(snapshot: &ShellUiSnapshot) -> (TrayReceiveState, Str
+ }
+ 
+ pub fn tray_hover_text(label: &str) -> String {
++    let (brand, hint) = match nekodrop_core::l10n::L::code() {
++        "zh" => ("轻传", "单击打开控制面板"),
++        "zh-Hant" => ("輕傳", "按一下開啟控制面板"),
++        _ => ("QingDrop", "Click to open control panel"),
++    };
+     if label.is_empty() {
+-        "nekodrop".to_string()
++        format!("{brand} · {hint}")
+     } else {
+-        format!("nekodrop — {label}")
++        format!("{brand} · {label}")
+     }
+ }
+ 
+@@ -702,6 +608,18 @@ pub enum TrayClick {
+ mod transfer_icon_tests {
+     use super::*;
+ 
++    #[test]
++    fn logo_loads_at_common_windows_scales() {
++        assert!(!chosen("auto"));
++        assert!(chosen("mono"));
++        assert!(ico_frame(&NEKODROP_ICO[..6], 16).is_none());
++        for size in [16, 20, 24, 32, 40, 48, 64] {
++            let icon = load_app_ico_hicon(size).unwrap();
++            assert!(!icon.is_invalid());
++            unsafe { DestroyIcon(icon).unwrap() };
++        }
++    }
++
+     #[test]
+     fn retry_starts_only_when_an_update_loses_the_icon() {
+         assert!(registration_lost(true, false));
+diff --git a/rust/crates/nekodrop-xiaomi/src/lyra/runner.rs b/rust/crates/nekodrop-xiaomi/src/lyra/runner.rs
+index 3aa55fa4731c0d9868cebc527ee155f5e86fd0b3..ac284d6313b5fa19305d6ec17c9f50110bf31d92 100644
+--- a/rust/crates/nekodrop-xiaomi/src/lyra/runner.rs
++++ b/rust/crates/nekodrop-xiaomi/src/lyra/runner.rs
+@@ -1,3 +1,4 @@
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ use super::*;
+ use mdns_sd::{IfKind, ServiceDaemon, ServiceEvent};
+@@ -112,7 +113,7 @@ fn browse(mdns: &ServiceDaemon, local: Ipv4Addr, prefix: u8, seen: mpsc::Sender<
+ }
+ fn load(rx: bool) -> Result<Account> {
+     let root = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA missing")?)
+-        .join("nekodrop");
++        .join("QingDrop");
+     if rx && root.join("xiaomi-account-receive/device.json").is_file() {
+         let a = Account::load(root.join("xiaomi-account-receive"))?;
+         ensure(a.kind == 21, "invalid receiver identity")?;

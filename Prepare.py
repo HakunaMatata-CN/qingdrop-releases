@@ -74,21 +74,74 @@ def require(ok, message):
     if not ok:
         raise SystemExit(message)
 
-def apply(name, targets):
-    patch=ROOT/name
-    content=patch.read_bytes().replace(b'\r\n', b'\n')
-    require(set(re.findall(r'^\+\+\+ b/(.*)$',content.decode(),re.M))==targets, 'Unexpected patch targets')
-    command=['git','-C',str(UP),'apply','--index','--whitespace=error-all']
-    result=subprocess.run([*command,'--check','-'],input=content,capture_output=True)
-    if result.returncode:
-        # Retry on nearby releases only when git can prove a clean three-way merge.
-        base={'legacy.patch':'d54b1dfea0e7acbc4490719e24fb7d47f2474c59',
-              'modern.patch':'318bbf87fe67c62182056ea6a33b21ea57680ff3'}[name]
-        require(git('remote','get-url','origin').removesuffix('.git')=='https://github.com/'+UPSTREAM,
-                'Please fetch the reference sources from upstream and review the patch')
-        git('fetch','--no-tags','--depth=1','origin',base)
-        command.append('--3way')
-    subprocess.run([*command,'-'],input=content,check=True)
+# Keep one copy of the panel and of the modifications shared across release lines.
+# The adapters are selected per file, never by guessing a user's version range.
+UI = {'rust/crates/nekodrop-gpui/src/'+name+'.rs' for name in ('desk','cast_send','cast_receive')}
+PROTOCOL = 'rust/crates/nekodrop-contracts/src/service_protocol.rs'
+BASES = {
+    'modern': '318bbf87fe67c62182056ea6a33b21ea57680ff3',
+    'shared': '318bbf87fe67c62182056ea6a33b21ea57680ff3',
+    'legacy': 'd54b1dfea0e7acbc4490719e24fb7d47f2474c59',
+}
+def adapters():
+    choices={}
+    for family in ('shared','modern','legacy','bridge'):
+        contents=(ROOT/(family+'.patch')).read_bytes().replace(b'\r\n',b'\n')
+        for part in re.split(br'(?=^diff --git )',contents,flags=re.M):
+            if not part:
+                continue
+            header=re.match(br'diff --git a/(\S+) b/\1\nindex ([0-9a-f]{40})\.\.[0-9a-f]{40} 100644\n--- a/\1\n\+\+\+ b/\1\n',part)
+            require(header,'Invalid patch header in '+family)
+            name,base=(val.decode('ascii') for val in header.groups())
+            choices.setdefault(name,[]).append((family,base,part))
+    require(set(choices)==(TARGETS-UI)|{PROTOCOL},'Unexpected patch targets')
+    return choices
+
+def integrate():
+    choices=adapters()
+    if 'fn clash_watcher_mutex(' not in (UP/PROTOCOL).read_text(encoding='utf-8'):
+        del choices[PROTOCOL]
+    staged={line.split('\t',1)[1]:line.split()[1] for line in git('ls-files','--stage').splitlines() if '\t' in line}
+    cmd=['git','-C',str(UP),'apply','--index','--whitespace=error-all']
+    def clean(patch):
+        return subprocess.run([*cmd,'--check','-'],input=patch,capture_output=True).returncode==0
+    selected=[]
+    fetch=set()
+    stats={}
+    for path,options in sorted(choices.items()):
+        require(path in staged, 'Upstream removed '+path)
+        choice=next((item for item in options if staged[path]==item[1]),None)
+        if choice is None:
+            choice=next((item for item in options if clean(item[2])),None)
+        if choice:
+            family,_,patch=choice
+            selected.append(patch)
+        else:
+            # Git takes the old author blob as the base and retains upstream edits.
+            # A conflict is an error. Never fall back to replacing a whole source file.
+            family='merge'
+            for kind,base,patch in options:
+                if kind not in BASES: continue
+                if subprocess.run(['git','-C',str(UP),'cat-file','-e',base],capture_output=True).returncode:
+                    origin=git('remote','get-url','origin').removesuffix('.git')
+                    require(origin=='https://github.com/'+UPSTREAM,'Unknown upstream remote')
+                    ref=BASES[kind]
+                    if ref not in fetch:
+                        git('fetch','--no-tags','--depth=1','origin',ref)
+                        fetch.add(ref)
+                attempt=subprocess.run([*cmd,'--3way','-'],input=patch,capture_output=True)
+                if attempt.returncode==0: break
+                git('restore','--staged','--worktree','--source=HEAD','--',path)
+            else:
+                raise SystemExit('Upstream changes conflict in '+path)
+        stats[family]=stats.get(family,0)+1
+    subprocess.run([*cmd,'-'],input=b''.join(selected),check=True)
+    for path in sorted(UI):
+        require(not (UP/path).exists(),'Upstream now provides '+path)
+        shutil.copyfile(ROOT/Path(path).name,UP/path)
+    git('add','--force','--',*UI)
+    print('QingDrop adapters:',stats)
+    return set(choices)|UI
 
 def snapshot():
     with zipfile.ZipFile('source.zip','w',zipfile.ZIP_DEFLATED) as z:
@@ -110,9 +163,7 @@ def main(task,version,sha):
     theme=json.loads((ROOT/'qingdrop.nekotheme').read_bytes())
     require(theme['id']=='qingdrop','Incorrect theme')
     theme['version']=version
-    modern=tuple(map(int,version.split('.'))) >= (3,7,0)
-    targets=TARGETS|({'rust/crates/nekodrop-contracts/src/service_protocol.rs'} if modern else set())
-    apply('modern.patch' if modern else 'legacy.patch',targets)
+    targets=integrate()
     for source,dest in ASSETS.items():
         if source.endswith('.nekotheme'):
             (UP/dest).write_bytes((json.dumps(theme,ensure_ascii=False,indent=2)+'\n').encode())

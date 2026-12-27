@@ -54,7 +54,11 @@
 
 [GitHub Actions](.github/workflows/windows.yml) 计划每半小时检查一次上游公开发布的 Windows 版本，跳过草稿和已处理的版本。上游发布与轻传上架之间会有构建和测试时间。若补丁冲突、版本校验或测试失败，该版本暂停发布，可在[构建记录](https://github.com/HakunaMatata-CN/qingdrop-releases/actions)查看原因。
 
-构建按上游标签锁定源码提交，由 [Prepare.py](Prepare.py) 选择 [legacy.patch](legacy.patch) 或 [modern.patch](modern.patch) 中与源码匹配的一份补丁，并应用[轻传主题](qingdrop.nekotheme)和[安装程序模板](Desktop.iss)。早期分散补丁、对照包和组合安装工具仅供历史查阅，不参与当前构建。
+轻传使用同一套[主面板](desk.rs)、[发送页](cast_send.rs)和[接收页](cast_receive.rs)。设置侧栏从上游读取已注册的页面及插件，页面内容、保存逻辑和快捷控制继续调用上游实现。新协议可通过运行状态或插件清单进入接收页。没有明确开关定义的协议会引导到共享设置，避免写入错误的偏好项。
+
+构建按上游标签锁定源码提交。[Prepare.py](Prepare.py) 按文件匹配源码，复用[公共修改](shared.patch)，并针对不同接口选择[早期](legacy.patch)、[过渡](bridge.patch)或[新版](modern.patch)适配。上游在不同位置做的改动会保留，无法安全合并的改动需要人工处理。上游主分支的未发布改动仅作源码兼容检查，不会推送给用户。全新交互流程或接口变更可能仍需适配。
+
+外观和安装向导分别使用[轻传主题](qingdrop.nekotheme)和[安装程序模板](Desktop.iss)。早期分散补丁、对照包和组合安装工具仅供历史查阅，不参与当前构建。
 
 手动测试使用加密的 Actions 附件，解密方法见[测试说明](Unlock.md)。仓库仅保存测试收件人的公开证书。正常安装直接下载 Releases 中的公开安装包即可。
 

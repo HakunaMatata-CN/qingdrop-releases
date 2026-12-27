@@ -66,6 +66,8 @@ def notes(row, sha, overlay, hashes):
     changes = []
     for line in (row.get('body') or '').splitlines():
         text = line.strip().lstrip('-*# >').strip()
+        text = re.split(r'[。！？]感谢', text, maxsplit=1)[0].rstrip('。') + '。'
+        text = re.sub(r'（#[0-9]+(?:、#[0-9]+)*）', '', text)
         if not 8 <= len(text) <= 180 or not re.search('[一-鿿]', text):
             continue
         if re.search(r'[@<>\[\]{}|\\]|https?://|sha.?256|下载|安装包|校验|[\x00-\x1f]', text, re.I):
