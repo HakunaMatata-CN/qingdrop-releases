@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// QingDrop, 2026-12-27. QingCast-style send controls for the upstream GPUI engine.
+// QingDrop, 2026-12-28. QingCast-style send controls for the upstream GPUI engine.
 // A selection is intentionally separate from the command that sends the current batch.
 use super::*;
 use desk::tr;
@@ -7,10 +7,66 @@ use live::Action;
 use nearby::field;
 use serde_json::{Value, json};
 
-const ROW: f32 = 40.;
-const VISIBLE: f32 = ROW * 3.;
-const PAYLOAD_H: f32 = 152.;
+
+const CARD_W: f32 = 222.;
+const CARD_H: f32 = 150.;
+const COLUMNS: usize = 3;
+const ROW: f32 = 162.;
+const VISIBLE: f32 = CARD_H;
+const PAYLOAD_H: f32 = 282.;
 const BASE: usize = 240_000;
+
+// Transparent 2x artwork exported from the approved Feiye design. Keep the
+// labels, feedback, controls and hit targets entirely native.
+const ART: [&[u8]; 5] = [
+    include_bytes!("send_phone.png"), include_bytes!("send_computer.png"),
+    include_bytes!("send_tablet.png"), include_bytes!("send_folder.png"),
+    include_bytes!("send_zone.png"),
+];
+fn artwork(index: usize, x: f32, y: f32, w: f32, h: f32) -> Div {
+    use std::sync::Arc;
+    thread_local! {
+        static CACHE: [std::cell::OnceCell<Arc<Image>>; 5] = Default::default();
+    }
+    let image = CACHE.with(|cache| cache[index].get_or_init(||
+        Arc::new(Image::from_bytes(ImageFormat::Png, ART[index].to_vec()))).clone());
+    at(x,y,w,h).child(img(image).size_full())
+}
+
+pub(super) fn peer_art(p: &Value, x: f32, y: f32, w: f32, h: f32) -> Div {
+    let kind=match field(p,"deviceKind") {
+        "laptop" | "desktop" | "computer" | "pc" => 1,
+        "tablet" | "ipad" => 2,
+        "phone" | "mobile" => 0,
+        _ => {
+            let name=format!("{} {}",field(p,"model"),field(p,"name")).to_ascii_lowercase();
+            if name.contains("ipad") || name.contains("tablet") { 2 }
+            else if name.contains("macbook") || name.contains("desktop") || name.contains("laptop") { 1 }
+            else { 0 }
+        }
+    };
+    artwork(kind,x,y,w,h)
+}
+
+fn box_card(y: f32,h: f32) -> Div {
+    at(20.,y,696.,h).rounded(px(skin::card_radius(13.))).bg(rgb(CARD))
+        .border_1().border_color(rgb(EDGE))
+}
+fn command(x:f32,y:f32,w:f32,h:f32,name:&'static str,text:&'static str,primary:bool,enabled:bool)->Div{
+    let fill=if !enabled {desk::tone(0xdbeafa,0x2c4561)} else {rgb(if primary{TEAL}else{CARD})};
+    let c=if !enabled{SUB}else if primary{ON_ACCENT}else{INK};
+    let border=if primary{fill}else{rgb(0xd6d6d6)};
+    let hover=skin::button_fill(primary,false);
+    at(x,y,w,h).rounded(px(skin::button_radius())).bg(fill).border_1().border_color(border)
+        .when(enabled,|d|d.hover(move|s|s.bg(hover).border_color(rgb(TEAL))))
+        .child(desk::glyph(name,14.,h*0.5-8.,16.,c))
+        .child(center((w+24.)*0.5,h*0.5,w-38.,text,14.,c))
+}
+fn inline(x:f32,y:f32,w:f32,name:&'static str,text:&'static str)->Div{
+    at(x,y,w,32.).rounded(px(7.)).bg(gpui::rgba(0)).hover(|s|s.bg(rgb(TINT)))
+        .child(desk::glyph(name,9.,8.,16.,TEAL))
+        .child(txt(33.,16.,w-37.,text,13.,TEAL))
+}
 
 fn eligible(p: &Value) -> bool {
     !field(p, "id").is_empty() && p["forAsk"] != true && p["ask"].is_null()
@@ -58,8 +114,8 @@ fn mixed_batch(files: &[String]) -> bool {
     rest.iter().any(|path| TransferHistory::is_web_url(path) != links)
 }
 fn reveal(offset: f32, row: usize) -> f32 {
-    let start = row as f32 * ROW;
-    offset.min(start).max(start + ROW - VISIBLE).max(0.)
+    let start = (row / COLUMNS) as f32 * ROW;
+    offset.min(start).max(start + CARD_H - VISIBLE).max(0.)
 }
 fn status_line(p: &Value) -> String {
     if p["stale"] == true || p["presence"] == "offline" {
@@ -122,8 +178,8 @@ impl Ui {
         let devices = &self.state.devices;
         let selected = resolve(devices, self.desk.selected.as_deref()).map(|(i,_)|i);
         let next = match e.keystroke.key.as_str() {
-            "down" => (selected.map_or(0, |i|i+1)..devices.len()).find(|&i| ready(&devices[i])),
-            "up" => (0..selected.unwrap_or(devices.len())).rev().find(|&i| ready(&devices[i])),
+            "right" | "down" => (selected.map_or(0, |i|i+1)..devices.len()).find(|&i| ready(&devices[i])),
+            "left" | "up" => (0..selected.unwrap_or(devices.len())).rev().find(|&i| ready(&devices[i])),
             "enter" => {
                 if !e.is_held { self.cast_submit(cx); }
                 cx.stop_propagation();
@@ -154,155 +210,177 @@ impl Ui {
         }).detach();
     }
 
+
     fn cast_payload(&self, mut d: Div, y: f32, mixed: bool, cx: &mut Context<Self>) -> (Div, f32) {
-        let files = &self.state.files;
-        let count = files.len();
-        let extra = if mixed { 24. } else { 0. };
-        // Reserve the same two rows before and after a drop. Neither the chosen
-        // recipient nor the send button moves under the pointer as files arrive.
-        let h = PAYLOAD_H + extra;
-        d = d.child(desk::card(y,h))
-            .child(desk::heading(36., y+33., 88., tr("发送内容","Send")))
-            .child(click(desk::btn(240.,y+16.,128.,tr("粘贴","Paste"),false),
-                BASE,cx,|s,_,_|s.paste()))
-            .child(click(desk::btn(376.,y+16.,128.,tr("选择文件","Choose files"),count==0),
-                BASE+2,cx,|s,_,_|s.pick(None)));
-        if count == 0 {
-            let drop=at(36.,y+60.,468.,76.).rounded(px(8.)).bg(rgb(PANEL))
-                .border_1().border_color(desk::tone(0xcfd8e2,0x44505e))
-                .hover(|s|s.bg(desk::tone(0xffffff,0x364b63)).border_color(rgb(TEAL)))
-                .child(icon(234.,23.,"\u{e898}",20.,TEAL))
-                .child(center(234.,52.,448.,tr("拖入文件，或按 Ctrl + V 粘贴文件或链接",
-                    "Drop files here or press Ctrl + V to paste files or links"),13.,SUB));
-            return (d.child(press(drop,BASE+11,cx,|s,_,_|s.pick(None))),h);
+        let files=&self.state.files;
+        let count=files.len();
+        let zh=L::code().starts_with("zh");
+        let h=PAYLOAD_H;
+        if count==0 {
+            let dark=skin::style().dark;
+            let drop=at(20.,y,696.,h).rounded(px(15.))
+                .when(dark,|d|d.bg(desk::tone(0xedf6ff,0x24374e)))
+                .child(artwork(4,0.,0.,696.,h).opacity(if dark{0.065}else{1.}))
+                .child(at(0.,0.,696.,h).rounded(px(15.)).border_2()
+                    .border_color(gpui::rgba(0x00000000))
+                    .when(dark,|d|d.border_color(desk::tone(0x9cbfe8,0x496e9b)))
+                    .hover(|s|s.border_color(rgb(TEAL)))
+                    .drag_over::<ExternalPaths>(|s,_,_,_|s.bg(rgb(TINT)).border_color(rgb(TEAL))))
+                .child(artwork(3,234.,37.,228.,108.))
+                .child(strong(center(348.,164.,620.,tr("拖放文件到这里","Drop files here"),17.,INK)));
+            let width=if zh{114.}else{143.};
+            d=d.child(press(drop,BASE+11,cx,|s,_,_|s.pick(None)))
+                .child(click(command(368.-width-3.,y+195.,width,38.,"folder",tr("选择文件","Choose files"),true,true),
+                    BASE+2,cx,|s,_,_|s.pick(None)))
+                .child(click(command(377.,y+195.,108.,38.,"paste",tr("粘贴","Paste"),false,true),
+                    BASE,cx,|s,_,_|s.paste()));
+            return (d,h)
         }
-        if mixed {
-            d = d.child(txt(36.,y+70.,468.,
-                tr("文件和链接需分开发送，请先移除其中一类。","Send files and links separately. Remove one type to continue."),
-                12.,RED));
-        }
-        d = d.child(txt(122.,y+33.,64.,if L::code().starts_with("zh") {format!("{count} 项")}else{format!("{count} items")},11.,SUB))
-            .child(click(txt(189.,y+33.,54.,tr("清空","Clear all"),12.,TEAL),BASE+3,cx,|s,_,_|{
-                if s.demo {s.state.files.clear()} else {s.dispatch(Action::Clear)}
+        let units=if zh{format!("{count} 项")}else{format!("{count} items")};
+        d=d.child(box_card(y,h))
+            .child(desk::heading(42.,y+33.,if zh {78.}else{123.},tr("已选文件","Selected files")))
+            .child(txt(if zh{121.}else{173.},y+33.,154.,units,13.,SUB))
+            .child(click(inline(331.,y+17.,102.,"close",tr("清空","Clear all")),BASE+3,cx,|s,_,_|{
+                if s.demo{s.state.files.clear()}else{s.dispatch(Action::Clear)}
             }))
-            .child(desk::line(36.,y+60.+extra,468.));
-        let mut queue = div().relative().w(px(468.)).h(px(count as f32*40.)).flex_shrink_0();
-        for (i,path) in files.iter().enumerate() {
-            let file = path.clone();
-            let tip = path.clone();
-            let url = TransferHistory::is_web_url(path);
-            let name = file_label(path);
-            let row = at(0.,i as f32*40.,468.,40.)
-                .child(at(0.,6.,28.,28.).rounded(px(7.)).bg(rgb(TINT))
-                    .child(icon(14.,14.,if url {"\u{e71b}"}else{"\u{e8a5}"},15.,TEAL)))
-                .child(txt(38.,20.,390.,name,13.,INK).id(("cast-file-name",i))
-                    .tooltip(move |_,cx| cx.new(|_|plugin_views::BarTip(tip.clone())).into()))
-                .child(at(436.,4.,32.,32.).id(("cast-file-remove",i))
-                    .cursor_pointer().rounded(px(6.)).hover(|s|s.bg(rgb(TINT)))
-                    .child(icon(16.,16.,"\u{e711}",11.,SUB))
-                    .on_click(cx.listener(move |s,_,_,cx|{
-                        if s.demo {s.state.files.retain(|v|v!=&file)} else {
-                            s.dispatch(Action::Unstage(file.clone()))
-                        }
+            .child(click(command(447.,y+15.,105.,36.,"paste",tr("粘贴","Paste"),false,true),
+                BASE,cx,|s,_,_|s.paste()))
+            .child(click(command(565.,y+15.,129.,36.,"add",tr("添加文件","Add files"),false,true),
+                BASE+2,cx,|s,_,_|s.pick(None)));
+        let top=if mixed {88.}else{66.};
+        if mixed {
+            d=d.child(txt(42.,y+69.,652.,tr("文件和链接需分开发送，请先移除其中一类。",
+                "Send files and links separately. Remove one type to continue."),13.,RED));
+        }
+        let mut queue=div().relative().w(px(652.)).h(px(count as f32*50.)).flex_shrink_0();
+        for (i,path) in files.iter().enumerate(){
+            let file=path.clone();
+            let tip=path.clone();
+            let url=TransferHistory::is_web_url(path);
+            let row=at(0.,i as f32*50.,652.,50.)
+                .child(desk::line(0.,0.,652.))
+                .child(at(0.,9.,32.,32.).rounded(px(8.)).bg(rgb(TINT))
+                    .child(desk::glyph(if url{"link"}else{"file"},7.,7.,18.,TEAL)))
+                .child(txt(46.,25.,558.,file_label(path),14.,INK).id(("cast-file-name",i))
+                    .tooltip(move |_,cx|cx.new(|_|plugin_views::BarTip(tip.clone())).into()))
+                .child(at(612.,9.,32.,32.).id(("cast-file-remove",i)).cursor_pointer()
+                    .rounded(px(7.)).hover(|s|s.bg(rgb(TINT))).child(desk::glyph("close",8.,8.,16.,SUB))
+                    .on_click(cx.listener(move|s,_,_,cx|{
+                        if s.demo{s.state.files.retain(|v|v!=&file)}else{s.dispatch(Action::Unstage(file.clone()))}
                         cx.stop_propagation();
                         cx.notify();
                     })));
-            queue = queue.child(row);
+            queue=queue.child(row);
         }
-        (d.child(at(36.,y+62.+extra,468.,h-72.-extra).id("cast-files").overflow_y_scroll().child(queue)),h)
+        (d.child(at(42.,y+top,652.,h-top-10.).id("cast-files").overflow_y_scroll().child(queue)),h)
     }
 
-    fn cast_recipient_table(&self, mut d: Div, y: f32, cx: &mut Context<Self>) -> Div {
-        let peers = &self.state.devices;
-        d = d.child(desk::card(y,194.))
-            .child(desk::heading(36.,y+31.,88.,tr("接收设备","Recipients")))
-            .child(press(at(126.,y+16.,103.,30.).rounded(px(6.)).hover(|s|s.bg(rgb(TINT)))
-                .child(center(43.,15.,82.,tr("附近设备","Nearby"),13.,TEAL))
-                .child(icon(89.,15.,"\u{e76c}",10.,TEAL)),
-                112022,cx,|s,w,cx|s.desk_switch(false,true,w,cx)))
-            .child(click(desk::btn(240.,y+14.,128.,tr("关联设备","Linked devices"),false),
-                BASE+4,cx,|s,_,_|s.links_ui.home()))
-            .child(at(36.,y+56.,468.,122.).rounded(px(8.)).bg(rgb(CARD))
-                .border_1().border_color(desk::tone(0xcfd8e2,0x44505e)));
-        if self.desk.search.is_some() {
-            d=d.child(desk::disabled(376.,y+14.,128.,tr("搜索中…","Searching…")));
-        } else {
-            d=d.child(click(desk::btn(376.,y+14.,128.,tr("搜索设备","Search devices"),false),
+    fn cast_recipient_table(&self, mut d:Div, y:f32, win:&mut Window, cx:&mut Context<Self>)->Div{
+        let peers=&self.state.devices;
+        let zh=L::code().starts_with("zh");
+        let action=if zh{96.}else{145.};
+        let count=peers.len();
+        d=d.child(desk::heading(20.,y+39.,if zh{70.}else{97.},tr("接收设备","Recipients")))
+            .child(txt(if zh{93.}else{121.},y+40.,60.,count.to_string(),13.,SUB))
+            .child(click(inline(708.-2.*action,y+23.,action,"link",tr("关联设备","Linked devices")),
+                BASE+4,cx,|s,_,_|s.links_ui.home()));
+        if self.desk.search.is_some(){
+            d=d.child(inline(716.-action,y+23.,action,"refresh",tr("搜索中…","Searching…")).opacity(0.6));
+        }else{
+            d=d.child(click(inline(716.-action,y+23.,action,"refresh",tr("重新搜索","Search again")),
                 BASE+5,cx,|s,_,cx|s.cast_refresh(cx)));
         }
-        if peers.is_empty() {
-            let text = if self.desk.search.is_some() {
-                tr("正在搜索附近设备…","Looking for nearby devices…")
-            } else {tr("暂无设备","No devices found")};
-            return d.child(icon(270.,y+87.,"\u{e772}",22.,TEAL))
-                .child(center(270.,y+117.,446.,text,14.,INK))
-                .child(center(270.,y+142.,446.,tr("请检查对方设备是否已开启接收",
-                    "Check that receiving is enabled on the other device"),12.,SUB));
+        let y=y+66.;
+        if peers.is_empty(){
+            let text=if self.desk.search.is_some(){tr("正在搜索附近设备…","Looking for nearby devices…")}
+                else{tr("暂无设备","No devices found")};
+            return d.child(box_card(y,VISIBLE))
+                .child(desk::glyph("near",353.,y+24.,30.,TEAL))
+                .child(strong(center(368.,y+78.,620.,text,15.,INK)))
+                .child(center(368.,y+106.,620.,tr("请检查对方设备是否已开启接收",
+                    "Check that receiving is enabled on the other device"),13.,SUB));
         }
-        let mut list = div().relative().w(px(466.)).h(px(ROW * peers.len() as f32)).flex_shrink_0();
-        for (i,p) in peers.iter().enumerate() {
-            let name = title(p);
-            let route = route(p);
+        let full=ROW*(count.div_ceil(COLUMNS)-1) as f32+CARD_H;
+        let mut list=div().relative().w(px(696.)).h(px(full)).flex_shrink_0();
+        for (i,p) in peers.iter().enumerate(){
+            let name=title(p);
+            let route=route(p);
             let ask=&p["ask"];
             let rid=field(ask,"id");
             let incoming=!rid.is_empty();
             let waiting=incoming && ask["receiving"]!=true;
-            let selected=self.desk.selected.as_deref()==Some(selection(p).as_str());
+            let token=selection(p);
+            let selected=self.desk.selected.as_deref()==Some(token.as_str()) && eligible(p);
             let allowed=ready(p);
             let pinned=p["isDefault"]==true;
             let cue=active(p) || incoming || p["state"]=="failed" || p["unsupported"]==true
                 || p["stale"]==true || p["presence"]=="offline" || p["state"]=="sent"
                 || p["state"]=="declined" || p["state"]=="partial" || p["state"]=="cancelled";
-            let selected_color=if selected {TEAL}else{INK};
             let status=status_line(p);
             let tone=if p["state"]=="sent"{GREEN}else if p["state"]=="failed" || p["unsupported"]==true{RED}else{SUB};
-            let glyph=match field(p,"deviceKind") {
-                "laptop"=>"\u{e7f8}", "desktop"=>"\u{e7f4}",
-                "tablet"=>"\u{e70a}", _=>"\u{e8ea}",
-            };
-            let start=if pinned {64.}else{46.};
-            let mut row = at(0.,ROW*i as f32,466.,ROW).rounded(px(7.))
-                .when(selected,|s|s.bg(desk::tone(0xcedcea,0x364b63)))
-                .when(waiting,|s|s.bg(rgb(TINT)))
-                .when(allowed && !selected,|s|s.hover(|h|h.bg(desk::tone(0xffffff,0x364b63))))
-                .child(at(8.,6.,28.,28.).rounded(px(7.)).bg(rgb(if selected {TEAL}else{PANEL}))
-                    .child(icon(14.,14.,if selected {"\u{e73e}"}else{glyph},15.,
-                        if selected {ON_ACCENT}else if allowed {TEAL}else{SUB})))
-                .when(pinned,|s|s.child(icon(51.,20.,"\u{e735}",11.,TEAL)))
-                .child(txt(start,if cue {11.}else{20.},289.-start,name.clone(),14.,
-                    if allowed || active(p) || incoming {selected_color}else{SUB}))
-                .when(cue, |s|s.child(txt(start,29.,289.-start,status.clone(),11.,tone)));
+            let moving=active(p)||incoming;
+            let x=(i%COLUMNS) as f32*237.;
+            let top=(i/COLUMNS) as f32*ROW;
+            let fade=motion::slide(win,cx,("cast-select",i),if selected{1.}else{0.},self.still).clamp(0.,1.);
+            let radius=skin::card_radius(13.);
+            let mut row=at(x,top,CARD_W,CARD_H)
+                .child(at(0.,0.,CARD_W,CARD_H).rounded(px(radius)).bg(rgb(if waiting{TINT}else{CARD}))
+                    .border_1().border_color(rgb(EDGE))
+                    .when(allowed,|s|s.hover(|h|h.bg(rgb(TINT)).border_color(rgb(TEAL)))))
+                .when(fade>0.001,|row|row.child(at(0.,0.,CARD_W,CARD_H).rounded(px(radius))
+                    .bg(desk::tone(0xf3f9ff,0x24374e)).border_2().border_color(rgb(TEAL)).opacity(fade))
+                    .child(at(191.,13.,18.,18.).rounded_full().bg(rgb(TEAL)).opacity(fade)
+                        .child(desk::glyph("check",3.,3.,12.,ON_ACCENT))))
+                .when(pinned,|s|s.child(icon(21.,21.,"\u{e735}",13.,TEAL)))
+                .child(if moving{peer_art(p,78.,7.,66.,44.)}else{peer_art(p,63.,17.-2.*fade,96.,64.)})
+                .child(strong(center(111.,if moving{65.}else{101.},196.,name.clone(),14.,
+                    if allowed || moving {INK}else{SUB})))
+                .child(center(111.,if moving{87.}else{124.},196.,
+                    if cue&&!status.is_empty(){status.clone()}else{route.clone()},12.5,tone));
             if waiting {
-                row=row.child(self.answer(i,rid,true,305.,7.,71.,1.,cx))
-                    .child(self.answer(i,rid,false,383.,7.,73.,1.,cx));
-            } else if active(p) || incoming {
+                row=row.child(self.answer(i,rid,true,18.,107.,88.,1.16,cx))
+                    .child(self.answer(i,rid,false,116.,107.,88.,1.16,cx));
+            } else if moving {
                 let pct=if incoming {&ask["progress"]}else{&p["progress"]};
-                let pct=pct.as_f64().unwrap_or(0.).clamp(0.,1.) as f32;
-                let width=if active(p) {65.}else{146.};
-                row=row.child(txt(302.,13.,width,route.clone(),11.,SUB))
-                    .child(at(302.,27.,width,4.).rounded_full().bg(rgb(EDGE))
-                        .child(at(0.,0.,width*pct,4.).bg(rgb(TEAL)).rounded_full()));
+                if let Some(pct)=pct.as_f64(){
+                    let pct=pct.clamp(0.,1.) as f32;
+                    row=row.child(at(18.,102.,186.,4.).rounded_full().bg(rgb(EDGE))
+                        .child(at(0.,0.,186.*pct,4.).bg(rgb(TEAL)).rounded_full()));
+                }
                 if active(p) {
                     let id=cancel_target(p);
                     let text=if p["confirmCancel"]==true {tr("确认取消","Confirm")}else{tr("取消发送","Cancel")};
-                    row=row.child(click(button(376.,7.,80.,26.,text,false),BASE+100+i,cx,move|s,_,_|{
+                    row=row.child(click(button(63.,113.,96.,28.,text,false),BASE+100+i,cx,move|s,_,_|{
                         s.dispatch(Action::Transfer("arm_or_cancel_transfer",json!({"deviceId":id})))
                     }));
+                }else{
+                    row=row.child(center(111.,127.,196.,route.clone(),12.,SUB));
                 }
-            } else {
-                row=row.child(txt(302.,20.,148.,route.clone(),12.,if selected {TEAL}else{SUB}).justify_end());
             }
             if !allowed {
                 list=list.child(row);
                 continue;
             }
-            let token=selection(p);
             let group=p["group"].as_str().map(str::to_owned);
             let protocol=field(p,"protocol").to_owned();
             let id=field(p,"id").to_owned();
             let tip=format!("{name} · {route}");
-            let row=row.id(("cast-peer",i)).cursor_pointer()
+            let drop_token=token.clone();
+            let row=row.child(at(0.,0.,CARD_W,CARD_H).rounded(px(radius))
+                    .border_2().border_color(gpui::rgba(0))
+                    .drag_over::<ExternalPaths>(|s,_,_,_|s.border_color(rgb(TEAL)).bg(gpui::rgba(0x1c70c619))))
+                .id(("cast-peer",i)).cursor_pointer()
                 .tooltip(move |_,cx|cx.new(|_|plugin_views::BarTip(tip.clone())).into())
+                .on_drop(cx.listener(move|s,drop:&ExternalPaths,_,cx|{
+                    cx.stop_propagation();
+                    let files=Self::paths(drop);
+                    if !files.is_empty() && !s.links_ui.open() && s.plugin_peer.is_none()
+                        && resolve(&s.state.devices,Some(&drop_token)).is_some_and(|(_,p)|ready(p)) {
+                        s.desk.selected=Some(drop_token.clone());
+                        s.stage_files(files);
+                        cx.notify();
+                    }
+                }))
                 .on_click(cx.listener(move|s,_,_,cx|{
                     s.desk.selected=Some(token.clone());
                     cx.notify();
@@ -315,95 +393,100 @@ impl Ui {
                 }));
             list=list.child(row);
         }
-        d=d.child(at(37.,y+57.,466.,VISIBLE).id("cast-recipients").track_scroll(&self.peers)
+        d=d.child(at(20.,y,696.,VISIBLE).id("cast-recipients").track_scroll(&self.peers)
             .overflow_y_scroll().child(list.on_scroll_wheel(cx.listener(Self::wheel_peer))));
-        if peers.len() as f32 * ROW > VISIBLE {
-            let full=ROW*peers.len() as f32;
+        if full>VISIBLE {
             let thumb=(VISIBLE*VISIBLE/full).max(14.);
             let offset=(-f32::from(self.peers.offset().y)/(full-VISIBLE)).clamp(0.,1.);
-            d=d.child(at(497.,y+57.+offset*(VISIBLE-thumb),3.,thumb).rounded_full().bg(rgb(SUB)).opacity(0.46));
+            d=d.child(at(721.,y+offset*(VISIBLE-thumb),3.,thumb).rounded_full().bg(rgb(SUB)).opacity(0.46));
         }
         d
     }
 
-    pub(super) fn cast_send(&mut self, _win: &mut Window, cx: &mut Context<Self>) -> (Div,f32) {
-        let mut d=div().relative().w(px(540.)).flex_shrink_0();
+    pub(super) fn cast_send(&mut self, win: &mut Window, cx: &mut Context<Self>) -> (Div,f32) {
+        let mut d=div().relative().w(px(736.)).flex_shrink_0();
         let mut y=0.;
         let auto=&self.state.default_dispatch;
         if self.page==Send && !auto.is_null() {
             let waiting=auto["phase"]=="waiting";
             let text=banner_text(auto);
             let tip=text.clone();
-            d=d.child(desk::card(y,56.))
-                .child(txt(36.,y+28.,330.,text,12.,INK).id("cast-dispatch")
+            d=d.child(box_card(y,56.))
+                .child(txt(40.,y+28.,516.,text,13.,INK).id("cast-dispatch")
                     .tooltip(move |_,cx|cx.new(|_|plugin_views::BarTip(tip.clone())).into()))
-                .child(click(desk::btn(376.,y+11.,128.,if waiting{tr("停止等待","Stop waiting")}else{tr("关闭","Dismiss")},false),
+                .child(click(desk::btn(569.,y+11.,128.,if waiting{tr("停止等待","Stop waiting")}else{tr("关闭","Dismiss")},false),
                     BASE+6,cx,|s,_,_|s.dispatch(Action::Transfer("dismiss_default_dispatch", Value::Null))));
             y+=68.;
         }
         let mixed=mixed_batch(&self.state.files);
         let (mut d,payload_height)=self.cast_payload(d,y,mixed,cx);
-        y+=payload_height+12.;
+        y+=payload_height;
         let selected=resolve(&self.state.devices,self.desk.selected.as_deref()).map(|(_,p)|p);
         if selected.is_none() {self.desk.selected=None;}
-        d=self.cast_recipient_table(d,y,cx);
-        y+=194.+12.;
+        d=self.cast_recipient_table(d,y,win,cx);
+        y+=66.+VISIBLE+24.;
         let choice=selected.filter(|p|ready(p));
-        let has_files=!self.state.files.is_empty();
+        let count=self.state.files.len();
         let transfer=selected.filter(|p|active(p)).or_else(||self.state.devices.iter().find(|p|active(p)));
         let summary=selected.or(transfer);
         let hint=self.main_hint();
         let (headline,detail,tone)=if let Some(p)=summary {
             let mut detail=status_line(p);
-            if detail==route(p) {detail.clear();}
+            if detail==route(p) || ready(p) && p["state"].as_str().is_none_or(|s|s.is_empty()||s=="idle") {detail.clear();}
             if p["suggested"]==true {
                 detail=tr("需先确认设备关联","Confirm the device link first").to_owned();
             }
-            (title(p),detail,if p["state"]=="failed"{RED}else if p["state"]=="sent"{GREEN}else{SUB})
-        }else if let Some(hint)=hint {
-            hint
-        }else{
-            let next=if has_files {tr("请选择接收设备","Choose a recipient")}
-                else {tr("添加文件或链接后选择接收设备","Add files or links and choose a recipient")};
+            let text=if active(p){
+                let pct=p["progress"].as_f64().map(|n|format!("  ·  {:.0}%",n.clamp(0.,1.)*100.)).unwrap_or_default();
+                format!("{} {}{pct}",tr("正在发送至","Sending to"),title(p))
+            }else if count>0{format!("{count} {} {}",tr("项  ·  发给","items  ·  To"),title(p))}
+            else if detail.is_empty(){tr("尚未选择文件","No files selected").to_owned()}else{title(p)};
+            (text,detail,if p["state"]=="failed"{RED}else if p["state"]=="sent"{GREEN}else{SUB})
+        }else if let Some(hint)=hint {hint}
+        else{
+            let next=if count>0{tr("请选择接收设备","Choose a recipient")}
+                else{tr("尚未选择文件","No files selected")};
             (next.to_owned(),String::new(),SUB)
         };
-        let h=66.;
-        let symbol=if summary.is_some() {"\u{e724}"}else{"\u{e946}"};
+        let h=61.;
+        let symbol=if summary.is_some_and(active){"send"}else if count>0{"layer"}else{"file"};
         let name_tip=headline.clone();
-        d=d.child(desk::card(y,h))
-            .child(icon(48.,y+33.,symbol,18.,if tone==RED {RED}else{TEAL}))
-            .child(txt(68.,y+if detail.is_empty(){33.}else{21.},298.,headline,14.,INK)
-                .id("cast-summary")
+        d=d.child(desk::line(20.,y,696.))
+            .child(desk::glyph(symbol,20.,y+29.,18.,if tone==RED {RED}else{SUB}))
+            .child(txt(48.,y+if detail.is_empty(){38.}else{24.},349.,headline,13.5,
+                if count>0||!detail.is_empty(){INK}else{SUB}).id("cast-summary")
                 .tooltip(move |_,cx|cx.new(|_|plugin_views::BarTip(name_tip.clone())).into()));
         if !detail.is_empty() {
             let tip=detail.clone();
-            d=d.child(txt(68.,y+45.,298.,detail,12.,tone).id("cast-send-status")
+            d=d.child(txt(48.,y+48.,349.,detail,12.,tone).id("cast-send-status")
                 .tooltip(move |_,cx|cx.new(|_|plugin_views::BarTip(tip.clone())).into()));
         }
         if let Some(p)=summary.filter(|p|active(p)) {
             let id=cancel_target(p);
             let text=if p["confirmCancel"]==true {tr("确认取消","Confirm cancel")}else{tr("取消发送","Cancel send")};
-            d=d.child(click(desk::btn(376.,y+16.,128.,text,false),BASE+7,cx,move |s,_,_|{
+            d=d.child(click(command(552.,y+18.,164.,40.,"close",text,false,true),BASE+7,cx,move |s,_,_|{
                 s.dispatch(Action::Transfer("arm_or_cancel_transfer",json!({"deviceId":id})))
             }));
-        }else if selected.is_some() {
-            d=d.child(click(desk::btn(376.,y+16.,128.,tr("取消选择","Deselect"),false),BASE+8,cx,
-                |s,_,_|s.desk.selected=None));
         }else{
-            d=d.child(click(desk::btn(376.,y+16.,128.,tr("网络设置","Network"),false),BASE+9,cx,|s,w,cx|{
-                if s.page==Main {s.navigate(desk::settings_slot("set.tab.network"),w,cx)}else{s.open_tab(Settings,desk::settings_slot("set.tab.network"),cx)}
-            }));
+            if selected.is_some() {
+                d=d.child(click(inline(405.,y+22.,112.,"close",tr("取消选择","Deselect")),BASE+8,cx,
+                    |s,_,_|s.desk.selected=None));
+            }else if self.state.devices.is_empty() {
+                d=d.child(click(inline(405.,y+22.,112.,"wifi",tr("网络设置","Network")),BASE+9,cx,|s,w,cx|{
+                    if s.page==Main {s.navigate(desk::settings_slot("set.tab.network"),w,cx)}
+                    else{s.open_tab(Settings,desk::settings_slot("set.tab.network"),cx)}
+                }));
+            }
+            let caption=if choice.is_some_and(|p|p["suggested"]==true) {tr("确认关联","Review link")}
+                else if choice.is_some_and(|p|p["group"].is_string()) {tr("选择传输方式","Choose protocol")}
+                else {tr("开始发送","Start sending")};
+            let enabled=count>0 && !mixed && choice.is_some();
+            let width=if L::code().starts_with("zh"){138.}else{175.};
+            let send=command(716.-width,y+18.,width,40.,"send",caption,true,enabled);
+            if enabled { d=d.child(click(send,BASE+10,cx,|s,_,cx|s.cast_submit(cx))); }
+            else {d=d.child(send);}
         }
-        y+=h+12.;
-        let caption=if choice.is_some_and(|p|p["suggested"]==true) {tr("确认关联","Review link")}
-            else if choice.is_some_and(|p|p["group"].is_string()) {tr("选择传输方式","Choose protocol")}
-            else {tr("开始发送","Start sending")};
-        if has_files && !mixed && choice.is_some() {
-            d=d.child(click(desk::btn(20.,y,500.,caption,true),BASE+10,cx,|s,_,cx|s.cast_submit(cx)));
-        }else{
-            d=d.child(desk::disabled(20.,y,500.,caption));
-        }
-        y+=34.;
+        y+=h;
         (d.h(px(y)),y)
     }
 }
@@ -448,10 +531,13 @@ mod tests {
     }
     #[::core::prelude::v1::test]
     fn qingdrop_card_spacing_and_keyboard_scroll() {
-        assert_eq!(PAYLOAD_H+12.+194.+12.+66.+12.+34.,482.);
+        assert_eq!(PAYLOAD_H+66.+VISIBLE+24.+61.,583.);
         assert_eq!(reveal(0.,2),0.);
-        assert_eq!(reveal(0.,3),40.);
-        assert_eq!(reveal(80.,1),40.);
+        assert_eq!(reveal(0.,3),162.);
+        assert_eq!(reveal(80.,1),0.);
+        assert_eq!(reveal(50.,5),162.);
+        assert_eq!(reveal(25.,6),324.);
+        assert_eq!(CARD_W*COLUMNS as f32+15.*(COLUMNS-1) as f32,696.);
         assert_eq!(file_label(r"C:\Users\me\Docs\Plan.pdf"),"Plan.pdf");
         assert_eq!(file_label("https://example.org/hello?test=2"),"example.org/hello");
     }

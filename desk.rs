@@ -6,10 +6,9 @@ use serde_json::json;
 
 // All panel metrics are device-independent. Window and content scroll separately.
 const CAP: f32 = 32.;
-const TOP: f32 = CAP + 76.;
-const FOOT: f32 = 40.;
-const WIDTH: f32 = 540.;
-const TAB: f32 = 112.;
+pub(super) const TOP: f32 = 90.;
+pub(super) const BODY_INSET:f32=TOP+14.;
+const WIDTH:f32=736.;
 
 // Use a single PNG-backed Windows icon family for GPUI, Explorer and the tray.
 // Decode each physical size once. A 16 DIP caption needs a different frame
@@ -50,7 +49,7 @@ pub(super) struct Desk {
     pub(super) channels: bool,
     radar: bool,
     last_offer: String,
-    transition: Option<Instant>,
+    pub(super) transition: Option<Instant>,
 }
 pub(super) fn tr(zh: &'static str, en: &'static str) -> &'static str {
     if L::code().starts_with("zh") { zh } else { en }
@@ -59,13 +58,13 @@ pub(super) fn tone(light: u32, dark: u32) -> Rgba {
     gpui::rgb(if skin::style().dark { dark } else { light })
 }
 pub(super) fn card(y:f32,h:f32) -> Div {
-    at(20.,y,500.,h).rounded(px(10.)).bg(rgb(CARD)).border_1().border_color(rgb(EDGE))
+    at(20.,y,696.,h).rounded(px(13.)).bg(rgb(CARD)).border_1().border_color(rgb(EDGE))
 }
 pub(super) fn heading(x:f32,cy:f32,w:f32,t:impl Into<SharedString>) -> Div {
     strong(txt(x,cy,w,t,16.,INK))
 }
 pub(super) fn line(x:f32,y:f32,w:f32) -> Div {
-    at(x,y,w,1.).bg(tone(0xcfd8e2,0x44505e))
+    at(x,y,w,1.).bg(tone(0xe1e9f3,0x354457))
 }
 pub(super) fn btn(x:f32,y:f32,w:f32,t:impl Into<SharedString>,primary:bool) -> Div {
     button(x,y,w,34.,t,primary)
@@ -83,14 +82,125 @@ pub(super) fn segment(x:f32,y:f32,w:f32,t:impl Into<SharedString>,on:bool)->Div 
         .when(!on,|d|d.hover(|s|s.text_color(rgb(INK))))
         .child(div().min_w_0().truncate().text_size(px(13.)).line_height(px(18.)).child(text))
 }
-pub(super) fn caption_text(page:Page,control:bool)->&'static str {
-    if control { return tr("轻传设置","QingDrop settings"); }
-    match page {
-        History=>tr("传输记录","Transfer history"),
-        Send=>tr("发送文件","Send files"),
-        _=>tr("轻传","QingDrop"),
+pub(super) fn caption_text(_page:Page,_control:bool)->&'static str {tr("轻传","QingDrop")}
+// Icons are the approved 24-unit paths rasterized at 3x. Tint once per palette.
+pub(super) fn glyph(name:&str,x:f32,y:f32,size:f32,color:u32)->Div{
+    use std::{collections::BTreeMap,sync::Arc,cell::RefCell};
+    let index:u32=match name {
+    "send" => 0,
+    "recv" => 1,
+    "near" => 2,
+    "history" => 3,
+    "prefs" => 4,
+    "wifi" => 5,
+    "user" => 6,
+    "relay" => 7,
+    "plugin" => 8,
+    "sliders" => 9,
+    "about" => 10,
+    "refresh" => 11,
+    "file" => 12,
+    "folder" => 13,
+    "paste" => 14,
+    "photo" => 15,
+    "add" => 16,
+    "close" => 17,
+    "min" => 18,
+    "max" => 19,
+    "restore" => 20,
+    "menu" => 21,
+    "edit" => 22,
+    "check" => 23,
+    "right" => 24,
+    "open" => 25,
+    "moon" => 26,
+    "sun" => 27,
+    "laptop" => 28,
+    "pc" => 29,
+    "link" => 30,
+    "layer" => 31,
+    "copy" => 32,
+    "up" => 33,
+    "down" => 34,
+    "shield" => 35,
+    "clock" => 36,
+    "floating" => 37,
+    "bell" => 38,
+    "image" => 39,
+
+        _=>return icon(x+size/2.,y+size/2.,"\u{e946}",size-2.,color)
+    };
+    thread_local!{
+        static STRIP: ::image::RgbaImage=::image::load_from_memory(include_bytes!("glyphs.png")).expect("QingDrop glyphs").to_rgba8();
+        static CACHE:RefCell<BTreeMap<(u32,u32),Arc<Image>>>=Default::default();
+    }
+    let c=skin::raw(color);
+    let image=CACHE.with_borrow_mut(|cache|{
+        if cache.len()>384{cache.clear()}
+        cache.entry((index,c)).or_insert_with(||{
+            let mut tile=STRIP.with(|strip|::image::imageops::crop_imm(strip,index*72,0,72,72).to_image());
+            for p in tile.pixels_mut(){
+                p[0]=(c>>16) as u8;p[1]=(c>>8) as u8;p[2]=c as u8;
+            }
+            let mut out=std::io::Cursor::new(Vec::new());
+            tile.write_to(&mut out,::image::ImageFormat::Png).expect("QingDrop glyph");
+            Arc::new(Image::from_bytes(ImageFormat::Png,out.into_inner()))
+        }).clone()
+    });
+    at(x,y,size,size).child(img(image).size_full())
+}
+
+#[derive(Clone,Copy,PartialEq)]
+enum View { SendFiles, ReceiveFiles, Nearby, Tab(usize) }
+impl View {
+    fn icon(self)->&'static str{
+        match self {
+            Self::SendFiles=>"send",Self::ReceiveFiles=>"recv",Self::Nearby=>"near",
+            Self::Tab(navigation::HISTORY)=>"history",Self::Tab(navigation::WIFI)=>"wifi",
+            Self::Tab(i)=>match navigation::desk_items().get(i+1).map(|row|row.0) {
+                Some("set.tab.general")=>"prefs",Some("set.tab.network")=>"wifi",
+                Some("set.tab.appleid")=>"user",Some("set.tab.mta")=>"relay",
+                Some("set.tab.plugins")=>"plugin",Some("set.tab.store")=>"layer",
+                Some("set.tab.hardware")=>"sliders",Some("set.tab.mcp")=>"pc",
+                Some("set.tab.updates")=>"about",_=>"plugin"
+            }
+        }
+    }
+    fn label(self,fallback:&str)->String {
+        match self {
+            Self::SendFiles=>tr("发送文件","Send files"),
+            Self::ReceiveFiles=>tr("接收文件","Receive files"),
+            Self::Nearby=>tr("附近设备","Nearby devices"),
+            Self::Tab(navigation::HISTORY)=>tr("传输记录","History"),
+            Self::Tab(i) if Some(i)==settings_slot("set.tab.updates")=>tr("关于与更新","About & updates"),
+            Self::Tab(i) if Some(i)==settings_slot("set.tab.appleid")=>tr("Apple 账号","Apple account"),
+            Self::Tab(i) if Some(i)==settings_slot("set.tab.general")=>tr("常规","General"),
+            _=>fallback
+        }.to_owned()
     }
 }
+
+fn maximized(w:&Window)->bool{
+    unsafe{windows_sys::Win32::UI::WindowsAndMessaging::IsZoomed(placement::handle(w) as _)!=0}
+}
+fn zoom(w:&Window){
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW,WM_SYSCOMMAND,SC_RESTORE,SC_MAXIMIZE};
+    let op=if maximized(w){SC_RESTORE}else{SC_MAXIMIZE};
+    unsafe{PostMessageW(placement::handle(w) as _,WM_SYSCOMMAND,op as usize,0);}
+}
+fn rail_fill()->Rgba{tone(0xedf3fa,0x1a222e)}
+fn rail_step(height:f32, count:usize)->f32{
+    ((height-236.)/count.max(1) as f32).clamp(34.,46.).floor()
+}
+fn transfer_meter(state:&live::Snapshot)->Option<f32>{
+    state.devices.iter().find_map(|v|{
+        let a=&v["ask"];
+        let p=if a["receiving"]==true && a["receiveProgressKnown"]!=false {&a["progress"]}
+              else if v["canCancel"]==true && a.is_null(){&v["progress"]}else{return None};
+        p.as_f64().map(|v| (v as f32).clamp(0.,1.))
+    })
+}
+
 fn foot(x:f32,y:f32,w:f32,text:impl Into<SharedString>,on:bool)->Div{
     let title:SharedString=text.into();
     at(x,y,w,30.).rounded(px(7.5)).flex().items_center().justify_center()
@@ -158,20 +268,135 @@ fn pending(s:&live::Snapshot)->&str{
 
 impl Ui {
     pub(super) fn desk_caption(&self,root:Div,width:f32,w:&Window,cx:&mut Context<Self>)->Div{
-        let header=at(0.,0.,width,CAP).bg(tone(0xeff4f9,0x242b34))
-            .child(at(0.,0.,width-92.,CAP).window_control_area(WindowControlArea::Drag))
-            .child(logo(12.,8.,16.,w))
-            .child(txt(35.,16.,width-130.,caption_text(self.page,self.desk.control),12.,INK))
+        let h=at(0.,0.,width,CAP)
+            .child(at(0.,0.,(width-138.).max(1.),CAP).window_control_area(WindowControlArea::Drag))
+            .child(press(at(width-138.,0.,46.,CAP).hover(|s|s.bg(rgb(TINT)))
+                .child(glyph("min",15.,8.,16.,SUB)),112001,cx,|_,w,_|w.minimize_window()))
             .child(press(at(width-92.,0.,46.,CAP).hover(|s|s.bg(rgb(TINT)))
-                .child(icon(23.,16.,"\u{e921}",10.,INK)),112001,cx,|_,w,_|w.minimize_window()))
+                .child(glyph(if maximized(w){"restore"}else{"max"},15.,8.,16.,SUB)),
+                112003,cx,|_,w,_|zoom(w)))
             .child(press(at(width-46.,0.,46.,CAP).group("desk-close")
                 .hover(|s|s.bg(gpui::rgb(0xc42b1c)))
-                .child(icon(23.,16.,"\u{e8bb}",10.,INK)
+                .child(icon(23.,16.,"\u{e8bb}",10.,SUB)
                     .group_hover("desk-close",|s|s.text_color(gpui::rgb(0xffffff)))),
                 112002,cx,|s,w,cx|s.close_panel(w,cx)));
-        root.child(header)
+        root.child(h)
     }
+    pub(super) fn desk_goto(&mut self,tab:Option<usize>,w:&mut Window,cx:&mut Context<Self>){
+        self.navigate(tab,w,cx)
+    }
+    fn current_view(&self)->View{
+        if let Some(t)=self.nav.tab{View::Tab(t)}
+        else if self.desk.receive{View::ReceiveFiles}
+        else if self.desk.radar{View::Nearby}
+        else{View::SendFiles}
+    }
+    fn pick_view(&mut self,view:View,w:&mut Window,cx:&mut Context<Self>){
+        if view==self.current_view(){return}
+        match view{
+            View::Tab(slot)=>self.navigate(Some(slot),w,cx),
+            _=>self.desk_switch(view==View::ReceiveFiles,view==View::Nearby,w,cx),
+        }
+    }
+    fn sidebar(&self,width:f32,h:f32,tabs:&[SettingsTab],w:&mut Window,cx:&mut Context<Self>)->Div{
+        let tight=width<130.;
+        let gap=if tight{7.}else{14.};
+        let row=width-2.*gap;
+        let here=self.current_view();
+        let about=settings_slot("set.tab.updates").map(View::Tab);
+        let mut entries=vec![(View::SendFiles,"",""),(View::ReceiveFiles,"",""),(View::Nearby,"",""),
+            (View::Tab(navigation::HISTORY),"","")];
+        for (slot,ic,title) in tabs {
+            let view=View::Tab(*slot);
+            if Some(view)!=about && *slot!=navigation::HISTORY {entries.push((view,*ic,title.as_str()));}
+        }
+        let delta=rail_step(h,entries.len());
+        let slot_h=delta-3.;
+        let top=if tight{63.}else{80.};
+        let offset=if tight{0.}else{27.};
+        let group=if tight{16.}else{55.};
+        let sy=|i:usize| offset + delta*i as f32+if i>=4{group}else{0.};
+        let full=sy(entries.len())+4.;
+        let target=entries.iter().position(|r|r.0==here).map(sy);
+        let at_y=motion::slide(w,cx,"qd-nav-y",target.unwrap_or(full),self.still);
+        let a=motion::glide_to(w,cx,"qd-nav-fill",if target.is_some(){1.}else{0.},self.still,0.12);
+        let mut list=div().relative().w(px(width-1.)).h(px(full)).flex_shrink_0()
+            .child(line(gap+4.,offset+delta*4.+7.,row-8.))
+            .child(at(gap,at_y,row,slot_h).rounded(px(9.)).bg(rgb(TINT)).opacity(a)
+                .child(at(0.,(slot_h-18.)/2.,3.,18.).rounded(px(2.)).bg(rgb(TEAL))));
+        if !tight{
+            list=list.child(txt(28.,11.,row-14.,tr("文件传输","Transfers"),12.,SUB))
+                .child(txt(28.,sy(4)-17.,row-14.,tr("应用设置","Preferences"),12.,SUB));
+        }
+        for (i,(view,upstream,text)) in entries.iter().copied().enumerate(){
+            let active=here==view;
+            let ink=if active{TEAL}else{INK};
+            let line_color=if active{TEAL}else{SUB};
+            let title=view.label(text);
+            let mut item=at(gap,sy(i),row,slot_h).rounded(px(9.))
+                .when(!active,|d|d.hover(|s|s.bg(tone(0xe2ecf7,0x233548))));
+            let gx=if tight{(row-19.)/2.}else{13.};
+            let art=match view{
+                View::Tab(j) if j>=apps::FIRST && j!=navigation::HISTORY && j!=navigation::WIFI && !upstream.is_empty()=>
+                    icon(gx+9.5,slot_h/2.,upstream,16.,line_color),
+                _=>glyph(view.icon(),gx,(slot_h-19.)/2.,19.,line_color)
+            };
+            item=item.child(art);
+            let pct=if i==3{transfer_meter(&self.state)}else{None};
+            if !tight {
+                item=item.child(txt(44.,slot_h/2.,row-if pct.is_some(){88.}else{48.},title.clone(),14.,ink)
+                    .when(active,strong));
+            }
+            if let Some(p)=pct{
+                item=item.child(at(12.,slot_h-4.,(row-24.)*p,2.).rounded(px(1.)).bg(rgb(TEAL)));
+                if !tight{item=item.child(numeric(txt(row-46.,slot_h/2.,40.,format!("{:.0}%",100.*p),11.,TEAL)).justify_end());}
+            }
+            if i==1 && !pending(&self.state).is_empty(){item=item.child(radar::disc(row-12.,slot_h/2.,4.,TEAL));}
+            let control=press(item,112200+i,cx,move|s,w,cx|s.pick_view(view,w,cx))
+                .active(|s|s.bg(rgb(TINT)));
+            list=list.child(if tight{control.tooltip(move|_,cx|cx.new(|_|plugin_views::BarTip(title.clone())).into())}else{control});
+        }
+        let foot=if tight{139.}else{73.};
+        let brand=at(gap,if tight{14.}else{18.},row,46.)
+            .child(logo(if tight{(row-40.)/2.}else{10.},3.,40.,w))
+            .when(!tight,|d|d.child(label(tr("轻传","QingDrop"),20.,INK).font_weight(FontWeight::SEMIBOLD)
+                .absolute().left(px(63.)).top(px(10.))));
+        let mut pane=at(0.,0.,width,h).bg(rail_fill()).border_r_1().border_color(rgb(EDGE))
+            .child(press(brand,112007,cx,|s,w,cx|s.pick_view(View::SendFiles,w,cx)))
+            .child(at(0.,top,width-1.,(h-top-foot).max(1.)).id("qing-pages").overflow_y_scroll().child(list))
+            .child(line(gap,h-foot+2.,row));
+        let ay=h-foot+14.;
+        if let Some(view)=about{
+            let on=here==view;
+            let c=if on{TEAL}else{INK};
+            let mut item=at(gap,ay,if tight{row}else{row-42.},38.).rounded(px(9.))
+                .when(on,|d|d.bg(rgb(TINT)).child(at(0.,10.,3.,18.).rounded(px(2.)).bg(rgb(TEAL))))
+                .when(!on,|d|d.hover(|s|s.bg(tone(0xe2ecf7,0x233548))))
+                .child(glyph("about",if tight{(row-19.)/2.}else{13.},9.5,19.,if on{TEAL}else{SUB}));
+            if !tight{item=item.child(txt(44.,19.,row-86.,view.label(""),14.,c).when(on,strong));}
+            if self.banner{item=item.child(radar::disc(if tight{row-6.}else{row-52.},10.,3.,TEAL));}
+            pane=pane.child(press(item,112101,cx,move|s,w,cx|s.pick_view(view,w,cx)));
+        }
+        let dark=skin::style().dark;
+        let next=if dark{"light"}else{"dark"};
+        let bx=if tight{(width-34.)/2.}else{width-51.};
+        let by=if tight{ay+80.}else{ay+2.};
+        let theme=at(bx,by,34.,34.).rounded(px(8.)).hover(|s|s.bg(rgb(TINT)))
+            .child(glyph(if dark{"sun"}else{"moon"},8.,8.,18.,SUB));
+        let quick=at(if tight{bx}else{width-53.},if tight{ay+40.}else{26.},34.,34.)
+            .rounded(px(9.)).hover(|s|s.bg(rgb(TINT))).child(glyph("sliders",8.,8.,18.,SUB));
+        pane.child(press(theme,112100,cx,move|s,_,cx|{
+            s.state.color_mode=next.into();
+            skin::activate(&s.state);
+            if s.live.is_some(){s.dispatch(live::Action::Settings(json!({"ColorMode":next})));}
+            cx.refresh_windows();
+        }).tooltip(move |_,cx|cx.new(|_|plugin_views::BarTip(if dark{tr("切换到浅色","Light mode")}else{tr("切换到深色","Dark mode")}.to_owned())).into()))
+        .child(press(quick,112025,cx,|s,_,_|{if s.quick_popup.take().is_none(){s.quick_popup=Some(Instant::now());}})
+           .tooltip(|_,cx|cx.new(|_|plugin_views::BarTip(tr("快捷控制","Quick controls").to_owned())).into()))
+    }
+
     pub(super) fn desk_switch(&mut self,receive:bool,radar:bool,w:&mut Window,cx:&mut Context<Self>){
+        if self.nav.tab.is_some(){self.navigate(None,w,cx);}
         w.blur();
         self.quick_popup=None;
         self.plugin_peer=None;
@@ -208,43 +433,9 @@ impl Ui {
             self.cast_send_keys(e,w,cx);
         }
     }
-    fn desk_brand(&self,w:&mut Window,cx:&mut Context<Self>)->Div{
-        let title=at(0.,CAP,WIDTH,76.)
-            .child(logo(20.,20.,40.,w))
-            .child(strong(txt(68.,40.,48.,"轻传",19.,INK)))
-            .child(txt(114.,42.,112.,"QingDrop",11.,SUB));
-        let position=motion::slide(w,cx,"desk-choice",if self.desk.receive{TAB}else{0.},self.still);
-        let mut tabs=at(288.,21.,232.,38.).rounded(px(10.)).bg(tone(0xd2dce6,0x151b23))
-            .child(at(4.+position,4.,TAB,30.).rounded(px(7.5)).bg(rgb(CARD)).border_1()
-                .border_color(tone(0xc1ccda,0x47576a)));
-        for (i,t) in [tr("发送文件","Send"),tr("接收文件","Receive")].into_iter().enumerate(){
-            let recv=i==1;
-            let active=self.desk.receive==recv;
-            let tab=segment(4.+i as f32*TAB,4.,TAB,t,active);
-            tabs=tabs.child(press(tab,112010+i,cx,move|s,w,cx|{
-                if s.desk.receive != recv || s.desk.radar {s.desk_switch(recv,false,w,cx);}
-            }));
-        }
-        title.child(tabs)
-    }
-    fn desk_footer(&self,y:f32,cx:&mut Context<Self>)->Div{
-        let version = format!("v{}", nekodrop_core::APP_VERSION);
-        let mut info = at(15.,5.,94.,30.).rounded(px(6.)).hover(|s|s.bg(rgb(TINT)))
-            .child(numeric(txt(5.,15.,79.,version,11.,if self.banner{TEAL}else{SUB})));
-        if self.banner {
-            info=info.child(at(80.,12.,6.,6.).rounded_full().bg(rgb(TEAL)));
-        }
-        at(0.,y,WIDTH,FOOT)
-            .child(at(20.,0.,500.,1.).bg(tone(0xbcc9d6,0x475362)))
-            .child(press(info,112021,cx,
-                |s,_,cx|s.open_tab(Settings,settings_slot("set.tab.updates"),cx)))
-            .child(press(foot(232.,5.,96.,tr("传输记录","History"),false),112024,cx,|s,_,cx|s.open(History,cx)))
-            .child(press(foot(330.,5.,96.,tr("快捷控制","Controls"),self.quick_popup.is_some()),
-                112025,cx,|s,_,_|{if s.quick_popup.take().is_none(){s.quick_popup=Some(Instant::now());}}))
-            .child(press(foot(428.,5.,96.,tr("设置","Settings"),false),112026,cx,|s,_,cx|s.open(Settings,cx)))
-    }
+
     fn desk_radar(&mut self,win:&mut Window,cx:&mut Context<Self>)->(Div,f32) {
-        let mut header=card(0.,440.).child(heading(16.,31.,175.,tr("附近设备","Nearby devices")));
+        let mut header=card(0.,532.).child(heading(16.,31.,175.,tr("附近设备","Nearby devices")));
         let registered = nekodrop_core::modules::Modules::VIEWS;
         let views: Vec<usize> = if self.demo || self.live.is_none() {
             (0..registered.len()).collect()
@@ -265,34 +456,34 @@ impl Ui {
                 }));
         }
         if len != 0 {
-            header = header.child(at(482.-width,14.,width,38.).id("device-views")
+            header = header.child(at(678.-width,14.,width,38.).id("device-views")
                 .overflow_x_scroll().child(choices));
         }
-        let map=self.stage(466.,358.,win,cx);
+        let map=self.stage(662.,452.,win,cx);
         let n=self.state.files.len();
         let text=if n==0 {tr("选择设备后添加文件","Choose a device to add files").to_owned()}
             else {L::f("main.count",&[&n])};
-        let inner=header.child(line(16.,60.,466.)).child(at(16.,66.,466.,358.).overflow_hidden().child(map));
-        (div().relative().w(px(WIDTH)).h(px(474.)).flex_shrink_0()
-            .child(inner).child(txt(26.,458.,380.,text,12.,SUB))
-            .child(press(foot(390.,444.,130.,tr("返回发送面板","Back to send"),true),
-                112053,cx,|s,w,cx|s.desk_switch(false,false,w,cx))),474.)
+        let inner=header.child(line(16.,60.,662.)).child(at(16.,66.,662.,452.).overflow_hidden().child(map));
+        (div().relative().w(px(WIDTH)).h(px(580.)).flex_shrink_0()
+            .child(inner).child(txt(26.,556.,462.,text,12.,SUB))
+            .child(press(foot(584.,541.,130.,tr("返回发送面板","Back to send"),true),
+                112053,cx,|s,w,cx|s.desk_switch(false,false,w,cx))),580.)
     }
     fn desk_messages(&self,mut d:Div,h:f32,cx:&mut Context<Self>)->(Div,f32){
         let mut y=0.;
         if self.state.download.is_some() || self.banner {
-            let mut row=at(20.,0.,500.,38.).rounded(px(8.)).bg(rgb(TINT));
+            let mut row=at(20.,0.,696.,38.).rounded(px(8.)).bg(rgb(TINT));
             if self.state.download.is_some() {
-                row=row.child(txt(12.,19.,475.,self.state.update_status.clone(),12.,INK));
+                row=row.child(txt(12.,19.,671.,self.state.update_status.clone(),12.,INK));
             } else {
                 let tag=self.state.update_tag.as_deref().unwrap_or("").trim_start_matches('v');
                 let title=L::f(if self.state.update_preview{"update.barPreview"}else{"update.bar"},&[&tag]);
-                row=row.child(strong(txt(12.,19.,266.,title,12.,INK)))
-                    .child(click(button(280.,4.,102.,30.,L::t("update.now"),true),112061,cx,|s,_,_|{
+                row=row.child(strong(txt(12.,19.,462.,title,12.,INK)))
+                    .child(click(button(476.,4.,102.,30.,L::t("update.now"),true),112061,cx,|s,_,_|{
                         if let Some(t)=s.state.update_tag.clone(){s.dispatch(live::Action::Update(Some(t)))}
                         else {s.banner=false;}
                     }))
-                    .child(click(button(390.,4.,102.,30.,L::t("update.later"),false),112062,cx,|s,_,_|{
+                    .child(click(button(586.,4.,102.,30.,L::t("update.later"),false),112062,cx,|s,_,_|{
                         if let Some(t)=s.state.update_tag.clone(){s.dispatch(live::Action::Skip(t))}
                         s.banner=false;
                     }));
@@ -306,10 +497,10 @@ impl Ui {
             let busy=self.state.race["busy"].is_string();
             let mode=if busy{"正在校验"}else if self.state.race["dir"]==0{"发送 1 GB"}else{"等待接收 1 GB"};
             let mut row=card(y,48.).child(txt(16.,24.,240.,format!("竞速 · {name} · {mode}"),13.,INK))
-                .child(click(btn(378.,6.,106.,tr("取消","Cancel"),false),112064,cx,
+                .child(click(btn(574.,6.,106.,tr("取消","Cancel"),false),112064,cx,
                     |s,_,_|s.dispatch(live::Action::Race(json!({"op":"cancel"})))));
             if self.state.race["protocol"]=="xiaomi" && self.state.race["dir"]==1 && !busy {
-                row=row.child(click(btn(264.,6.,106.,tr("显示二维码","Show QR"),true),112065,cx,
+                row=row.child(click(btn(460.,6.,106.,tr("显示二维码","Show QR"),true),112065,cx,
                     |s,_,cx|xiaomi_share::open(s,cx)));
             }
             d=d.child(row);
@@ -318,56 +509,6 @@ impl Ui {
         (d,y)
     }
     pub(super) fn desk_home(&mut self,mut root:Div,width:f32,height:f32,w:&mut Window,cx:&mut Context<Self>)->Div{
-        if self.race_nav.take()==Some(true) && let Some(slot)=self.state.apps.find(live::race::WORKER) {
-            let me=cx.weak_entity();
-            w.defer(cx,move|_,cx|{let _=me.update(cx,|s,cx|s.open_tab(Settings,Some(slot),cx));});
-        }
-        if !self.demo && self.page==Main && !self.desk.rename && !self.links_ui.open() {
-            let id=pending(&self.state).to_string();
-            if id!=self.desk.last_offer {
-                if !id.is_empty(){self.desk_switch(true,false,w,cx);}
-                self.desk.last_offer=id;
-            }
-        }
-        let h=(height-TOP-FOOT-8.).max(1.);
-        let x=((width-WIDTH)*0.5).max(0.).round();
-        let (page,ph)=if self.desk.receive {self.cast_receive(w,cx)}
-            else if self.desk.radar {self.desk_radar(w,cx)}
-            else {self.cast_send(w,cx)};
-        let (messages,y)=self.desk_messages(div().relative().w(px(WIDTH)).flex_shrink_0(),h,cx);
-        let mut fade=1.;
-        if !self.still && let Some(at)=self.desk.transition {
-            let p=(at.elapsed().as_secs_f32()/0.16).min(1.);
-            if p<1. {fade=placement::fluent(p,true);w.request_animation_frame();}
-            else {self.desk.transition=None;}
-        }
-        let full=ph+y+3.;
-        let body=messages.h(px(full)).child(at(0.,y+5.*(1.-fade),WIDTH,ph)
-            .opacity(0.5+0.5*fade).child(page)).on_scroll_wheel(cx.listener(Self::wheel));
-        let clip=at(0.,TOP,WIDTH,h).id("desk-scroll").track_scroll(&self.scroll)
-            .overflow_y_scroll().child(body);
-        let thumb=(h*h/full.max(h)).max(28.);
-        let content=div().relative().w(px(WIDTH)).h(px(height)).flex_shrink_0()
-            .child(self.desk_brand(w,cx))
-            .child(clip)
-            .child(self.scrollbar(532.,5.,TOP,h,thumb,cx))
-            .child(self.desk_footer(height-FOOT,cx));
-        root=root.on_key_down(cx.listener(Self::desk_keys))
-            .child(at(x,0.,width.min(WIDTH),height).id("desk-surface").overflow_x_scroll()
-                .drag_over::<ExternalPaths>(|s,_,_,_|s.border_2().border_color(rgb(TEAL)))
-                .on_drop(cx.listener(|s,drop:&ExternalPaths,w,cx|{
-                    let paths=Self::paths(drop);
-                    if !paths.is_empty() && !s.links_ui.open(){
-                        if s.desk.receive || s.desk.radar {s.desk_switch(false,false,w,cx);}
-                        s.stage_files(paths);
-                        cx.stop_propagation();
-                    }
-                })).child(content));
-        self.quick_menu(root,height,w,cx)
-    }
-    // The settings host owns its editor. Saving or closing it never navigates
-    // the other window or clears its staged files and device selection.
-    pub(super) fn desk_settings(&mut self,root:Div,width:f32,height:f32,w:&mut Window,cx:&mut Context<Self>)->Div{
         let plugin_page = || settings_slot("set.tab.plugins").or_else(|| settings_slot("set.tab.general"));
         if self.nav.tab.is_some_and(|i|i>=apps::FIRST && self.state.apps.page(i).is_none()){
             self.navigate(plugin_page(),w,cx);
@@ -379,46 +520,80 @@ impl Ui {
                 self.navigate(plugin_page(),w,cx);
             }
         }
+        if !self.demo && self.nav.tab.is_none() && !self.desk.rename && !self.links_ui.open(){
+            let id=pending(&self.state).to_string();
+            if id!=self.desk.last_offer{
+                if !id.is_empty() && !self.desk.receive {self.desk_switch(true,false,w,cx);}
+                self.desk.last_offer=id;
+            }
+        }
         let show_mcp=self.demo || mcp::installed();
         let order=navigation::desk_order(&self.state.apps,show_mcp);
         let tabs=settings_tabs(&self.state,navigation::desk_items(),&order,show_mcp);
-        let mut list=div().relative().w(px(174.)).h(px(tabs.len() as f32*40.+8.)).flex_shrink_0();
-        for (i,(slot,glyph,title)) in tabs.into_iter().enumerate(){
-            let on=self.nav.tab==Some(slot);
-            let c=if on{TEAL}else{INK};
-            let row=at(12.,4.+i as f32*40.,150.,36.)
-                .rounded(px(8.))
-                .when(on,|d|d.bg(rgb(TINT)))
-                .when(!on,|d|d.hover(|s|s.bg(rgb(BG))))
-                .child(icon(19.,18.,glyph,15.,if on{c}else{SUB}))
-                .child(txt(36.,18.,110.,title,13.,c).when(on,|d|d.font_weight(FontWeight::SEMIBOLD)));
-            list=list.child(press(row,112200+i,cx,move|s,w,cx|s.navigate(Some(slot),w,cx)));
+        let rail=if width>=942.{212.}else if width>=917.{181.}else{64.};
+        let h=(height-BODY_INSET).max(1.);
+        let area=(width-rail).max(1.);
+        let x=rail+((area-WIDTH)*0.5).max(0.).floor();
+        let view=self.current_view();
+        let title=view.label(tabs.iter().find(|t|self.nav.tab==Some(t.0)).map(|t|t.2.as_str()).unwrap_or(""));
+        let mut page=div().relative().w(px(WIDTH)).h(px(height)).flex_shrink_0()
+            .child(at(20.,37.,if self.nav.tab.is_none(){355.}else{683.},37.)
+                .flex().items_center().overflow_hidden()
+                .child(label(title,24.,INK).font_weight(FontWeight::BOLD).truncate()));
+        let mut fade=1.;
+        if !self.still && let Some(t)=self.desk.transition {
+            let p=(t.elapsed().as_secs_f32()/0.18).min(1.);
+            if p<1. {fade=0.38+0.62*placement::fluent(p,true);w.request_animation_frame();}
+            else {self.desk.transition=None;}
         }
-        let (glyph,label,next)=match self.state.color_mode.as_str(){
-            "dark"=>("\u{e708}",tr("深色","Dark"),"light"),
-            "light"=>("\u{e706}",tr("浅色","Light"),"system"),
-            _=>("\u{e7f4}",tr("跟随系统","System"),"dark")
-        };
-        let mode=at(12.,height-48.,150.,36.).rounded(px(8.)).hover(|s|s.bg(rgb(TINT)))
-            .child(icon(19.,18.,glyph,14.,SUB)).child(txt(36.,18.,95.,label,13.,SUB))
-            .child(icon(132.,18.,"\u{e895}",12.,SUB));
-        let left=at(0.,CAP,176.,height-CAP).bg(rgb(CARD)).border_r_1().border_color(rgb(EDGE))
-            .child(logo(16.,16.,32.,w)).child(heading(58.,33.,100.,tr("轻传设置","Settings")))
-            .child(line(16.,64.,144.))
-            .child(at(0.,70.,175.,(height-162.).max(1.)).id("desk-settings-tabs").overflow_y_scroll().child(list));
-        let mut page=at(176.,0.,forms::WIDTH,height).overflow_hidden();
-        if let Some(wifi)=self.nav.wireless.as_ref(){page=page.child(wifi.clone());}
-        else if let Some(editor)=self.nav.editor.as_ref(){page=page.child(editor.clone());}
-        let canvas=div().relative().w(px(176.+forms::WIDTH)).h(px(height)).flex_shrink_0()
-            .child(left).child(page)
-            .child(line(16.,height-56.,144.))
-            .child(press(mode,112100,cx,move|s,_,cx|{
-                s.state.color_mode=next.into();
-                skin::activate(&s.state);
-                if s.live.is_some(){s.dispatch(live::Action::Settings(json!({"ColorMode":next})));}
-                cx.refresh_windows();
+        if self.nav.tab.is_some(){
+            let mut content=at(0.,TOP,WIDTH,h).overflow_hidden().opacity(fade);
+            if let Some(pane)=&self.nav.wireless{
+                if self.nav.tab==Some(navigation::WIFI){
+                    content=content.child(at((WIDTH-forms::WIDTH)*0.5,0.,forms::WIDTH,h).child(pane.clone()))
+                }else{content=content.child(pane.clone())}
+            }else if let Some(ed)=&self.nav.editor{
+                content=content.child(ed.clone())
+            }
+            page=page.child(content);
+        }else{
+            let name=if self.name.is_empty(){nekodrop_core::persistence::qingdrop_default_name()}else{self.name.clone()};
+            let online=self.demo||(!self.offline && self.state.online);
+            let chip=at(384.,39.,340.,33.).rounded(px(8.))
+                .hover(|s|s.bg(rgb(TINT))).flex().items_center().justify_end().gap(px(8.)).px(px(10.))
+                .child(div().size(px(7.)).rounded_full().flex_shrink_0().bg(if online{tone(0x18a77c,0x48cda7)}else{rgb(SUB)}))
+                .child(label(name,13.,SUB).min_w_0().truncate())
+                .child(div().relative().size(px(15.)).flex_shrink_0().child(glyph("edit",0.,0.,15.,SUB)));
+            page=page.child(press(chip,112042,cx,|s,w,cx|{
+                if !s.desk.receive{s.desk_switch(true,false,w,cx)}
+                s.receive_rename(w,cx);
             }));
-        root.child(at(0.,0.,width,height).id("desk-settings").overflow_x_scroll().child(canvas))
+            let (body,ph)=if self.desk.receive {self.cast_receive(w,cx)}
+                else if self.desk.radar {self.desk_radar(w,cx)}
+                else {self.cast_send(w,cx)};
+            let (messages,y)=self.desk_messages(div().relative().w(px(WIDTH)).flex_shrink_0(),h,cx);
+            let full=ph+y;
+            let contents=messages.h(px(full)).child(at(0.,y,WIDTH,ph).opacity(fade).child(body))
+                .on_scroll_wheel(cx.listener(Self::wheel));
+            let clip=at(0.,TOP,WIDTH,h).id("desk-scroll").track_scroll(&self.scroll)
+                .overflow_y_scroll().child(contents);
+            let thumb=(h*h/full.max(h)).max(28.);
+            page=page.child(clip).child(self.scrollbar(727.,5.,TOP,h,thumb,cx));
+            root=root.on_key_down(cx.listener(Self::desk_keys));
+        }
+        let surface=at(x,0.,area.min(WIDTH),height).id("desk-surface").overflow_x_scroll().child(page);
+        let surface=if self.nav.tab.is_some(){surface}else{surface
+            .drag_over::<ExternalPaths>(|s,_,_,_|s.bg(rgb(TINT)))
+            .on_drop(cx.listener(|s,drop:&ExternalPaths,w,cx|{
+                let paths=Self::paths(drop);
+                if !paths.is_empty() && !s.links_ui.open(){
+                    if s.desk.receive || s.desk.radar{s.desk_switch(false,false,w,cx);}
+                    s.stage_files(paths);
+                    cx.stop_propagation();
+                }
+            }))};
+        root=root.child(self.sidebar(rail,height,&tabs,w,cx)).child(surface);
+        self.quick_menu(root,height,w,cx)
     }
 }
 
@@ -479,8 +654,9 @@ mod tests{
     }
     #[::core::prelude::v1::test]
     fn control_surface_has_space_for_the_primary_action(){
-        assert!(642.-TOP-FOOT-8. >= 152.+12.+194.+12.+66.+12.+34.);
-        assert_eq!(WIDTH-20.-288.,TAB*2.+8.);
-        assert_eq!(176.+forms::WIDTH,728.);
+        assert!(716.-BODY_INSET >= 583.);
+        assert_eq!(WIDTH-40.,696.);
+        assert_eq!(WIDTH,forms::WIDE);
+        assert!(rail_step(716.,12) >= 38.);
     }
 }

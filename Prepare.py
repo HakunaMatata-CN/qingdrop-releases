@@ -143,7 +143,19 @@ def integrate():
         shutil.copyfile(ROOT/Path(path).name,UP/path)
     git('add','--force','--',*UI)
     print('QingDrop adapters:',stats)
-    return set(choices)|UI
+
+    # Feiye binds presentation only. An unmergeable author change must fail closed.
+    design = { 'rust/crates/nekodrop-gpui/src/'+f for f in ['main.rs', 'navigation.rs', 'wireless.rs', 'placement.rs', 'skin.rs', 'shell.rs', 'quick.rs', 'forms.rs', 'general.rs', 'pages.rs', 'preferences.rs', 'about.rs'] }
+    pictures = ['glyphs.png', 'send_computer.png', 'send_folder.png', 'send_phone.png', 'send_tablet.png', 'send_zone.png', 'settings_neko.png']
+    subprocess.run(['git','-C',str(UP),'apply','--index','--whitespace=error-all','-'],
+                   input=(ROOT/'feiye.patch').read_bytes().replace(b'\r\n',b'\n'), check=True)
+    for f in pictures:
+        p = 'rust/crates/nekodrop-gpui/src/'+f
+        require(not (UP/p).exists(),'Image name conflict: '+f)
+        shutil.copyfile(ROOT/f, UP/p)
+        git('add','--force','--',p)
+        design.add(p)
+    return set(choices)|UI|design
 
 def snapshot():
     with zipfile.ZipFile('source.zip','w',zipfile.ZIP_DEFLATED) as z:

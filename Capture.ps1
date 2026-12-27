@@ -109,7 +109,15 @@ function Save-DemoFrame([Diagnostics.Process]$Process, [string]$Destination) {
 }
 
 $pages = [ordered]@{
-    'send' = ''
+    'send' = '--no-files'
+    'empty' = '--empty'
+    'near' = '--near-panel'
+    'queue' = ''
+    'about' = '--settings --about-panel'
+    'wifi' = '--wifi'
+    'active' = '--receiving'
+    'store' = '--store'
+    'dark' = '--no-files --dark'
     'receive' = '--receive-panel'
     'history' = '--history'
     'settings' = '--settings'
@@ -129,7 +137,7 @@ try {
             $info.UseShellExecute = $false
             $info.ArgumentList.Add('--demo')
             $info.ArgumentList.Add('--locale=zh')
-            if ($pages[$view]) { $info.ArgumentList.Add($pages[$view]) }
+            if ($pages[$view]) { foreach ($arg in ($pages[$view] -split ' ')) { $info.ArgumentList.Add($arg) } }
             foreach ($key in 'TEMP','TMP','LOCALAPPDATA','APPDATA','USERPROFILE') {
                 $info.Environment[$key] = $sandbox
             }

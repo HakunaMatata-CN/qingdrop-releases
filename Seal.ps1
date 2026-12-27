@@ -17,7 +17,7 @@ if ((Get-Content "$exe.sha256" -Raw).Trim() -cne "$hash  $stem.exe") { throw 'In
 轻传 Windows $($release.version)  ·  内部测试包，未签名，未经正式发布
 
 $guide
-轻传是基于 zheznanohana 及贡献者的 NekoDrop 重做控制面板的非官方客户端。
+轻传是基于 zheznanohana 及贡献者的 NekoDrop 适配单窗口界面的非官方客户端。
 原项目 https://github.com/zheznanohana/nekodrop
 上游提交 $($release.sha)
 轻传源码 https://github.com/HakunaMatata-CN/qingdrop-releases
@@ -28,7 +28,7 @@ $inputs = @($exe,"$exe.sha256",'测试说明.txt','source.zip','LICENSE','GPUI.m
 if ($env:GITHUB_ACTIONS -eq 'true' -and !(Test-Path -LiteralPath './previews')) {
     & ./Capture.ps1
     if (Test-Path -LiteralPath './previews') {
-        foreach ($view in 'send','receive','history','settings') {
+        foreach ($view in 'send','receive','history','settings','about','near','empty','queue','wifi','active','store','dark') {
             $picture = "./previews/$view.png"
             if (Test-Path -LiteralPath $picture -PathType Leaf) { $inputs += $picture }
         }
@@ -38,7 +38,7 @@ Compress-Archive -LiteralPath $inputs -DestinationPath $zip -CompressionLevel No
 $ssl=(Get-Command openssl.exe -ErrorAction SilentlyContinue).Source
 if (!$ssl) { $ssl='C:/Program Files/Git/usr/bin/openssl.exe' }
 New-Item -ItemType Directory -Path sealed | Out-Null
-& $ssl cms -encrypt -binary -aes-256-cbc -in $zip -out "sealed/$zip.cms" -outform DER test-recipient.pem
+& $ssl cms -encrypt -binary -aes-256-cbc -in $zip -out "sealed/$zip.cms" -outform DER test-recipient.pem delivery.pem
 if ($LASTEXITCODE -or !(Test-Path "sealed/$zip.cms")) { throw 'Could not encrypt build artifact' }
 $zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
 "$zipHash  $zip" | Set-Content -Encoding ascii -LiteralPath "sealed/$zip.sha256"
