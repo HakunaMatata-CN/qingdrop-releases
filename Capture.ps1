@@ -109,6 +109,14 @@ function Save-DemoFrame([Diagnostics.Process]$Process, [string]$Destination) {
 }
 
 $pages = [ordered]@{
+    'notes' = '--settings --about-panel --notes-open --dark'
+    'targets' = '--settings --bottom-panel --dark'
+    'radar-long' = '--near-panel --one-peer --long-peer --dark'
+    'saved' = '--wifi --saved-panel --dark'
+    'network' = '--settings --network-panel'
+    'apple' = '--settings --apple-panel'
+    'sharing' = '--settings --sharing-panel'
+    'hardware' = '--settings --hardware-panel'
     'send' = '--no-files'
     'empty' = '--empty'
     'near' = '--near-panel'

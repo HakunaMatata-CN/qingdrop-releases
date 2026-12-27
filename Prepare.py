@@ -155,6 +155,36 @@ def integrate():
         shutil.copyfile(ROOT/f, UP/p)
         git('add','--force','--',p)
         design.add(p)
+    # Apply the desktop spacing and inline release-notes changes on the tested UI only.
+    subprocess.run(['git','-C',str(UP),'apply','--index','--whitespace=error-all','-'],
+                   input=(ROOT/'layout.patch').read_bytes().replace(b'\r\n',b'\n'),check=True)
+    design.update({
+        'rust/crates/nekodrop-gpui/src/about.rs',
+        'rust/crates/nekodrop-gpui/src/apps.rs',
+        'rust/crates/nekodrop-gpui/src/cast_receive.rs',
+        'rust/crates/nekodrop-gpui/src/cast_send.rs',
+        'rust/crates/nekodrop-gpui/src/desk.rs',
+        'rust/crates/nekodrop-gpui/src/forms.rs',
+        'rust/crates/nekodrop-gpui/src/general.rs',
+        'rust/crates/nekodrop-gpui/src/hardware.rs',
+        'rust/crates/nekodrop-gpui/src/identity.rs',
+        'rust/crates/nekodrop-gpui/src/main.rs',
+        'rust/crates/nekodrop-gpui/src/mcp.rs',
+        'rust/crates/nekodrop-gpui/src/module_fields.rs',
+        'rust/crates/nekodrop-gpui/src/navigation.rs',
+        'rust/crates/nekodrop-gpui/src/nearby.rs',
+        'rust/crates/nekodrop-gpui/src/network.rs',
+        'rust/crates/nekodrop-gpui/src/pages.rs',
+        'rust/crates/nekodrop-gpui/src/plugin_views.rs',
+        'rust/crates/nekodrop-gpui/src/preferences.rs',
+        'rust/crates/nekodrop-gpui/src/radar.rs',
+        'rust/crates/nekodrop-gpui/src/shop.rs',
+        'rust/crates/nekodrop-gpui/src/skin.rs',
+        'rust/crates/nekodrop-gpui/src/targets.rs',
+        'rust/crates/nekodrop-gpui/src/wireless.rs',
+        'rust/crates/nekodrop-gpui/src/xiaomi_panel.rs',
+        'rust/crates/nekodrop-win-shell/src/host.rs'
+    })
     return set(choices)|UI|design
 
 def snapshot():
