@@ -194,14 +194,19 @@ def integrate():
         'rust/crates/nekodrop-gpui/src/cast_send.rs',
         'rust/crates/nekodrop-gpui/src/controls.rs',
         'rust/crates/nekodrop-gpui/src/desk.rs',
+        'rust/crates/nekodrop-gpui/src/finder.rs',
         'rust/crates/nekodrop-gpui/src/general.rs',
         'rust/crates/nekodrop-gpui/src/main.rs',
+        'rust/crates/nekodrop-gpui/src/navigation.rs',
         'rust/crates/nekodrop-gpui/src/network.rs',
         'rust/crates/nekodrop-gpui/src/pages.rs',
         'rust/crates/nekodrop-gpui/src/plugin_views.rs',
         'rust/crates/nekodrop-gpui/src/preferences.rs',
+        'rust/crates/nekodrop-gpui/src/quick.rs',
+        'rust/crates/nekodrop-gpui/src/receive.rs',
         'rust/crates/nekodrop-gpui/src/shop.rs',
-        'rust/crates/nekodrop-gpui/src/targets.rs'
+        'rust/crates/nekodrop-gpui/src/targets.rs',
+        'rust/crates/nekodrop-gpui/src/wordmark.rs'
     })
     return set(choices)|UI|design
 

@@ -393,7 +393,7 @@ index 0000000000000000000000000000000000000000..50db42472b567d2009d465dca0898c6d
 +        enabled.then_some(Finish{top:hint,bottom:hint,rim:mix(line,raw(TEAL),0.52)}))
 +}
 diff --git a/rust/crates/nekodrop-gpui/src/desk.rs b/rust/crates/nekodrop-gpui/src/desk.rs
-index 6e4686775118cf6afccbef422e669c2644840e92..54283c6c386a48ed3b3a04209aabae980ce1aacf 100644
+index 6e4686775118cf6afccbef422e669c2644840e92..50dc551f07ac786dd48cb59ad82d0ebf37ebb919 100644
 --- a/rust/crates/nekodrop-gpui/src/desk.rs
 +++ b/rust/crates/nekodrop-gpui/src/desk.rs
 @@ -70,9 +70,8 @@ pub(super) fn btn(x:f32,y:f32,w:f32,t:impl Into<SharedString>,primary:bool) -> D
@@ -485,7 +485,54 @@ index 6e4686775118cf6afccbef422e669c2644840e92..54283c6c386a48ed3b3a04209aabae98
                  112002,cx,|s,w,cx|s.close_panel(w,cx)));
          root.child(h)
      }
-@@ -695,10 +695,10 @@ impl Ui {
+@@ -470,7 +470,7 @@ impl Ui {
+             let control=if let Some(n)=slot{self.desk_reorder(control,n,cx)}else{control};
+             list=list.child(if tight{control.tooltip(move|_,cx|cx.new(|_|plugin_views::BarTip(title.clone())).into())}else{control});
+         }
+-        let foot=if tight{139.}else{73.};
++        let foot=if tight{99.}else{73.};
+         let brand=at(gap,if tight{14.}else{18.},row,46.)
+             .child(logo(if tight{(row-40.)/2.}else{10.},3.,40.,w))
+             .when(!tight,|d|d.child(label(tr("轻传","QingDrop"),20.,INK).font_weight(FontWeight::SEMIBOLD)
+@@ -495,25 +495,20 @@ impl Ui {
+         let dark=skin::style().dark;
+         let next=if dark{"light"}else{"dark"};
+         let bx=if tight{(width-34.)/2.}else{width-51.};
+-        let by=if tight{ay+80.}else{ay+2.};
++        let by=if tight{ay+40.}else{ay+2.};
+         let theme=at(bx,by,34.,34.).rounded(px(8.)).hover(|s|s.bg(rgb(TINT)))
+             .child(glyph(if dark{"sun"}else{"moon"},8.,8.,18.,SUB));
+-        let quick=at(if tight{bx}else{width-53.},if tight{ay+40.}else{26.},34.,34.)
+-            .rounded(px(9.)).hover(|s|s.bg(rgb(TINT))).child(glyph("sliders",8.,8.,18.,SUB));
+         pane.child(press(theme,112100,cx,move|s,_,cx|{
+             s.state.color_mode=next.into();
+             skin::activate(&s.state);
+             if s.live.is_some(){s.dispatch(live::Action::Settings(json!({"ColorMode":next})));}
+             cx.refresh_windows();
+         }).tooltip(move |_,cx|cx.new(|_|plugin_views::BarTip(if dark{tr("切换到浅色","Light mode")}else{tr("切换到深色","Dark mode")}.to_owned())).into()))
+-        .child(press(quick,112025,cx,|s,_,_|{if s.quick_popup.take().is_none(){s.quick_popup=Some(Instant::now());}})
+-           .tooltip(|_,cx|cx.new(|_|plugin_views::BarTip(tr("快捷控制","Quick controls").to_owned())).into()))
+     }
+ 
+     pub(super) fn desk_switch(&mut self,receive:bool,radar:bool,w:&mut Window,cx:&mut Context<Self>){
+         if self.nav.tab.is_some(){self.navigate(None,w,cx);}
+         w.blur();
+-        self.quick_popup=None;
+         self.plugin_peer=None;
+         self.thumb_drag=None;
+         self.desk.rename=false;
+@@ -534,10 +529,6 @@ impl Ui {
+             return;
+         }
+         if self.links_ui.open() {self.radar_keys(e,w,cx);return;}
+-        if self.quick_popup.is_some(){
+-            if key=="escape"{self.quick_popup=None;cx.notify();cx.stop_propagation();}
+-            return
+-        }
+         if key=="escape" && self.desk.radar && !self.state.devices.iter().any(|v|v["confirmCancel"]==true) {
+             self.desk_switch(false,false,w,cx);
+             cx.stop_propagation();
+@@ -695,10 +686,10 @@ impl Ui {
                  if !s.desk.receive{s.desk_switch(true,false,w,cx)}
                  s.receive_rename(w,cx);
              }));
@@ -498,6 +545,28 @@ index 6e4686775118cf6afccbef422e669c2644840e92..54283c6c386a48ed3b3a04209aabae98
              let full=ph+y;
              let contents=messages.h(px(full)).child(at(0.,y,WIDTH,ph).opacity(fade).child(body))
                  .on_scroll_wheel(cx.listener(Self::wheel));
+@@ -719,8 +710,7 @@ impl Ui {
+                     cx.stop_propagation();
+                 }
+             }))};
+-        root=root.child(self.sidebar(rail,height,&tabs,w,cx)).child(surface);
+-        self.quick_menu(root,height,w,cx)
++        root.child(self.sidebar(rail,height,&tabs,w,cx)).child(surface)
+     }
+ }
+ 
+diff --git a/rust/crates/nekodrop-gpui/src/finder.rs b/rust/crates/nekodrop-gpui/src/finder.rs
+index 1998b63c958b7e2f69c4184591937c3782dacad0..bb10cfa4ddde43949bcd31a4490af49363baa3a6 100644
+--- a/rust/crates/nekodrop-gpui/src/finder.rs
++++ b/rust/crates/nekodrop-gpui/src/finder.rs
+@@ -73,7 +73,6 @@ pub fn open(parent: &Ui, cx: &mut App) {
+     state.scene = Default::default();
+     state.plugin_peer = None;
+     state.gaze = Default::default();
+-    state.quick_popup = None;
+     state.mode = 2;
+     let owner = parent.clone();
+     let (target, scale, _) = placement::target(620., 400., false);
 diff --git a/rust/crates/nekodrop-gpui/src/general.rs b/rust/crates/nekodrop-gpui/src/general.rs
 index f5c25e75f90b79c998fc5089d63d3eb28d846cba..fed3a7efddb8b15c52facfbae383958872706ca4 100644
 --- a/rust/crates/nekodrop-gpui/src/general.rs
@@ -571,7 +640,7 @@ index f5c25e75f90b79c998fc5089d63d3eb28d846cba..fed3a7efddb8b15c52facfbae3839588
                      cx,
                      |s, w, _| {
 diff --git a/rust/crates/nekodrop-gpui/src/main.rs b/rust/crates/nekodrop-gpui/src/main.rs
-index 06304964db81f093772bd6ad56c4df880e3e8816..8fe2c88dce48ac69c421af76b5306f6ee9eda220 100644
+index 06304964db81f093772bd6ad56c4df880e3e8816..44cb2b302d95f136070f038f886aae8191b7e927 100644
 --- a/rust/crates/nekodrop-gpui/src/main.rs
 +++ b/rust/crates/nekodrop-gpui/src/main.rs
 @@ -12,6 +12,7 @@ use nekodrop_core::{
@@ -601,7 +670,23 @@ index 06304964db81f093772bd6ad56c4df880e3e8816..8fe2c88dce48ac69c421af76b5306f6e
              .line_height(px(18.)).child(text))
  }
  // A synchronous Win32 file chooser pumps messages while GPUI still has
-@@ -400,6 +397,13 @@ impl Ui {
+@@ -267,7 +264,6 @@ struct Ui {
+     render_count:usize,
+     frames: Option<Vec<Instant>>,
+     sort: bool,
+-    quick_popup: Option<Instant>,
+     wlan: wireless::Form,
+     links_ui:linked::Panel,
+     plugin_peer:Option<(String,String,f32,f32)>,
+@@ -345,7 +341,6 @@ impl Ui {
+             render_count:0,
+             frames: (demo && has("--measure")).then(Vec::new),
+             sort: false,
+-            quick_popup: None,
+             wlan: Default::default(),
+             links_ui:Default::default(),
+             plugin_peer:None,
+@@ -400,15 +395,21 @@ impl Ui {
              if has("--no-files") { ui.state.files.clear(); }
              if has("--empty") { ui.state.devices.clear(); ui.state.files.clear(); }
              ui.state.wifi = wireless::example();
@@ -615,8 +700,54 @@ index 06304964db81f093772bd6ad56c4df880e3e8816..8fe2c88dce48ac69c421af76b5306f6e
              if has("--saved-panel") {
                  if let Some(nets) = ui.state.wifi["networks"].as_array_mut() {
                      nets.retain(|n| n["connected"] == true || n["security"] == "open");
+                     if let Some(n) = nets.last_mut() { n["dbm"] = serde_json::json!(-91); }
+                 }
+             }
+-            // Pictures and films of one expression or of the open menu.
++            // Preview an expression.
+             ui.gaze.force(args.iter().find_map(|arg| arg.strip_prefix("--mood=")).unwrap_or_default());
+-            ui.quick_popup = has("--menu").then(Instant::now);
+             ui.state.address = ("192.168.0.5".into(), "192.168.0.1".into());
+             ui.folder = r"E:\nekodrop".into();
+             ui.name = "轻传 · LEGION-REN7000K".into();
+@@ -556,7 +557,6 @@ impl Ui {
+         child.plugin_peer=None;
+         if page!=Send{child.links_ui=Default::default();}
+         child.gaze = self.gaze.restarted();
+-        child.quick_popup = self.quick_popup.filter(|_| self.demo);
+         child.language_open = None;
+         child.tab = 0;
+         let (w, h) = match page {
+diff --git a/rust/crates/nekodrop-gpui/src/navigation.rs b/rust/crates/nekodrop-gpui/src/navigation.rs
+index 48953925681ba2e956e296c10ad62e80f3f4f085..36ac61924a7d98c48d84ea1a19c47c8d8d3f8b54 100644
+--- a/rust/crates/nekodrop-gpui/src/navigation.rs
++++ b/rust/crates/nekodrop-gpui/src/navigation.rs
+@@ -543,7 +543,6 @@ impl Ui {
+         self.desk.transition=Some(Instant::now());
+         self.nav.change = (old.is_some() && to.is_some())
+             .then(|| (Instant::now(), if to > old { 1. } else { -1. }));
+-        self.quick_popup = None;
+         self.plugin_peer = None;
+         self.thumb_drag = None;
+         w.blur();
+@@ -620,7 +619,6 @@ impl Ui {
+             .child(icon(16., 15., glyph, 14., SUB));
+         root.child(
+             press(control, 94030, cx, move |s, _, cx| {
+-                s.quick_popup = None;
+                 s.plugin_peer = None;
+                 s.state.color_mode = next.into();
+                 skin::activate(&s.state);
+@@ -660,7 +658,6 @@ impl Ui {
+         root = root.child(press(menu, 94031, cx, |s, w, cx| {
+             s.nav.hidden = !s.nav.hidden;
+             s.nav.hot = None;
+-            s.quick_popup = None;
+             placement::set_hidden(s.demo, s.nav.hidden);
+             if !skin::layout().rail.is_horizontal() {
+                 s.nav.resize(w, s.nav.tab.is_some(), s.demo, s.still, cx);
 diff --git a/rust/crates/nekodrop-gpui/src/network.rs b/rust/crates/nekodrop-gpui/src/network.rs
-index 5643ce1b5213189e8d6ed80c367129479b79dadb..24750934c6f9afb4bd9a49c54ec3741f8ea43442 100644
+index 5643ce1b5213189e8d6ed80c367129479b79dadb..b23b2bec876c1ed46f4fe8addc2778b85927594e 100644
 --- a/rust/crates/nekodrop-gpui/src/network.rs
 +++ b/rust/crates/nekodrop-gpui/src/network.rs
 @@ -1,4 +1,5 @@
@@ -802,7 +933,7 @@ index 5643ce1b5213189e8d6ed80c367129479b79dadb..24750934c6f9afb4bd9a49c54ec3741f
  impl Ui {
      pub fn network_page(&self, win: &mut Window, cx: &mut Context<Self>) -> Div {
          let n = &self.prefs.network;
-@@ -134,39 +285,9 @@ impl Ui {
+@@ -134,39 +285,18 @@ impl Ui {
                  .position(|k| frame["mode"] == *k)
                  .unwrap_or_default()
          });
@@ -841,10 +972,19 @@ index 5643ce1b5213189e8d6ed80c367129479b79dadb..24750934c6f9afb4bd9a49c54ec3741f
 -        }
 -        modes.height += 4.;
 +        let mut modes = mode_grid(frame, selected, cx);
++        // The radio can remain operational even while receiving is paused.
++        // Report the live state here, independently of unsaved mode choices.
++        let status = if frame["lanOnly"] == true { "LAN".to_owned() }
++            else { quick::channel_tip(frame, self.demo) };
++        let left = LEFT + (pages::measure_text(cx, &L::t("set.network"), 15., FontWeight::SEMIBOLD)
++            .ceil()+24.).clamp(200., INNER - 140.);
++        modes.child(txt(left,25.,RIGHT-left,status.clone(),12.,SUB).justify_end()
++            .id("network-current-radio")
++            .tooltip(move |_,cx|cx.new(|_|plugin_views::BarTip(status.clone())).into()));
          let keep = n.keep.unwrap_or(frame["keepWindowsMac"] != false);
          let quick = n.quick.unwrap_or(frame["quickReleaseOnDemand"] == true);
          let idle = n.idle.unwrap_or_else(|| {
-@@ -428,7 +549,38 @@ impl Ui {
+@@ -428,7 +558,38 @@ impl Ui {
  }
  #[cfg(test)]
  mod tests {
@@ -1169,10 +1309,29 @@ index e16b9beb340440aaf9e0891b2026e0d540e6c18c..572115ea2201569051edcbb8944703ec
              if self.armed {
                  d = d.child(click(b, 10 + i, cx, move |s, w, cx| s.answer(index, w, cx)));
 diff --git a/rust/crates/nekodrop-gpui/src/preferences.rs b/rust/crates/nekodrop-gpui/src/preferences.rs
-index 1188124a66fbb1e91b59132fb99d12e7ebf61568..3e16940e9402c0885236ba1056039139f1c619c7 100644
+index 1188124a66fbb1e91b59132fb99d12e7ebf61568..9fbf118922c34d0204cc1729912086dc05de5b32 100644
 --- a/rust/crates/nekodrop-gpui/src/preferences.rs
 +++ b/rust/crates/nekodrop-gpui/src/preferences.rs
-@@ -1214,8 +1214,7 @@ fn para(x: f32, y: f32, w: f32, h: f32, t: String, size: f32, c: u32) -> Div {
+@@ -591,7 +591,17 @@ impl Ui {
+         let h = if on {ky+40.+keep_h-y}else{48.+detail};
+ 
+         list = list.child(forms::sheet(y,h));
+-        list = list.child(strong(txt(X, y + 22., 510., L::t("relay.title"), 13., INK)));
++        let summary = self.state.relay_label.clone();
++        if !on && !summary.is_empty() {
++            let title = L::t("relay.title");
++            let w = pages::measure_text(cx, &title, 13., FontWeight::SEMIBOLD).ceil().clamp(96., 350.);
++            list = list.child(strong(txt(X,y+22.,w,title,13.,INK)))
++                .child(txt(X+w+14.,y+22.,630.-X-w-14.,summary.clone(),12.,SUB)
++                    .justify_end().id("relay-rule-summary")
++                    .tooltip(move |_,cx|cx.new(|_|plugin_views::BarTip(summary.clone())).into()));
++        } else {
++            list = list.child(strong(txt(X, y + 22., 510., L::t("relay.title"), 13., INK)));
++        }
+         list = list.child(click(
+             pages::toggle(654., y + 12., on,self.still),
+             ID + 5,
+@@ -1214,8 +1224,7 @@ fn para(x: f32, y: f32, w: f32, h: f32, t: String, size: f32, c: u32) -> Div {
  }
  
  fn chip(x: f32, y: f32, w: f32, h: f32, t: String, primary: bool) -> Div {
@@ -1182,6 +1341,388 @@ index 1188124a66fbb1e91b59132fb99d12e7ebf61568..3e16940e9402c0885236ba1056039139
          .flex()
          .items_center()
          .justify_center()
+diff --git a/rust/crates/nekodrop-gpui/src/quick.rs b/rust/crates/nekodrop-gpui/src/quick.rs
+index ed44d438c0cbe7b34b4b4a5388de480c25d3e7f3..34accc9e8f96e52592baec3979e4f76b3675f66d 100644
+--- a/rust/crates/nekodrop-gpui/src/quick.rs
++++ b/rust/crates/nekodrop-gpui/src/quick.rs
+@@ -1,6 +1,5 @@
+-// QingDrop 2026-12-27. Independent control panel and Windows navigation. See GPUI.md.
++// QingDrop 2026-12-27. Shared battery, relay, receive and radio state. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+-use super::*;
+ use nekodrop_core::{l10n::L, relay::Relay, settings::Settings as Config};
+ use serde_json::json;
+ 
+@@ -55,221 +54,6 @@ pub(super) fn channel_tip(wifi: &serde_json::Value, demo: bool) -> String {
+     L::t("status.connecting")
+ }
+ 
+-impl Ui {
+-    pub fn quick_menu(&self, mut root: Div, height: f32, w: &mut Window, cx: &mut Context<Self>) -> Div {
+-        let client_width=f32::from(w.viewport_size().width);
+-        let bottom_header = client_width<917.;
+-        let open = self.quick_popup.is_some();
+-        let p = motion::glide_to(
+-            w,
+-            cx,
+-            "quick-popup",
+-            if open { 1. } else { 0. },
+-            self.still,
+-            if open { 0.21 } else { 0.15 },
+-        );
+-        if !open && p <= 0.005 {
+-            return root;
+-        }
+-        let (surface, content) = motion::popup_alphas(p);
+-        let auto = self.state.auto_accept.as_str();
+-        let accept = matches!(auto, "contacts" | "everyone");
+-        let description = match auto {
+-            "everyone" => L::t("set.autoAccept.everyone"),
+-            "contacts" => L::t("set.autoAccept.contacts"),
+-            _ => L::t("set.autoAccept.off"),
+-        };
+-        let (menu, mut y) = self.receive_section(div().relative(), cx);
+-        let mut menu = menu
+-            .child(at(12., y, 238., 1.).bg(rgb(EDGE)))
+-            .child(strong(txt(12., y + 16., 190., L::t("set.autoAccept"), 12., INK)))
+-            .child(txt(12., y + 32., 190., description, 11., SUB))
+-            .child(click(
+-                pages::toggle(212., y + 14., accept,self.still),
+-                71102,
+-                cx,
+-                move |s, w, cx| {
+-                    if s.demo {
+-                        s.state.auto_accept = if accept { "off" } else { "everyone" }.into()
+-                    } else if accept {
+-                        s.dispatch(live::Action::Settings(auto_patch(!accept)))
+-                    } else {
+-                        confirm::open(
+-                            cx,
+-                            w,
+-                            L::t("recv.autoAcceptAsk"),
+-                            L::t("dialog.confirm"),
+-                            move |s, _cx| {
+-                                s.dispatch(live::Action::Settings(auto_patch(!accept)))
+-                            },
+-                        )
+-                    }
+-                },
+-            ));
+-        y += 50.;
+-        if !self.state.relay_label.is_empty() {
+-            let on = self.state.relay_on;
+-            menu = menu
+-                .child(strong(txt(12., y + 8., 190., L::t("tray.mtaRelay"), 12., INK)))
+-                .child(txt(
+-                    12.,
+-                    y + 24.,
+-                    190.,
+-                    self.state.relay_label.clone(),
+-                    11.,
+-                    SUB,
+-                ))
+-                .child(click(
+-                    pages::toggle(212., y + 6., on,self.still),
+-                    71103,
+-                    cx,
+-                    move |s, _, _| s.dispatch(live::Action::Settings(json!({"RelayOn":!on}))),
+-                ));
+-            y += 42.;
+-        }
+-        menu = menu.child(at(12., y, 238., 1.).bg(rgb(EDGE))).child(txt(
+-            12.,
+-            y + 16.,
+-            230.,
+-            L::t("tray.mode"),
+-            11.,
+-            SUB,
+-        ));
+-        y += 28.;
+-        let wifi = &self.state.wifi;
+-        let lan_only = wifi["lanOnly"] == true;
+-        if lan_only {
+-            menu = menu.child(txt(16., y + 20., 226., L::t("lan.network"), 12., INK))
+-                .child(txt(16., y + 48., 226., L::t("lan.noAir"), 12., SUB));
+-            y += 96.;
+-        } else {
+-        let mode = wifi["mode"]
+-            .as_str()
+-            .unwrap_or(if self.demo { "concurrent" } else { "off" });
+-        for (i, key) in mode_picture::ORDER.into_iter().enumerate() {
+-            let label = L::t(&format!("mode.{key}"));
+-            let on = key == mode;
+-            let enabled = on || mode_picture::selectable(wifi, key);
+-            let mut row = at(12., y, 238., 32.).shape(Part::Chip, 6.).child(
+-                at(8., 10., 12., 12.)
+-                    .rounded_full()
+-                    .border(px(1.5))
+-                    .border_color(rgb(if on { TEAL } else { SUB })),
+-            );
+-            let text = txt(28., 16., 172., label, 12., if on { TEAL } else if enabled { INK } else { SUB });
+-            row = if on {
+-                row.child(radar::disc(14., 16., 3., TEAL))
+-                    .child(strong(text))
+-            } else {
+-                row.child(text)
+-            }
+-            .child(mode_picture::badges(202., 16., key));
+-            if !enabled {
+-                menu = menu.child(row.opacity(0.55));
+-                y += 32.;
+-                continue;
+-            }
+-            menu = menu.child(press(row.hover(|s|s.bg(rgb(TINT))), 71110 + i, cx, move |s, _, _| {
+-                if s.demo {
+-                    s.state.wifi["mode"] = json!(key)
+-                } else {
+-                    s.dispatch(live::Action::Service(json!({"do":"mode","mode":key})))
+-                }
+-            }));
+-            y += 32.;
+-        }
+-        let tip = mode_picture::fallback(wifi)
+-            .map_or_else(|| L::t(&format!("mode.{mode}.hint")), L::t);
+-        let tip = forms::wrap_hint(cx, tip, 206.);
+-        let tip_h = forms::height(cx, &tip, 206.);
+-        menu = menu.child(forms::note(40., y + 4., 206., tip_h, tip));
+-        y += tip_h + 8.;
+-        }
+-        let floating = self.float_enabled();
+-        menu = menu.child(at(12.,y,238.,1.).bg(rgb(EDGE)))
+-            .child(strong(txt(12.,y+20.,194.,desk::tr("拖拽悬浮窗","Drop window"),12.,INK)))
+-            .child(click(pages::toggle(212.,y+10.,floating,self.still),112023,cx,|s,w,cx|{
+-                if !s.state.available.contains(&"dragfloat") && !s.demo { s.quick_popup=None; }
+-                s.float_control(w,cx);
+-            }));
+-        y += 40.;
+-        menu=menu.child(click(at(10.,y,240.,30.).child(txt(4.,15.,231.,L::t("link.manage"),12.,INK)),71125,cx,|s,_,_|{
+-            s.quick_popup=None;s.links_ui.home()
+-        }));
+-        y+=30.;
+-        if self.state.airdrop_issue.is_some() && !lan_only {
+-            let account = at(10., y, 240., 30.).shape(Part::Chip, 6.)
+-                .hover(|s| s.bg(rgb(TINT)))
+-                .child(txt(4., 15., 231., L::t("aid.checkAccount"), 12., RED));
+-            menu = menu.child(click(account, 71126, cx, |s, w, cx| {
+-                s.quick_popup = None;
+-                s.navigate(Some(2), w, cx);
+-            }));
+-            y += 30.;
+-        }
+-        let status = if lan_only { "LAN".to_owned() } else { channel_tip(wifi, self.demo) };
+-        menu = menu
+-            .child(at(12., y + 8., 238., 1.).bg(rgb(EDGE)))
+-            .child(
+-                at(12., y + 17., 124., 32.)
+-                    .text_size(px(11.))
+-                    .line_height(px(15.))
+-                    .text_color(rgb(SUB))
+-                    .overflow_hidden()
+-                    .child(status),
+-            )
+-            .child(click(
+-                txt(142., y + 24., 122., L::t("tray.report"), 11., TEAL),
+-                71120,
+-                cx,
+-                |s, _, _| {
+-                    s.quick_popup = None;
+-                    s.dispatch(live::Action::Report)
+-                },
+-            ));
+-        if open {
+-            root = root.child(div().absolute().size_full().occlude().on_mouse_down(
+-                MouseButton::Left,
+-                cx.listener(|s, _, _, cx| {
+-                    s.quick_popup = None;
+-                    cx.notify()
+-                }),
+-            ));
+-        }
+-        let full_h = y + 54.;
+-        // A short window scrolls the menu instead of cutting it off.
+-        let shown = full_h.min((height - 82.).max(40.));
+-        let cur_h = shown * (0.92 + 0.08 * p);
+-        let mut bg = rgb(BG);
+-        bg.a *= surface;
+-        let mut edge = rgb(EDGE);
+-        edge.a *= surface;
+-        let popup_y = if bottom_header {
+-            (height - 51. - cur_h + 8. * (1. - p)).max(6.)
+-        } else {
+-            65. - 8. * (1. - p)
+-        };
+-        root.child(
+-            at(
+-                if bottom_header{56.}else if client_width>=942.{155.}else{124.},
+-                popup_y,
+-                264.,
+-                cur_h,
+-            )
+-            .bg(bg)
+-            .border_1()
+-            .border_color(edge)
+-            .shape(Part::Popup, 12.)
+-            .overflow_hidden()
+-            .shadow(motion::popup_shadow(p))
+-            .when(open, |d| d.occlude())
+-            .child(
+-                div().id("quick-scroll").size_full().overflow_y_scroll()
+-                    .child(menu.flex_none().w(px(262.)).h(px(full_h - 2.)).opacity(content)),
+-            ),
+-        )
+-    }
+-}
+ #[cfg(test)]
+ mod tests {
+     #[test]
+diff --git a/rust/crates/nekodrop-gpui/src/receive.rs b/rust/crates/nekodrop-gpui/src/receive.rs
+index d075e4e2b4e6617d5049deb10176a9ca7642694f..a2fee0ed8bfbee570449210468e267bdd68db63d 100644
+--- a/rust/crates/nekodrop-gpui/src/receive.rs
++++ b/rust/crates/nekodrop-gpui/src/receive.rs
+@@ -1,53 +1,7 @@
+-// QingDrop 2026-12-27. Independent control panel and Windows navigation. See GPUI.md.
++// QingDrop 2026-12-27. Shared receive policy. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+-use super::*;
+ use serde_json::json;
+-use nekodrop_core::l10n::L;
+ 
+-fn char_w(c: char, size: f32) -> f32 {
+-    if (c as u32) >= 0x2E80 { size } else { 0.55 * size }
+-}
+-// Greedy wrap for translated hint sentences inside the popup's fixed width.
+-fn wrap(cx: &App, text: &str, width: f32, size: f32) -> Vec<String> {
+-    if thai::has_thai(text) {
+-        return thai::wrap(cx, text.to_owned(), width, size).split('\n').map(str::to_owned).collect();
+-    }
+-    let mut out: Vec<String> = Vec::new();
+-    let mut line = String::new();
+-    let mut w = 0.;
+-    for ch in text.chars() {
+-        let cw = char_w(ch, size);
+-        if w + cw > width && !line.is_empty() {
+-            if ch.is_whitespace() {
+-                out.push(line.clone());
+-                line.clear();
+-                w = 0.;
+-                continue;
+-            }
+-            if let Some(idx) = line.rfind(' ') {
+-                if idx > 0 && line[..idx].chars().count() > 10 {
+-                    let tail = line[idx + 1..].to_owned();
+-                    out.push(line[..idx].to_owned());
+-                    line = tail;
+-                    w = line.chars().map(|c| char_w(c, size)).sum();
+-                } else {
+-                    out.push(line.clone());
+-                    line.clear();
+-                    w = 0.;
+-                }
+-            } else {
+-                out.push(line.clone());
+-                line.clear();
+-                w = 0.;
+-            }
+-        }
+-        line.push(ch);
+-        w += cw;
+-    }
+-    out.push(line);
+-    let lines: Vec<String> = out.into_iter().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect();
+-    if lines.is_empty() { vec![String::new()] } else { lines }
+-}
+ pub(super) fn change(mode: usize) -> serde_json::Value {
+     match mode {
+         0 => json!({"Discoverable":false}),
+@@ -55,88 +9,6 @@ pub(super) fn change(mode: usize) -> serde_json::Value {
+         _ => json!({"Discoverable":true,"Receive":"everyone"}),
+     }
+ }
+-impl Ui {
+-    /// Who may send to this PC: the first section of the quick menu.
+-    /// Returns the menu and the height after the section.
+-    pub(super) fn receive_section(&self, mut menu: Div, cx: &mut Context<Self>) -> (Div, f32) {
+-        let enabled = self.options.get(10) == Some(&true);
+-        let signed = self.state.apple_present;
+-        let mode = if self.options.first() == Some(&false) {
+-            0
+-        } else if enabled && signed && self.contacts {
+-            1
+-        } else {
+-            2
+-        };
+-        let hint = if !enabled {
+-            L::t("recv.enableHint")
+-        } else if !signed {
+-            L::t("recv.needIdentity")
+-        } else {
+-            String::new()
+-        };
+-        let mut y = 34.;
+-        menu = menu.child(strong(txt(12., 20., 224., L::t("recv.title"), 12., INK)));
+-        let titles = [
+-            L::t("recv.off"),
+-            L::t("aid.contacts"),
+-            L::t("recv.everyone"),
+-        ];
+-        for (i, title) in titles.into_iter().enumerate() {
+-            if i == 1 && !enabled {
+-                continue;
+-            }
+-            let on = i == mode;
+-            let mut row = at(12., y, 238., 32.)
+-                .shape(Part::Chip, 6.)
+-                .when(!on, |d| d.hover(|s| s.bg(rgb(TINT))))
+-                .child(
+-                    at(8., 10., 12., 12.)
+-                        .rounded_full()
+-                        .border(px(1.5))
+-                        .border_color(rgb(if on { TEAL } else { SUB })),
+-                )
+-                .child(txt(28., 16., 200., title, 13., if on { TEAL } else { INK }));
+-            if on {
+-                row = row.child(radar::disc(14., 16., 3., TEAL))
+-            }
+-            menu = menu.child(press(row, 71010 + i, cx, move |s, w, cx| {
+-                if i == 1 && !s.state.apple_present {
+-                    s.navigate(Some(2),w,cx);
+-                    return;
+-                }
+-                if s.demo {
+-                    s.options[0] = i != 0;
+-                    if i != 0 {
+-                        s.contacts = i == 1;
+-                    }
+-                } else {
+-                    s.dispatch(live::Action::Settings(change(i)))
+-                }
+-            }));
+-            y += 32.;
+-        }
+-        if !hint.is_empty() {
+-            let lines = wrap(cx, &hint, 238., 11.);
+-            let h = lines.len() as f32 * 16.;
+-            menu = menu.child(
+-                at(12., y + 6., 238., h)
+-                    .flex()
+-                    .flex_col()
+-                    .children(lines.into_iter().map(|l| {
+-                        div()
+-                            .text_size(px(11.))
+-                            .line_height(px(16.))
+-                            .text_color(rgb(SUB))
+-                            .whitespace_nowrap()
+-                            .child(l)
+-                    })),
+-            );
+-            y += h + 6.;
+-        }
+-        (menu, y + 8.)
+-    }
+-}
+ #[cfg(test)]
+ mod tests {
+     use super::{change, json};
 diff --git a/rust/crates/nekodrop-gpui/src/shop.rs b/rust/crates/nekodrop-gpui/src/shop.rs
 index 37d813863b749321d7ac62dcf3b7d98bedec1cbc..cf58bde9536b98b80732479c0c21333f33bda6d1 100644
 --- a/rust/crates/nekodrop-gpui/src/shop.rs
@@ -1219,3 +1760,75 @@ index 27b1e3e511dc39416f60bdc8e9f1ba724a4d11d9..cbe1282c473862c4a17f4a0140c12091
          if let Some(pick) = pick.cloned() {
              let selected = pick.clone();
              content = content
+diff --git a/rust/crates/nekodrop-gpui/src/wordmark.rs b/rust/crates/nekodrop-gpui/src/wordmark.rs
+index 55733d71c4d414d618a902324e133c1cf19a458e..738c25af9675a88e9d6933594f087675cb3b0ce8 100644
+--- a/rust/crates/nekodrop-gpui/src/wordmark.rs
++++ b/rust/crates/nekodrop-gpui/src/wordmark.rs
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! The name in the title bar. Its two o's are cat eyes, and the eyes show
+-//! what the app is doing. A click opens the quick menu.
++//! what the app is doing.
+ use super::*;
+ use nekodrop_core::l10n::L;
+ use std::{collections::HashMap, sync::atomic::{AtomicU32, Ordering::Relaxed}, time::Duration};
+@@ -509,7 +509,7 @@ fn word(x: f32, y: f32, cut: Cut, pose: Pose, iris: u32, pupil: u32) -> Div {
+     )
+ }
+ 
+-/// Left edge of the title button; the quick menu lines up with it.
++/// Left edge of the title.
+ pub fn left() -> f32 {
+     if skin::mac() { 98. } else { 42. }
+ }
+@@ -546,7 +546,7 @@ impl Ui {
+             alone: self.state.devices.is_empty(),
+         }
+     }
+-    /// The wordmark, its status words and the menu arrow as one button.
++    /// Legacy wordmark and status text.
+     pub(super) fn title_button(
+         &mut self, root: Div, width: f32, height: f32, win: &mut Window, cx: &mut Context<Self>,
+     ) -> Div {
+@@ -579,7 +579,6 @@ impl Ui {
+             }
+         }
+         let header_y = skin::layout().header_y(height);
+-        let opened = self.quick_popup.is_some();
+         // A theme with its own brand picture keeps it, in front of the name.
+         let art = parts::brand_art(17., 14., 22.);
+         let start = if art.is_some() { 32. } else { 6. };
+@@ -588,30 +587,22 @@ impl Ui {
+         let text_w = if text.is_empty() { 0. } else {
+             (pages::measure_text(cx, &text, 12., FontWeight::NORMAL) + 10.).clamp(24., 112.)
+         };
+-        let full = start + cut.width + text_w + 20.;
++        let full = start + cut.width + text_w + 6.;
+         let x = left();
+         RIGHT.store((x + full).to_bits(), Relaxed);
+         let entry = at(x, header_y + 6., full, 28.)
+-            .shape(Part::Chip, 7.)
+-            .when(opened, |d| d.bg(rgb(TINT)))
+-            .hover(|s| s.bg(rgb(TINT)))
+             .children(art)
+             .child(word(start, 14., cut, pose, iris, pupil))
+             .when(text_w > 0., |d| {
+                 let color = if calm == Mood::Trouble { RED } else { SUB };
+                 d.child(txt(start + cut.width + 8., 14., text_w - 6., text, 12., color))
+-            })
+-            .child(icon(full - 10., 14., if opened { "\u{e70e}" } else { "\u{e70d}" }, 8., SUB));
++            });
+         // The rest of the bar, up to the appearance button, moves the window.
+         let grip = (width - if skin::mac() { 40. } else { 76. + touch::close_gap() } - x - full).max(0.);
+         root.child(
+             at(x + full, header_y, grip, 39.).window_control_area(WindowControlArea::Drag),
+         )
+-        .child(press(entry, 2, cx, |s, _, _| {
+-            if s.quick_popup.take().is_none() {
+-                s.quick_popup = Some(Instant::now())
+-            }
+-        }))
++        .child(entry)
+     }
+ }
+ 
