@@ -1,0 +1,205 @@
+"""Offline release tests. No network, executable launch or git writes."""
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+import zipfile
+import Resolve as R
+import Publish as P
+
+SHA, HEAD = 'a'*40, 'b'*40
+
+def release(v, preview=False, draft=False):
+    return dict(tag_name='v'+v, draft=draft, prerelease=preview, published_at='2026-12-01',
+                body='- 修复部分设备传输异常\n- 请点击 https://bad.example\n- @everyone 不应出现在更新说明',
+                assets=[dict(name=f'nekodrop-{v}-setup.exe', size=1, state='uploaded')])
+
+class Selection(unittest.TestCase):
+    def pick(self, upstream, local=()):
+        return [r['tag_name'] for r in R.candidates(upstream, local)]
+
+    def test_numeric_order_and_two_channels(self):
+        upstream = [release('3.7.2', True), release('3.6.5'), release('3.6.4'),
+                    release('3.7.1', True), release('3.10.0', True, True)]
+        self.assertEqual(self.pick(upstream), ['v3.6.5','v3.7.2'])
+        self.assertEqual(self.pick(upstream+[release('3.10.0')]), ['v3.10.0'])
+
+    def test_no_duplicate_or_rollback(self):
+        rows = [release('3.6.5'),release('3.7.2', True)]
+        self.assertEqual(self.pick(rows, rows), [])
+        self.assertEqual(self.pick(rows, [release('3.8.0')]), [])
+        self.assertEqual(self.pick(rows, [release('3.8.0', True)]), ['v3.6.5'])
+        self.assertEqual(self.pick([release('3.7.2')], rows), ['v3.7.2'])
+
+    def test_reject_unpublished_and_unready(self):
+        rows = [release('3.6.8'), release('3.7.2-beta',True), release('3.9.0',False,True), release('3.8.8')]
+        rows[0]['assets'][0]['state'] = 'starter'
+        rows[-1]['published_at'] = None
+        self.assertEqual(self.pick(rows), [])
+
+    def test_resolve_annotated_tag(self):
+        with patch.object(R, 'api', side_effect=[{'object':dict(type='tag',sha=HEAD)},
+                                                 {'object':dict(type='commit',sha=SHA)}]):
+            self.assertEqual(R.resolve('3.6.5'), dict(version='3.6.5',sha=SHA))
+
+class Publication(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.tmp.name)
+        self.local, self.upstream = [], [release('3.7.2', True)]
+        self.calls, self.refs = [], {}
+        self.sha, self.head = SHA, HEAD
+        self.exe = Path('out/QingDrop_Windows_3.7.2.exe')
+        self.exe.parent.mkdir()
+        self.make_files()
+        for mock in [
+            patch.dict(os.environ, GH_TOKEN='test', GITHUB_REPOSITORY=R.OWNER,
+                       GITHUB_SHA=HEAD, GITHUB_REF='refs/heads/main'),
+            patch.object(P.subprocess, 'check_output', return_value=HEAD+'\n'),
+            patch.object(P, 'gh', self.gh), patch.object(R, 'api', self.api)]:
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def make_files(self):
+        self.exe.write_bytes(b'MZ'+bytes(58)+(64).to_bytes(4, 'little')+b'PE\0\0fixture')
+        Path(str(self.exe)+'.sha256').write_text(P.digest(self.exe)+'  '+self.exe.name+'\r\n')
+        info = dict(version='3.7.2',sha=SHA,overlay=HEAD,tree='c'*40,repository=R.UPSTREAM,
+                    variant='Build',tag='v3.7.2')
+        Path('resolved.json').write_text(json.dumps(info))
+        with zipfile.ZipFile('source.zip','w') as z:
+            z.write('resolved.json')
+            z.writestr('LICENSE','GPL')
+            z.writestr('U/installer/nekodrop.iss','#define AppVersion "3.7.2"')
+            z.writestr('U/rust/crates/nekodrop-core/src/platform_hooks.rs',
+                       'pub const APP_VERSION: &str = "3.7.2";')
+
+    def api(self, path):
+        if path == R.OWNER+'/git/ref/heads/main':
+            return {'object':dict(type='commit',sha=self.head)}
+        if path.startswith(R.OWNER+'/git/ref/tags/'):
+            if path not in self.refs:
+                raise HTTPError(path,404,'not found',{},None)
+            return {'object':dict(type='commit',sha=self.refs[path])}
+        if path.startswith(R.UPSTREAM+'/git/ref/tags/'):
+            return {'object':dict(type='commit',sha=self.sha)}
+        if path.startswith(R.OWNER+'/releases?'):
+            return self.local
+        if path.startswith(R.UPSTREAM+'/releases?'):
+            return self.upstream
+        raise AssertionError(path)
+
+    def gh(self, action, tag, *args):
+        self.calls.append(action)
+        self.assertNotIn('--clobber',args)
+        if action == 'create':
+            self.assertIn('--draft',args)
+            row = release('3.7.2','--prerelease=true' in args,True)
+            row.update(id=12,assets=[],target_commitish=HEAD,body=args[args.index('--notes')+1])
+            self.local.append(row)
+        elif action == 'upload':
+            self.assertTrue(self.local[0]['draft'])
+            for name in args:
+                p = Path(name)
+                self.local[0]['assets'].append(dict(name=p.name,size=p.stat().st_size,
+                                    state='uploaded',digest='sha256:'+P.digest(p)))
+        elif action == 'edit':
+            row = self.local[0]
+            self.assertEqual(len(row['assets']),4)
+            row['draft'] = False
+            row['prerelease'] = '--prerelease=true' in args
+            self.assertIn('--latest='+('false' if row['prerelease'] else 'true'),args)
+            self.refs[R.OWNER+'/git/ref/tags/'+tag] = HEAD
+        else:
+            raise AssertionError(action)
+
+    def run_release(self, channel='true'):
+        P.publish('3.7.2', SHA, channel)
+
+    def test_preview_and_promotion(self):
+        self.assertEqual(R.select(),[dict(version='3.7.2',sha=SHA,preview=True)])
+        self.run_release()
+        self.assertEqual(self.calls,['create','upload','edit'])
+        body = self.local[0]['body']
+        self.assertTrue(body.startswith('SHA-256: '+P.digest(self.exe)))
+        self.assertIn('修复部分设备传输异常',body)
+        self.assertNotIn('bad.example',body)
+        self.assertNotIn('@everyone',body)
+        self.assertEqual(R.select(True),[])
+        self.run_release()
+        self.assertEqual(len(self.calls),3)
+        self.upstream[0]['prerelease'] = False
+        self.assertEqual(R.select(True),[dict(version='3.7.2',sha=SHA,preview=False)])
+        self.run_release('false')
+        self.assertFalse(self.local[0]['prerelease'])
+        self.assertEqual(self.calls,['create','upload','edit','edit'])
+
+    def test_first_stable_with_newer_preview(self):
+        self.upstream[0]['prerelease'] = False
+        self.upstream.append(release('3.8.0', True))
+        self.run_release('false')
+        self.assertEqual(self.calls,['create','upload','edit'])
+        self.assertFalse(self.local[0]['prerelease'])
+        self.assertEqual(R.select(True), [dict(version='3.8.0',sha=SHA,preview=True)])
+
+    def test_late_channel_change_stays_draft(self):
+        def changed(action, tag, *args):
+            self.gh(action, tag, *args)
+            if action == 'upload':
+                self.upstream[0]['prerelease'] = False
+        with patch.object(P, 'gh', changed):
+            self.assertRaises(ValueError, self.run_release)
+        self.assertTrue(self.local[0]['draft'])
+        self.assertEqual(self.calls,['create','upload'])
+
+    def test_resume_partial_draft(self):
+        self.run_release()
+        self.local[0]['draft'] = True
+        self.local[0]['assets'].pop()
+        self.calls.clear()
+        self.run_release()
+        self.assertEqual(self.calls,['upload','edit'])
+
+    def test_resume_rejects_conflicting_attachment(self):
+        self.run_release()
+        self.local[0]['draft'] = True
+        self.local[0]['assets'][0]['digest'] = 'sha256:'+'0'*64
+        self.calls.clear()
+        self.assertRaises(ValueError,self.run_release)
+        self.assertEqual(self.calls,[])
+
+    def test_release_stops_if_tag_or_branch_moved(self):
+        self.sha = HEAD
+        self.assertRaises(ValueError,self.run_release)
+        self.sha, self.head = SHA, SHA
+        self.assertRaises(ValueError,self.run_release)
+        self.head = HEAD
+        self.refs[R.OWNER+'/git/ref/tags/v3.7.2'] = SHA
+        self.assertRaises(ValueError,self.run_release)
+        self.assertEqual(self.calls,[])
+
+    def test_corrupt_exe_or_source(self):
+        self.exe.write_bytes(self.exe.read_bytes()+b'corrupt')
+        self.assertRaises(ValueError,self.run_release)
+        self.make_files()
+        with zipfile.ZipFile('source.zip','a') as z:
+            z.writestr('../outside','bad')
+        self.assertRaises(ValueError,self.run_release)
+        self.assertEqual(self.calls,[])
+
+    def test_missing_remote_file_never_public(self):
+        def incomplete(action, tag, *args):
+            self.gh(action, tag, *args)
+            if action=='upload':
+                self.local[0]['assets'].pop()
+        with patch.object(P,'gh',incomplete):
+            self.assertRaises(ValueError,self.run_release)
+        self.assertEqual(self.calls,['create','upload'])
+        self.assertTrue(self.local[0]['draft'])
+
+if __name__ == '__main__':
+    unittest.main()

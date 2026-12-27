@@ -16,11 +16,12 @@
   "mode": "auto",
   "chrome": {
     "titleBar": "windows",
+    "backdrop": "solid",
     "corners": "round"
   },
   "geometry": {
     "cardRadius": 10,
-    "buttonRadius": 8,
+    "buttonRadius": 7.5,
     "popupRadius": 10
   },
   "layout": {

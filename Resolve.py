@@ -1,8 +1,8 @@
 """Select published upstream Windows releases and resolve their immutable Git commits."""
 import os, json, re
-from datetime import datetime, timedelta, timezone
 from urllib.request import Request, urlopen
 
+OWNER = 'HakunaMatata-CN/qingdrop-releases'
 UPSTREAM = 'zheznanohana/nekodrop'
 NUMBER = r'(?:0|[1-9][0-9]{0,4})'
 VERSION = re.compile(rf'{NUMBER}\.{NUMBER}\.{NUMBER}')
@@ -30,56 +30,58 @@ def resolve(version):
         ref = api(f"{UPSTREAM}/git/tags/{ref['sha']}")['object']
     raise ValueError('Upstream tag did not resolve to a commit')
 
-def select(scheduled):
-    # Markers live for 90 days. A shorter catch-up window avoids repeating old builds.
-    cutoff = datetime.now(timezone.utc) - timedelta(days=60)
-    latest = api(UPSTREAM + '/releases/latest')
-    rows = [latest]
-    if scheduled:
-        for page in range(1, 11):
-            batch = api(f'{UPSTREAM}/releases?per_page=100&page={page}')
-            rows.extend(batch)
-            if len(batch) < 100 or all(r['published_at'] and
-                    datetime.fromisoformat(r['published_at'].replace('Z','+00:00')) < cutoff for r in batch):
-                break
-    chosen = {}
-    for row in rows:
-        if row['draft'] or row['prerelease'] or not row.get('published_at'):
-            continue
-        version = row['tag_name'].removeprefix('v')
-        if row['tag_name'] != 'v'+version or not VERSION.fullmatch(version):
-            if row['id'] == latest['id']:
-                raise ValueError('Review new upstream version format')
-            continue
-        parts = tuple(map(int,version.split('.')))
-        if parts < BASE or (scheduled and datetime.fromisoformat(row['published_at'].replace('Z','+00:00')) < cutoff):
-            continue
-        if not any(a['name']==f'nekodrop-{version}-setup.exe' and a['state']=='uploaded' and a['size']>0 for a in row['assets']):
-            print('Waiting for official installer', version)
-            continue
-        chosen[parts] = version
-    if not scheduled and not chosen:
-        raise ValueError('No eligible stable NekoDrop release')
-    seen = set()
-    if scheduled and chosen:
-        owner = os.environ['GITHUB_REPOSITORY']
-        for page in range(1, 101):
-            batch = api(f'{owner}/actions/artifacts?per_page=100&page={page}')['artifacts']
-            seen.update(a['name'] for a in batch if not a['expired'])
-            if len(batch) < 100:
-                break
-    result = []
-    for parts, version in sorted(chosen.items()):
-        if 'tracked-'+version in seen:
-            continue
-        result.append(resolve(version))
-        if len(result) == 5:
-            break
-    return result
+def number(row):
+    tag = row.get('tag_name', '')
+    if not tag.startswith('v') or not VERSION.fullmatch(tag[1:]):
+        return None
+    parts = tuple(map(int, tag[1:].split('.')))
+    return parts if parts >= BASE and max(parts) <= 65535 else None
+
+def releases(repo):
+    rows = []
+    for page in range(1, 101):
+        batch = api(f'{repo}/releases?per_page=100&page={page}')
+        if not isinstance(batch, list):
+            raise ValueError('Invalid release list')
+        rows.extend(batch)
+        if len(batch) < 100:
+            return rows
+    raise ValueError('Unexpectedly large release list')
+
+def public(row):
+    return (row.get('draft') is False and bool(row.get('published_at'))
+            and type(row.get('prerelease')) is bool and number(row) is not None)
+
+def windows(row):
+    if not public(row):
+        return False
+    name = f"nekodrop-{row['tag_name'][1:]}-setup.exe"
+    return any(a.get('name') == name and a.get('state') == 'uploaded'
+               and a.get('size', 0) > 0 for a in row.get('assets', []))
+
+def candidates(upstream, local):
+    # Compare version numbers, not publication times. A backport or a promoted
+    # preview can be published after a newer preview without superseding it.
+    official = [r for r in upstream if windows(r)]
+    published = [r for r in local if public(r)]
+    stable = max((r for r in official if not r['prerelease']), key=number, default=None)
+    preview = max((r for r in official if r['prerelease']), key=number, default=None)
+    latest = max((number(r) for r in published if not r['prerelease']), default=())
+    highest = max(map(number, published), default=())
+    if stable and number(stable) > latest:
+        yield stable
+    if preview and number(preview) > max(highest, number(stable) if stable else ()):
+        yield preview
+
+def select(scheduled=False):
+    if os.environ.get('GITHUB_REPOSITORY', OWNER).lower() != OWNER.lower():
+        raise ValueError('Unexpected release repository')
+    return [dict(resolve(r['tag_name'][1:]), preview=r['prerelease'])
+            for r in candidates(releases(UPSTREAM), [] if os.getenv('TEST_ONLY') == 'true' else releases(OWNER))]
 
 if __name__ == '__main__':
     matrix = select(os.environ.get('GITHUB_EVENT_NAME') == 'schedule')
-    print('New stable releases:', matrix)
+    print('Eligible Windows releases:', matrix)
     if 'GITHUB_OUTPUT' in os.environ:
         with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as f:
             print('matrix=' + json.dumps(matrix, separators=(',',':')), file=f)

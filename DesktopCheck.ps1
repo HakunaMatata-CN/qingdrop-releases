@@ -252,6 +252,7 @@ try {
     Assert-Desktop
     Assert-Absent $service
     Assert-File "$desktop\lan-share-only"
+    if ('dragfloat' -notin (Get-Content "$desktop\modules.json" -Raw | ConvertFrom-Json).modules) { throw 'Missing drop window default' }
     if ('localsend' -notin (Get-Content "$desktop\modules.json" -Raw | ConvertFrom-Json).modules) { throw 'Missing LAN defaults' }
     Invoke-Fixture 'remove-desktop-lan' -Uninstall
     Assert-File "$original\lan-share-only" 'original'

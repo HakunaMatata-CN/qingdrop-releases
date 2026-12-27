@@ -8,6 +8,8 @@ Push-Location ui
 try {
     npm.cmd ci --no-audit --no-fund
     if ($LASTEXITCODE) { throw 'npm ci' }
+    npm.cmd run typecheck
+    if ($LASTEXITCODE) { throw 'npm run typecheck' }
     npm.cmd run build
     if ($LASTEXITCODE) { throw 'npm run build' }
 } finally { Pop-Location }

@@ -6,82 +6,62 @@ ROOT = Path(__file__).resolve().parent
 UP = ROOT / 'U'
 import os, zipfile
 from Resolve import VERSION, SHA, UPSTREAM
-ISOLATION = {
-    'data.patch': {
-        'rust/crates/nekodrop-airdrop/src/identity.rs',
-        'rust/crates/nekodrop-airdrop/src/receiver.rs',
-        'rust/crates/nekodrop-core/src/airdrop_engine.rs',
-        'rust/crates/nekodrop-core/src/appleid.rs',
-        'rust/crates/nekodrop-core/src/modules.rs',
-        'rust/crates/nekodrop-core/src/networking.rs',
-        'rust/crates/nekodrop-core/src/persistence.rs',
-        'rust/crates/nekodrop-core/src/plugin_installer.rs',
-        'rust/crates/nekodrop-core/src/system.rs',
-        'rust/crates/nekodrop-core/src/transport.rs',
-        'rust/crates/nekodrop-core/src/xiaomi_account.rs',
-        'rust/crates/nekodrop-desktop/src/desktop/notifications.rs',
-        'rust/crates/nekodrop-desktop/src/desktop/selftests.rs',
-        'rust/crates/nekodrop-flclash-link/src/lib.rs',
-        'rust/crates/nekodrop-flclash-link/src/link_store.rs',
-        'rust/crates/nekodrop-flclash-link/src/win_lifecycle.rs',
-        'rust/crates/nekodrop-flclash-shim/src/main.rs',
-        'rust/crates/nekodrop-gpui/src/live/mcp.rs',
-        'rust/crates/nekodrop-huaweishare/src/identity.rs',
-        'rust/crates/nekodrop-localsend/src/cli.rs',
-        'rust/crates/nekodrop-media/src/preview.rs',
-        'rust/crates/nekodrop-xiaomi/src/lyra/runner.rs',
-    },
-    'shell.patch': {
-        'rust/crates/nekodrop-gpui/build.rs',
-        'rust/crates/nekodrop-gpui/src/main.rs',
-        'rust/crates/nekodrop-gpui/src/shell.rs',
-        'rust/crates/nekodrop-win-shell/src/host.rs',
-        'rust/crates/nekodrop-win-shell/src/shell_reg.rs',
-        'rust/crates/nekodrop-win-shell/src/single_instance.rs',
-        'rust/crates/nekodrop-win-shell/src/toast.rs',
-    },
-    'platform.patch': {
-        'installer/install.ps1',
-        'installer/uninstall.ps1',
-    },
-    'report.patch': {
-        'installer/report.ps1',
-    },
-    'notice.patch': {
-        'rust/crates/nekodrop-gpui/src/radar.rs',
-        'rust/crates/nekodrop-gpui/src/wireless.rs',
-    },
-    'links.patch': {
-        'rust/crates/nekodrop-desktop/src/desktop.rs',
-        'rust/crates/nekodrop-desktop/src/desktop/notifications.rs',
-    },
-    'restore.patch': {
-        'installer/restore.ps1',
-    },
-    'panel.patch': {
-        'rust/crates/nekodrop-gpui/src/cast_receive.rs',
-        'rust/crates/nekodrop-gpui/src/cast_send.rs',
-        'rust/crates/nekodrop-gpui/src/client.rs',
-        'rust/crates/nekodrop-gpui/src/desk.rs',
-        'rust/crates/nekodrop-gpui/src/main.rs',
-        'rust/crates/nekodrop-gpui/src/navigation.rs',
-        'rust/crates/nekodrop-gpui/src/pages.rs',
-        'rust/crates/nekodrop-gpui/src/placement.rs',
-        'rust/crates/nekodrop-gpui/src/preferences.rs',
-        'rust/crates/nekodrop-gpui/src/quick.rs',
-        'rust/crates/nekodrop-gpui/src/radar.rs',
-        'rust/crates/nekodrop-gpui/src/receive.rs',
-        'rust/crates/nekodrop-gpui/src/shell.rs',
-        'rust/crates/nekodrop-win-shell/src/host.rs',
-        'rust/crates/nekodrop-win-shell/src/tray.rs',
-    },
-}
-ALLOWED = {
-    'app/shellext/shell.cpp','installer/nekodrop.iss','installer/sparse/AppxManifest.xml',
-    'rust/crates/nekodrop-core/src/l10n.rs','rust/crates/nekodrop-core/src/updater.rs',
+TARGETS = {
+    'app/shellext/shell.cpp',
+    'installer/install.ps1',
+    'installer/report.ps1',
+    'installer/restore.ps1',
+    'installer/sparse/AppxManifest.xml',
+    'installer/uninstall.ps1',
+    'rust/crates/nekodrop-airdrop/src/identity.rs',
+    'rust/crates/nekodrop-airdrop/src/receiver.rs',
+    'rust/crates/nekodrop-core/src/airdrop_engine.rs',
+    'rust/crates/nekodrop-core/src/appleid.rs',
+    'rust/crates/nekodrop-core/src/l10n.rs',
+    'rust/crates/nekodrop-core/src/modules.rs',
+    'rust/crates/nekodrop-core/src/networking.rs',
+    'rust/crates/nekodrop-core/src/persistence.rs',
+    'rust/crates/nekodrop-core/src/plugin_installer.rs',
+    'rust/crates/nekodrop-core/src/system.rs',
+    'rust/crates/nekodrop-core/src/transport.rs',
+    'rust/crates/nekodrop-core/src/updater.rs',
+    'rust/crates/nekodrop-core/src/xiaomi_account.rs',
+    'rust/crates/nekodrop-desktop/src/desktop.rs',
+    'rust/crates/nekodrop-desktop/src/desktop/notifications.rs',
+    'rust/crates/nekodrop-desktop/src/desktop/selftests.rs',
+    'rust/crates/nekodrop-flclash-link/src/lib.rs',
+    'rust/crates/nekodrop-flclash-link/src/link_store.rs',
+    'rust/crates/nekodrop-flclash-link/src/win_lifecycle.rs',
+    'rust/crates/nekodrop-flclash-shim/src/main.rs',
     'rust/crates/nekodrop-gpui/build.rs',
-    *('rust/crates/nekodrop-gpui/src/'+f+'.rs' for f in ['about','confirm','main','preferences','receive','shell','skin']),
-    'rust/crates/nekodrop-win-shell/src/shell_reg.rs','rust/crates/nekodrop-win-shell/src/tray.rs',
+    'rust/crates/nekodrop-gpui/src/about.rs',
+    'rust/crates/nekodrop-gpui/src/cast_receive.rs',
+    'rust/crates/nekodrop-gpui/src/cast_send.rs',
+    'rust/crates/nekodrop-gpui/src/client.rs',
+    'rust/crates/nekodrop-gpui/src/confirm.rs',
+    'rust/crates/nekodrop-gpui/src/desk.rs',
+    'rust/crates/nekodrop-gpui/src/live.rs',
+    'rust/crates/nekodrop-gpui/src/live/mcp.rs',
+    'rust/crates/nekodrop-gpui/src/main.rs',
+    'rust/crates/nekodrop-gpui/src/navigation.rs',
+    'rust/crates/nekodrop-gpui/src/pages.rs',
+    'rust/crates/nekodrop-gpui/src/placement.rs',
+    'rust/crates/nekodrop-gpui/src/preferences.rs',
+    'rust/crates/nekodrop-gpui/src/quick.rs',
+    'rust/crates/nekodrop-gpui/src/radar.rs',
+    'rust/crates/nekodrop-gpui/src/receive.rs',
+    'rust/crates/nekodrop-gpui/src/shell.rs',
+    'rust/crates/nekodrop-gpui/src/skin.rs',
+    'rust/crates/nekodrop-gpui/src/wireless.rs',
+    'rust/crates/nekodrop-huaweishare/src/identity.rs',
+    'rust/crates/nekodrop-localsend/src/cli.rs',
+    'rust/crates/nekodrop-media/src/preview.rs',
+    'rust/crates/nekodrop-win-shell/src/host.rs',
+    'rust/crates/nekodrop-win-shell/src/shell_reg.rs',
+    'rust/crates/nekodrop-win-shell/src/single_instance.rs',
+    'rust/crates/nekodrop-win-shell/src/toast.rs',
+    'rust/crates/nekodrop-win-shell/src/tray.rs',
+    'rust/crates/nekodrop-xiaomi/src/lyra/runner.rs',
 }
 ASSETS = {
     'launcher.png':'app/assets/nekodrop.png','logo150.png':'app/assets/logo150.png',
@@ -98,8 +78,17 @@ def apply(name, targets):
     patch=ROOT/name
     content=patch.read_bytes().replace(b'\r\n', b'\n')
     require(set(re.findall(r'^\+\+\+ b/(.*)$',content.decode(),re.M))==targets, 'Unexpected patch targets')
-    for check in (['--check'], []):
-        subprocess.run(['git','-C',str(UP),'apply','--index','--whitespace=error-all',*check,'-'],input=content,check=True)
+    command=['git','-C',str(UP),'apply','--index','--whitespace=error-all']
+    result=subprocess.run([*command,'--check','-'],input=content,capture_output=True)
+    if result.returncode:
+        # Retry on nearby releases only when git can prove a clean three-way merge.
+        base={'legacy.patch':'d54b1dfea0e7acbc4490719e24fb7d47f2474c59',
+              'modern.patch':'318bbf87fe67c62182056ea6a33b21ea57680ff3'}[name]
+        require(git('remote','get-url','origin').removesuffix('.git')=='https://github.com/'+UPSTREAM,
+                'Please fetch the reference sources from upstream and review the patch')
+        git('fetch','--no-tags','--depth=1','origin',base)
+        command.append('--3way')
+    subprocess.run([*command,'-'],input=content,check=True)
 
 def snapshot():
     with zipfile.ZipFile('source.zip','w',zipfile.ZIP_DEFLATED) as z:
@@ -121,28 +110,28 @@ def main(task,version,sha):
     theme=json.loads((ROOT/'qingdrop.nekotheme').read_bytes())
     require(theme['id']=='qingdrop','Incorrect theme')
     theme['version']=version
-    apply('windows.patch',ALLOWED)
+    modern=tuple(map(int,version.split('.'))) >= (3,7,0)
+    targets=TARGETS|({'rust/crates/nekodrop-contracts/src/service_protocol.rs'} if modern else set())
+    apply('modern.patch' if modern else 'legacy.patch',targets)
     for source,dest in ASSETS.items():
         if source.endswith('.nekotheme'):
             (UP/dest).write_bytes((json.dumps(theme,ensure_ascii=False,indent=2)+'\n').encode())
         else:
             shutil.copyfile(ROOT/source,UP/dest)
     git('add','--force','--',*ASSETS.values())
-    expected=ALLOWED|set(ASSETS.values())
-    require(set(git('diff','--cached','--name-only').splitlines())==expected,'Review UI delta')
-    for name,targets in ISOLATION.items():
-        apply(name,targets)
-        expected |= targets
+    expected=targets|set(ASSETS.values())|{'installer/nekodrop.iss'}
     installer=UP/'installer/nekodrop.iss'
     setup=installer.read_text(encoding='utf-8')
     require('AppId={{6C1F2E7A-4B8E-4E57-9C61-5E2B1D0A9F31}' in setup,'Review new upstream installer identity')
     languages=setup[setup.index('[Languages]'):setup.index('[Tasks]')]
+    languages=re.sub(r'(?m)^([^=]+(?:StartNow|Failed)=.*)$', lambda m:m[0].replace('nekodrop','QingDrop'),languages)
     template=(ROOT/'Desktop.iss').read_text(encoding='utf-8')
     require(template.count('@VERSION@')==template.count('@LANGUAGES@')==1,'Review installer template')
     installer.write_bytes(template.replace('@VERSION@',version).replace('@LANGUAGES@',languages).encode())
     git('add','--','installer/nekodrop.iss')
     require(set(git('diff','--cached','--name-only').splitlines())==expected,'Review isolation delta')
     git('diff','--cached','--check')
+    require(not git('ls-files','--unmerged'),'Unmerged upstream files')
     require(not git('diff','--name-only'),'Unstaged changes')
     src=(UP/'rust/crates/nekodrop-core/src/updater.rs').read_text(encoding='utf-8').split('#[cfg(test)]')[0]
     require('zheznanohana/nekodrop/releases' not in src and 'HakunaMatata-CN/qingdrop-releases/releases' in src,'Update feed mismatch')

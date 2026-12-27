@@ -385,10 +385,10 @@ begin
     if FileExists(AddBackslash(HostDir) + 'lan-share-only') then Lan := True;
   if Lan then begin
     SaveStringToFile(Marker, 'Windows networking; AirDrop radio disabled.', False);
-    Data := '{"modules":["quickshare","huaweishare","xiaomi","localsend","mta","mtav1","radar"]}';
+    Data := '{"modules":["quickshare","huaweishare","xiaomi","localsend","mta","mtav1","radar","dragfloat"]}';
   end else begin
     if FileExists(Marker) then DeleteFile(Marker);
-    Data := '{"modules":["radar"]}';
+    Data := '{"modules":["radar","dragfloat"]}';
   end;
   if not FileExists(Modules) then
     if not SaveStringToFile(Modules, Data, False) then RaiseException('无法保存轻传模块配置。');

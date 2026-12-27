@@ -1,0 +1,182 @@
+"""Publish tested QingDrop artifacts from a clean Ubuntu job. Never run build outputs."""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+from urllib.error import HTTPError
+import Resolve as R
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+def digest(path):
+    with path.open('rb') as f:
+        return hashlib.file_digest(f, 'sha256').hexdigest()
+
+def artifacts(version, sha, overlay):
+    exe = Path(f'out/QingDrop_Windows_{version}.exe')
+    checksum = exe.with_suffix('.exe.sha256')
+    source = Path('source.zip')
+    record = Path('resolved.json')
+    files = [exe, checksum, source, record]
+    for path in files:
+        require(path.is_file() and not path.is_symlink() and path.stat().st_size > 0
+                and path.resolve() == Path.cwd() / path, 'Missing or unsafe release file')
+    require(record.stat().st_size < 65536 and checksum.stat().st_size < 512, 'Unexpected metadata size')
+    info = json.loads(record.read_bytes())
+    expected = dict(version=version, sha=sha, repository=R.UPSTREAM, tag='v'+version, overlay=overlay)
+    require(all(info.get(k) == v for k, v in expected.items())
+            and info.get('variant') == 'Build' and R.SHA.fullmatch(info.get('tree', '')),
+            'Build provenance mismatch')
+    with exe.open('rb') as f:
+        require(f.read(2) == b'MZ', 'Missing Windows executable header')
+        f.seek(60)
+        f.seek(int.from_bytes(f.read(4), 'little'))
+        require(f.read(4) == b'PE\0\0', 'Not a PE installer')
+    hashes = {p.name: digest(p) for p in files}
+    require(checksum.read_text('ascii').strip() == hashes[exe.name] + '  ' + exe.name,
+            'Installer checksum mismatch')
+    with zipfile.ZipFile(source) as z:
+        names = z.namelist()
+        require(len(names) == len(set(names)) and all(
+            not name.startswith('/') and '..' not in name.split('/') and '\\' not in name and ':' not in name
+            for name in names), 'Unsafe source archive')
+        require(sum(item.file_size for item in z.infolist()) < 4 * 1024**3
+                and z.getinfo('resolved.json').file_size < 65536
+                and z.getinfo('LICENSE').file_size > 0
+                and json.loads(z.read('resolved.json')) == info, 'Source identity mismatch')
+        for path, line in [('U/installer/nekodrop.iss', f'#define AppVersion "{version}"'),
+                           ('U/rust/crates/nekodrop-core/src/platform_hooks.rs',
+                            f'pub const APP_VERSION: &str = "{version}";')]:
+            require(z.getinfo(path).file_size < 4 * 1024**2 and
+                    line in z.read(path).decode('utf-8-sig').splitlines(), 'Wrong source version')
+        require(z.testzip() is None, 'Corrupt source archive')
+    return files, hashes
+
+def notes(row, sha, overlay, hashes):
+    tag = row['tag_name']
+    exe = f'QingDrop_Windows_{tag[1:]}.exe'
+    # Treat upstream Markdown as untrusted plain text. No remote images,
+    # mentions, links, HTML or shell interpolation in the copied excerpts.
+    changes = []
+    for line in (row.get('body') or '').splitlines():
+        text = line.strip().lstrip('-*# >').strip()
+        if not 8 <= len(text) <= 180 or not re.search('[一-鿿]', text):
+            continue
+        if re.search(r'[@<>\[\]{}|\\]|https?://|sha.?256|下载|安装包|校验|[\x00-\x1f]', text, re.I):
+            continue
+        changes.append('- ' + text.replace('**', '').replace('`', ''))
+        if len(changes) >= 3:
+            break
+    summary = ('以下更新摘自 zheznanohana 的 NekoDrop 发布说明。\n\n' + '\n'.join(changes)
+               if changes else '本版同步 zheznanohana 发布的 NekoDrop，具体变化请查看作者的更新说明。')
+    return f"""SHA-256: {hashes[exe]}
+
+轻传沿用轻系列收发面板和独立更新通道，支持拖放发送。
+
+{summary}
+
+[作者完整更新说明](https://github.com/{R.UPSTREAM}/releases/tag/{tag}) · [上游源码](https://github.com/{R.UPSTREAM}/tree/{sha})
+轻传是基于 NekoDrop 的非官方 Windows 界面版，遵循 GPL-2.0-only。安装包未签名，请核对上方 SHA-256。
+[下载对应完整源码及构建脚本](https://github.com/{R.OWNER}/releases/download/{tag}/source.zip)
+
+<!-- QingDrop upstream={sha} overlay={overlay} -->"""
+
+def gh(*args):
+    subprocess.run(['gh', 'release', *args, '--repo', R.OWNER], check=True)
+
+def find(rows, tag):
+    matches = [row for row in rows if row['tag_name'] == tag]
+    require(len(matches) <= 1, 'Ambiguous local release')
+    return matches[0] if matches else None
+
+def remote_assets(row):
+    assets = row['assets']
+    result = {}
+    for a in assets:
+        require(a['state'] == 'uploaded' and a['size'] > 0 and a['name'] not in result
+                and re.fullmatch(r'sha256:[0-9a-f]{64}', a.get('digest') or ''),
+                'Incomplete or ambiguous release assets')
+        result[a['name']] = a['digest'][7:]
+    return result
+
+def check_tag(tag, overlay, required=False):
+    try:
+        ref = R.api(f'{R.OWNER}/git/ref/tags/{tag}')['object']
+    except HTTPError as exc:
+        if exc.code == 404 and not required:
+            return
+        raise
+    require(ref['type'] == 'commit' and ref['sha'] == overlay, 'Existing destination tag differs')
+
+def validate(version, sha, preview, overlay):
+    head = R.api(f'{R.OWNER}/git/ref/heads/main')['object']
+    require(head['type'] == 'commit' and head['sha'] == overlay, 'Stale release workflow')
+    rows = R.releases(R.OWNER)
+    existing = find(rows, 'v'+version)
+    if existing and R.public(existing) and (preview or not existing['prerelease']):
+        return None, existing
+    row = next((r for r in R.candidates(R.releases(R.UPSTREAM), rows)
+                if r['tag_name'] == 'v'+version and r['prerelease'] == preview), None)
+    require(row and R.resolve(version)['sha'] == sha, 'Upstream channel, commit or latest version changed')
+    return row, existing
+
+def publish(version, sha, channel):
+    require(channel in ('true', 'false') and R.VERSION.fullmatch(version) and R.SHA.fullmatch(sha),
+            'Invalid release request')
+    preview = channel == 'true'
+    tag = 'v'+version
+    overlay = os.environ['GITHUB_SHA']
+    require(os.environ['GH_TOKEN'] and os.environ['GITHUB_REPOSITORY'].lower() == R.OWNER.lower()
+            and os.environ['GITHUB_REF'] == 'refs/heads/main' and R.SHA.fullmatch(overlay)
+            and subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip() == overlay,
+            'Wrong repository, branch, or checkout')
+    files, hashes = artifacts(version, sha, overlay)
+    row, existing = validate(version, sha, preview, overlay)
+    if row is None:
+        print('Already published', tag)
+        return
+    title = '轻传 QingDrop ' + tag + (' · 预发布版' if preview else '')
+    if existing and not existing['draft']:
+        # Promote the exact original bytes; never replace a public asset,
+        # even if rebuilding the same source produces a different timestamp.
+        old = remote_assets(existing)
+        body = existing['body']
+        marker = re.search(r'<!-- QingDrop upstream=([a-f0-9]{40}) overlay=([a-f0-9]{40}) -->', body)
+        require(not preview and R.public(existing) and existing['prerelease'] and marker
+                and marker[1] == sha and set(old) == set(hashes)
+                and body.startswith('SHA-256: ' + old[files[0].name]), 'Unsafe preview promotion')
+        check_tag(tag, marker[2], required=True)
+        gh('edit', tag, '--title', title, '--prerelease=false', '--latest=true',
+           '--notes', notes(row, sha, marker[2], old))
+        return
+    check_tag(tag, overlay)
+    body = notes(row, sha, overlay, hashes)
+    if not existing:
+        gh('create', tag, '--target', overlay, '--draft', '--title', title,
+           '--prerelease='+channel, '--notes', body)
+        existing = find(R.releases(R.OWNER), tag)
+    require(existing and existing['draft'] and existing['target_commitish'] == overlay
+            and existing['body'].strip().replace('\r\n', '\n') == body,
+            'Refusing to replace an unrelated draft')
+    uploaded = remote_assets(existing)
+    require(all(hashes.get(k) == h for k, h in uploaded.items()), 'Conflicting draft attachment')
+    missing = [str(p) for p in files if p.name not in uploaded]
+    if missing:
+        gh('upload', tag, *missing)
+    # Recheck both channels immediately before making the release public.
+    fresh, draft = validate(version, sha, preview, overlay)
+    require(fresh and draft and draft['draft'] and draft['id'] == existing['id']
+            and draft['target_commitish'] == overlay and remote_assets(draft) == hashes,
+            'Draft changed or upload incomplete')
+    check_tag(tag, overlay)
+    gh('edit', tag, '--draft=false', '--prerelease='+channel,
+       '--latest='+('false' if preview else 'true'), '--title', title, '--notes', body)
+
+if __name__ == '__main__':
+    publish(*sys.argv[1:])

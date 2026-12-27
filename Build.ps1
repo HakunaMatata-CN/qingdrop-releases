@@ -63,7 +63,7 @@ try {
     $targets = @(rustup.exe target list --installed)
     Assert-BuildExit 'Rust target discovery'
     foreach ($target in 'x86_64-pc-windows-msvc','i686-pc-windows-msvc') {
-        if ($target -notin $targets) { throw "Missing Rust target $target" }
+        if (!$ci -and $target -notin $targets) { throw "Missing Rust target $target" }
     }
     if ($env:CARGO_TARGET_DIR) { throw 'Unset CARGO_TARGET_DIR. Upstream packaging uses per-workspace target directories.' }
     if (Test-Path -LiteralPath '.git') {
@@ -87,30 +87,16 @@ try {
     $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '16'
     $env:PYTHONUTF8 = '1'
     # Resolve pinned radio sources, firmware, WDK, Winlibs and WirDrop.
-    & ./scripts/fetch-deps.ps1
+    if (!$ci) { & ./scripts/fetch-deps.ps1 }
     Assert-BuildFile 'third_party/WirDrop/Cargo.toml'
     Assert-BuildFile 'third_party/winlibs/mingw64/bin/gcc.exe'
 
     if ($ci) {
-        # As in upstream CI, build the two architecture sets before entering
-        # the native packaging script (which configures the x64 C++ linker).
-        Push-Location ui
-        try {
-            npm.cmd ci --no-audit --no-fund
-            Assert-BuildExit 'npm ci'
-            npm.cmd run typecheck
-            Assert-BuildExit 'UI type check'
-            npm.cmd run build
-            Assert-BuildExit 'Reference UI'
-        } finally { Pop-Location }
-        & ./scripts/build-appleid.ps1 -Phase All -Stage (Join-Path $root 'build/ci-apple')
-        & ./scripts/build-rust-client.ps1
-        $clientDir = New-Item -Path 'build/ci-client' -ItemType Directory -Force
         foreach ($part in 'gpui','mcp','engine','plugin-host','huaweishare','flclash-shim') {
-            $binary = "rust/target/release/nekodrop-$part.exe"
-            Assert-BuildFile $binary
-            Copy-Item -LiteralPath $binary -Destination $clientDir.FullName -Force
+            Assert-BuildFile "build/ci-client/nekodrop-$part.exe"
         }
+        Assert-BuildFile 'build/ci-apple/appleid/appleid.exe'
+        Assert-BuildFile 'build/ci-apple/appleid-plus/appleid-plus.exe'
     }
     # The normal local route builds the UI, both Apple helpers and all six
     # Rust binaries internally. -CiRust only consumes this run's own outputs.
