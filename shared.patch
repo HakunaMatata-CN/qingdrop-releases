@@ -1448,18 +1448,28 @@ index b9da8dc8c6360ab6df42ba20d65a80886c437445..203f663a42e154ef07c4bedbad67f4c8
      let report = file["report"].as_str().unwrap();
      assert!(report.contains("CurrentBuildNumber") && report.contains("本次会话的操作和结果"));
 diff --git a/rust/crates/nekodrop-gpui/src/material.rs b/rust/crates/nekodrop-gpui/src/material.rs
-index 8536bf856c71760b5a982a61e2aa0528dac81445..25da942a05446a8d988721e4999a0a57fa106fcc 100644
+index 8536bf856c71760b5a982a61e2aa0528dac81445..e6bb88ec21cbeae2b8bc8c40f57ed60e281191fc 100644
 --- a/rust/crates/nekodrop-gpui/src/material.rs
 +++ b/rust/crates/nekodrop-gpui/src/material.rs
-@@ -215,7 +215,7 @@ mod tests {
-         for t in skin::builtins() {
+@@ -212,7 +212,17 @@ mod tests {
+     }
+     #[test]
+     fn builtins_and_overrides_respect_system_policy() {
+-        for t in skin::builtins() {
++        // The branded default deliberately occupies the empty preference key.
++        let builtins = skin::builtins();
++        let default = builtins.iter().find(|t| skin::id(t).is_empty()).unwrap();
++        assert_eq!(default["name"]["en"], "QingDrop");
++        for dark in [false, true] {
++            for enabled in [false, true] {
++                assert_eq!(Style::resolve(default, dark, enabled).mode, Mode::Solid);
++            }
++        }
++        // Exercise the original system entry too, before the UI substitution.
++        for t in crate::commands::theme::builtins().iter().cloned() {
              let expected = match skin::id(&t) {
                  "macos" => Mode::Acrylic,
--                "ink" | "comic" => Mode::Solid,
-+                "ink" | "comic" | "qingdrop" => Mode::Solid,
-                 _ => Mode::Mica,
-             };
-             assert_eq!(Style::resolve(&t, false, true).mode, expected);
+                 "ink" | "comic" => Mode::Solid,
 diff --git a/rust/crates/nekodrop-gpui/src/placement.rs b/rust/crates/nekodrop-gpui/src/placement.rs
 index ce1f88d81c7f79a6fbb11c9193e313c45db6f48b..cefc5d542d93df1f9c342d0b81d1e233ef508059 100644
 --- a/rust/crates/nekodrop-gpui/src/placement.rs
