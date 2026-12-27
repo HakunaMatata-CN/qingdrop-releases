@@ -657,7 +657,7 @@ index ebcf72af3e22eef33c052f6a6399507ff7214b02..6813fbb6be78dad4b696053a10cdd07c
          assert!(matches!(menu.event(&snap,5), Some(ShellEvent::TraySelectMode(mode)) if mode=="ondemand"));
          assert!(matches!(menu.event(&snap,10),Some(ShellEvent::TrayRunReport)));
 diff --git a/rust/crates/nekodrop-gpui/src/main.rs b/rust/crates/nekodrop-gpui/src/main.rs
-index d94a2a9d4c83ff7d25a2235cd208d0bad95c7672..b68127cda33318c492d3e188a7e41be2ff3eeec4 100644
+index d94a2a9d4c83ff7d25a2235cd208d0bad95c7672..8f54b1eecba6e271f40c657dce784735d642db03 100644
 --- a/rust/crates/nekodrop-gpui/src/main.rs
 +++ b/rust/crates/nekodrop-gpui/src/main.rs
 @@ -1,3 +1,6 @@
@@ -710,7 +710,7 @@ index d94a2a9d4c83ff7d25a2235cd208d0bad95c7672..b68127cda33318c492d3e188a7e41be2
 +            .line_height(px(18.)).child(text))
  }
  // A synchronous Win32 file chooser pumps messages while GPUI still has
-@@ -162,10 +180,16 @@ fn click<T: 'static>(
+@@ -162,10 +180,17 @@ fn click<T: 'static>(
      f: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
  ) -> Stateful<Div> {
 -    // Keep the label opaque; give filled controls a quiet edge on hover.
@@ -719,59 +719,60 @@ index d94a2a9d4c83ff7d25a2235cd208d0bad95c7672..b68127cda33318c492d3e188a7e41be2
 -    let hover=if filled { d.hover(|s|s.border_color(rgb(SUB)).opacity(0.96)) }
 -        else {d.hover(|s|s.opacity(0.8))};
 -    press(hover,id,cx,f)
-+    let mut d = d;
++    let d = d;
 +    let primary = d.style().border_color == Some(rgb(TEAL).into());
 +    let secondary = d.style().border_color == Some(rgb(0xd6d6d6).into());
 +    let fill = skin::button_fill(primary, true);
 +    let d = if d.style().background.is_none() { d.hover(|s| s.opacity(0.8)) } else { d };
 +    press(d, id, cx, f).active(move |s| {
 +        if primary || secondary {
-+            s.bg(fill).border_color(fill).when(secondary, |s| s.text_color(rgb(INK)))
++            let style = s.bg(fill).border_color(fill);
++            if secondary { style.text_color(rgb(INK)) } else { style }
 +        } else {
 +            s.opacity(0.86)
 +        }
 +    })
  }
  fn press<T:'static>(
-@@ -175,5 +199,4 @@ fn press<T:'static>(
+@@ -175,5 +200,4 @@ fn press<T:'static>(
      d.id(("control", id))
          .cursor_pointer()
 -        .active(|s|s.opacity(0.82))
          .on_click(cx.listener(move |s, _, w, c| {
              f(s, w, c);
-@@ -203,4 +226,5 @@ struct Record {
+@@ -203,4 +227,5 @@ struct Record {
  #[derive(Clone)]
  struct Ui {
 +    desk: desk::Desk,
      edit: input::Edit,
      live: Option<live::Live>,
-@@ -259,4 +283,5 @@ impl Ui {
+@@ -259,4 +284,5 @@ impl Ui {
          let demo = has("--demo") || has("--snapshot") || has("--measure");
          let mut ui = Self {
 +            desk: desk::Desk::default(),
              edit: Default::default(),
              live: None,
-@@ -313,5 +338,5 @@ impl Ui {
+@@ -313,5 +339,5 @@ impl Ui {
              recv_popup: None,
              contacts: false,
 -            accent: if demo { "teal".into() } else { String::new() },
 +            accent: String::new(),
              hub: if has("--snapshot") { 2 } else { 0 },
              tray: 0,
-@@ -326,5 +351,5 @@ impl Ui {
+@@ -326,5 +352,5 @@ impl Ui {
              if let Some(code)=args.iter().find_map(|arg| arg.strip_prefix("--locale=")){L::use_lang(code);}
              ui.state.themes = std::sync::Arc::new(skin::builtins());
 -            ui.state.accent = "teal".into();
 +            ui.state.accent.clear();
              ui.state.system = (has("--dark"), 0x0067c0);
              if has("--dark") { ui.state.color_mode="dark".into(); }
-@@ -350,4 +375,5 @@ impl Ui {
+@@ -350,4 +376,5 @@ impl Ui {
              skin::activate(&ui.state);
              ui.fixture(ui.response);
 +            ui.desk.receive = has("--receive-panel");
              if has("--one-peer") {
                  ui.state.devices.truncate(1);
-@@ -450,4 +476,7 @@ impl Ui {
+@@ -450,4 +477,7 @@ impl Ui {
      }
      fn open_tab(&self, page: Page, tab: Option<usize>, cx: &mut App) {
 +        self.open_desktop(page, tab, None, cx)
@@ -779,7 +780,7 @@ index d94a2a9d4c83ff7d25a2235cd208d0bad95c7672..b68127cda33318c492d3e188a7e41be2
 +    fn open_desktop(&self, page: Page, tab: Option<usize>, receive: Option<bool>, cx: &mut App) {
          let settings=match page {Settings=>Some(tab.unwrap_or(0)),Wifi=>Some(navigation::WIFI),_=>None};
          let page=if settings.is_some(){Main}else{page};
-@@ -456,16 +485,20 @@ impl Ui {
+@@ -456,16 +486,20 @@ impl Ui {
              .iter()
              .filter_map(|h| h.downcast::<Ui>())
 -            .find(|h| h.read(cx).is_ok_and(|u| u.page == page))
@@ -805,7 +806,7 @@ index d94a2a9d4c83ff7d25a2235cd208d0bad95c7672..b68127cda33318c492d3e188a7e41be2
 +                placement::show_main(w,cx);
              });
              return;
-@@ -475,5 +508,8 @@ impl Ui {
+@@ -475,5 +509,8 @@ impl Ui {
          child.nav=Default::default();
          child.scene=Default::default();
 -        if page==Main && !self.frozen{child.nav.hidden=placement::rail_hidden(self.demo);}
@@ -815,7 +816,7 @@ index d94a2a9d4c83ff7d25a2235cd208d0bad95c7672..b68127cda33318c492d3e188a7e41be2
 +            receive.unwrap_or(self.demo && (self.response==1 || self.desk.receive));
          child.scroll = ScrollHandle::new();
          child.peers = ScrollHandle::new();
-@@ -490,15 +526,10 @@ impl Ui {
+@@ -490,15 +527,10 @@ impl Ui {
          child.tab = 0;
          let (w, h) = match page {
 -            Main if self.frozen => (
@@ -836,7 +837,7 @@ index d94a2a9d4c83ff7d25a2235cd208d0bad95c7672..b68127cda33318c492d3e188a7e41be2
 +        let (target, scale, edge) = placement::target(w, h, false);
          let bounds = Bounds::new(
              point(
-@@ -515,12 +546,8 @@ impl Ui {
+@@ -515,12 +547,8 @@ impl Ui {
              WindowOptions {
                  window_bounds: Some(WindowBounds::Windowed(bounds)),
 -                show:page!=Main,
@@ -852,7 +853,7 @@ index d94a2a9d4c83ff7d25a2235cd208d0bad95c7672..b68127cda33318c492d3e188a7e41be2
 +                is_minimizable: true,
                  is_resizable: false,
                  ..Default::default()
-@@ -528,14 +555,9 @@ impl Ui {
+@@ -528,14 +556,9 @@ impl Ui {
              move |win, cx| {
                  placement::place(win, target);
 -                if page==Main{ placement::install_main(win,settings.is_some(),child.demo,child.nav.hidden); }
@@ -869,7 +870,7 @@ index d94a2a9d4c83ff7d25a2235cd208d0bad95c7672..b68127cda33318c492d3e188a7e41be2
 +                    desk::caption_text(page,settings.is_some()).to_owned()
                  });
                  #[cfg(test)]
-@@ -630,88 +652,18 @@ impl Render for Ui {
+@@ -630,88 +653,18 @@ impl Render for Ui {
          }
          let size = w.viewport_size();
 -        let width = if self.page==Main{self.nav.client.unwrap_or_else(||f32::from(size.width))}else{f32::from(size.width)};
@@ -970,7 +971,7 @@ index d94a2a9d4c83ff7d25a2235cd208d0bad95c7672..b68127cda33318c492d3e188a7e41be2
 +        let content = self.desk_caption(content,width,cx);
          #[cfg(test)]
          let content=content.when(self.demo && self.page==Main,|d|d.child(
-@@ -722,19 +674,7 @@ impl Render for Ui {
+@@ -722,19 +675,7 @@ impl Render for Ui {
          let content = self.links_overlay(content,width,height,cx);
          let content = self.note(content, width, height, cx);
 -        let background=material::root(w,cx,matches!(self.page,Main|Send));
@@ -992,14 +993,14 @@ index d94a2a9d4c83ff7d25a2235cd208d0bad95c7672..b68127cda33318c492d3e188a7e41be2
 +        self.track_thumb(content, cx)
      }
  }
-@@ -756,5 +696,5 @@ fn main() {
+@@ -756,5 +697,5 @@ fn main() {
          Ok(false) => {}
          Err(e) => {
 -            eprintln!("NekoDrop: {e}");
 +            eprintln!("QingDrop: {e}");
              std::process::exit(1)
          }
-@@ -763,31 +703,35 @@ fn main() {
+@@ -763,31 +704,35 @@ fn main() {
          launch.extend(nekodrop_win_shell::shell_reg::shared_files())
      }
 -    let from_toast = launch.iter().any(|a| a.starts_with("nekodrop:"));

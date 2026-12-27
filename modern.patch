@@ -1483,7 +1483,7 @@ index be8300670c88404c885f20918429853c06946ced..c4753b6256b278d370233bf81388e969
                  INK,
              )))
 diff --git a/rust/crates/nekodrop-gpui/src/main.rs b/rust/crates/nekodrop-gpui/src/main.rs
-index 0505a7f10fa9c828e12775a5d32dab6acc7ab38c..fb587069e66376c1469c3c034242c33f2ade62de 100644
+index 0505a7f10fa9c828e12775a5d32dab6acc7ab38c..65063b128df29798077af2fd25a6751e43926584 100644
 --- a/rust/crates/nekodrop-gpui/src/main.rs
 +++ b/rust/crates/nekodrop-gpui/src/main.rs
 @@ -1,4 +1,7 @@
@@ -1541,7 +1541,7 @@ index 0505a7f10fa9c828e12775a5d32dab6acc7ab38c..fb587069e66376c1469c3c034242c33f
  }
  // A synchronous Win32 file chooser pumps messages while GPUI still has
  // the window/entity borrowed. Run the dialog on rfd's STA and only apply
-@@ -161,12 +179,18 @@ fn click<T: 'static>(
+@@ -161,12 +179,19 @@ fn click<T: 'static>(
      cx: &mut Context<T>,
      f: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
  ) -> Stateful<Div> {
@@ -1551,14 +1551,15 @@ index 0505a7f10fa9c828e12775a5d32dab6acc7ab38c..fb587069e66376c1469c3c034242c33f
 -    let hover=if filled { d.hover(|s|s.border_color(rgb(SUB)).opacity(0.96)) }
 -        else {d.hover(|s|s.opacity(0.8))};
 -    press(hover,id,cx,f)
-+    let mut d = d;
++    let d = d;
 +    let primary = d.style().border_color == Some(rgb(TEAL).into());
 +    let secondary = d.style().border_color == Some(rgb(0xd6d6d6).into());
 +    let fill = skin::button_fill(primary, true);
 +    let d = if d.style().background.is_none() { d.hover(|s| s.opacity(0.8)) } else { d };
 +    press(d, id, cx, f).active(move |s| {
 +        if primary || secondary {
-+            s.bg(fill).border_color(fill).when(secondary, |s| s.text_color(rgb(INK)))
++            let style = s.bg(fill).border_color(fill);
++            if secondary { style.text_color(rgb(INK)) } else { style }
 +        } else {
 +            s.opacity(0.86)
 +        }
@@ -1566,7 +1567,7 @@ index 0505a7f10fa9c828e12775a5d32dab6acc7ab38c..fb587069e66376c1469c3c034242c33f
  }
  fn press<T:'static>(
      d:Div,id:usize,cx:&mut Context<T>,
-@@ -174,7 +198,6 @@ fn press<T:'static>(
+@@ -174,7 +199,6 @@ fn press<T:'static>(
  )->Stateful<Div>{
      d.id(("control", id))
          .cursor_pointer()
@@ -1574,7 +1575,7 @@ index 0505a7f10fa9c828e12775a5d32dab6acc7ab38c..fb587069e66376c1469c3c034242c33f
          .on_click(cx.listener(move |s, _, w, c| {
              f(s, w, c);
              c.notify()
-@@ -202,6 +225,7 @@ struct Record {
+@@ -202,6 +226,7 @@ struct Record {
  }
  #[derive(Clone)]
  struct Ui {
@@ -1582,7 +1583,7 @@ index 0505a7f10fa9c828e12775a5d32dab6acc7ab38c..fb587069e66376c1469c3c034242c33f
      edit: input::Edit,
      live: Option<live::Live>,
      state: live::Snapshot,
-@@ -261,6 +285,7 @@ impl Ui {
+@@ -261,6 +286,7 @@ impl Ui {
          let store = args.iter().filter(|_| demo)
              .find_map(|v| if v == "--store" { Some("") } else { v.strip_prefix("--store=") });
          let mut ui = Self {
@@ -1590,7 +1591,7 @@ index 0505a7f10fa9c828e12775a5d32dab6acc7ab38c..fb587069e66376c1469c3c034242c33f
              edit: Default::default(),
              live: None,
              state: Default::default(),
-@@ -315,7 +340,7 @@ impl Ui {
+@@ -315,7 +341,7 @@ impl Ui {
              plugin_peer:None,
              recv_popup: None,
              contacts: false,
@@ -1599,7 +1600,7 @@ index 0505a7f10fa9c828e12775a5d32dab6acc7ab38c..fb587069e66376c1469c3c034242c33f
              hub: if has("--snapshot") { 2 } else { 0 },
              tray: 0,
              float_choice: None,
-@@ -331,7 +356,7 @@ impl Ui {
+@@ -331,7 +357,7 @@ impl Ui {
          if demo {
              if let Some(code)=args.iter().find_map(|arg| arg.strip_prefix("--locale=")){L::use_lang(code);}
              ui.state.themes = std::sync::Arc::new(skin::builtins());
@@ -1608,7 +1609,7 @@ index 0505a7f10fa9c828e12775a5d32dab6acc7ab38c..fb587069e66376c1469c3c034242c33f
              ui.state.system = (has("--dark"), 0x0067c0);
              if has("--dark") { ui.state.color_mode="dark".into(); }
              ui.state.materials = !ui.frozen && material::supported();
-@@ -355,6 +380,7 @@ impl Ui {
+@@ -355,6 +381,7 @@ impl Ui {
              ui.accent=ui.state.accent.clone();
              skin::activate(&ui.state);
              ui.fixture(ui.response);
@@ -1616,7 +1617,7 @@ index 0505a7f10fa9c828e12775a5d32dab6acc7ab38c..fb587069e66376c1469c3c034242c33f
              if has("--one-peer") {
                  ui.state.devices.truncate(1);
                  ui.tracks.clear();
-@@ -455,24 +481,31 @@ impl Ui {
+@@ -455,24 +482,31 @@ impl Ui {
          self.open_tab(page, None, cx)
      }
      fn open_tab(&self, page: Page, tab: Option<usize>, cx: &mut App) {
@@ -1653,7 +1654,7 @@ index 0505a7f10fa9c828e12775a5d32dab6acc7ab38c..fb587069e66376c1469c3c034242c33f
              });
              return;
          }
-@@ -480,7 +513,10 @@ impl Ui {
+@@ -480,7 +514,10 @@ impl Ui {
          child.page = page;
          child.nav=Default::default();
          child.scene=Default::default();
@@ -1665,7 +1666,7 @@ index 0505a7f10fa9c828e12775a5d32dab6acc7ab38c..fb587069e66376c1469c3c034242c33f
          child.scroll = ScrollHandle::new();
          child.peers = ScrollHandle::new();
          child.glide = Default::default();
-@@ -495,16 +531,11 @@ impl Ui {
+@@ -495,16 +532,11 @@ impl Ui {
          child.language_open = None;
          child.tab = 0;
          let (w, h) = match page {
@@ -1686,7 +1687,7 @@ index 0505a7f10fa9c828e12775a5d32dab6acc7ab38c..fb587069e66376c1469c3c034242c33f
          let bounds = Bounds::new(
              point(
                  px(target.left as f32 / scale),
-@@ -519,29 +550,20 @@ impl Ui {
+@@ -519,29 +551,20 @@ impl Ui {
          cx.open_window(
              WindowOptions {
                  window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -1721,7 +1722,7 @@ index 0505a7f10fa9c828e12775a5d32dab6acc7ab38c..fb587069e66376c1469c3c034242c33f
                  });
                  #[cfg(test)]
                  if let Ok(title)=std::env::var("NEKODROP_QA_TITLE"){win.set_window_title(&title);}
-@@ -641,86 +663,16 @@ impl Render for Ui {
+@@ -641,86 +664,16 @@ impl Render for Ui {
              motion::sync(&mut self.tracks, &self.state.devices);
          }
          let size = w.viewport_size();
@@ -1816,7 +1817,7 @@ index 0505a7f10fa9c828e12775a5d32dab6acc7ab38c..fb587069e66376c1469c3c034242c33f
          #[cfg(test)]
          let content=content.when(self.demo && self.page==Main,|d|d.child(
              at(70.,110.,28.,28.).id("test-drag-source")
-@@ -729,21 +681,9 @@ impl Render for Ui {
+@@ -729,21 +682,9 @@ impl Render for Ui {
          let content=self.peer_options(content,width,height,cx);
          let content = self.links_overlay(content,width,height,cx);
          let content = self.note(content, width, height, cx);
@@ -1840,7 +1841,7 @@ index 0505a7f10fa9c828e12775a5d32dab6acc7ab38c..fb587069e66376c1469c3c034242c33f
      }
  }
  fn send_args(args:&[String])->(bool,Vec<String>){
-@@ -800,7 +740,7 @@ fn main() {
+@@ -800,7 +741,7 @@ fn main() {
          Ok(true) => return,
          Ok(false) => {}
          Err(e) => {
@@ -1849,7 +1850,7 @@ index 0505a7f10fa9c828e12775a5d32dab6acc7ab38c..fb587069e66376c1469c3c034242c33f
              std::process::exit(1)
          }
      }
-@@ -808,33 +748,37 @@ fn main() {
+@@ -808,33 +749,37 @@ fn main() {
          launch.extend(nekodrop_win_shell::shell_reg::shared_files())
      }
      let package = package_arg(&launch).is_some();
