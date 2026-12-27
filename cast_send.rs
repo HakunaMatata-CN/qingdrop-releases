@@ -342,7 +342,7 @@ impl Ui {
                     .child(self.answer(i,rid,false,116.,107.,88.,1.16,cx));
             } else if moving {
                 let pct=if incoming {&ask["progress"]}else{&p["progress"]};
-                if let Some(pct)=pct.as_f64(){
+                if let Some(pct)=pct.as_f64().filter(|_| !incoming || ask["receiveProgressKnown"]!=false){
                     let pct=pct.clamp(0.,1.) as f32;
                     row=row.child(at(18.,102.,186.,4.).rounded_full().bg(rgb(EDGE))
                         .child(at(0.,0.,186.*pct,4.).bg(rgb(TEAL)).rounded_full()));
@@ -358,7 +358,10 @@ impl Ui {
                 }
             }
             if !allowed {
-                list=list.child(row);
+                // Consume this drop. It must never land on the page and inherit a different recipient.
+                list=list.child(row.id(("cast-blocked",i)).on_drop(cx.listener(|_,_:&ExternalPaths,_,cx|{
+                    cx.stop_propagation();
+                })));
                 continue;
             }
             let group=p["group"].as_str().map(str::to_owned);
@@ -473,8 +476,7 @@ impl Ui {
                     |s,_,_|s.desk.selected=None));
             }else if self.state.devices.is_empty() {
                 d=d.child(click(inline(405.,y+22.,112.,"wifi",tr("网络设置","Network")),BASE+9,cx,|s,w,cx|{
-                    if s.page==Main {s.navigate(desk::settings_slot("set.tab.network"),w,cx)}
-                    else{s.open_tab(Settings,desk::settings_slot("set.tab.network"),cx)}
+                    s.navigate(desk::settings_slot("set.tab.network"),w,cx)
                 }));
             }
             let caption=if choice.is_some_and(|p|p["suggested"]==true) {tr("确认关联","Review link")}

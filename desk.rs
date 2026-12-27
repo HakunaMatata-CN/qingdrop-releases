@@ -139,20 +139,39 @@ pub(super) fn mapped_glyph(c:&str)->Option<&'static str>{
         "\u{e7c1}"=>"speed", "\u{e8b7}"=>"folder", "\u{e70b}"=>"note", "\u{e9d2}"=>"chart",
         "\u{e753}"=>"cloud", "\u{e90f}"=>"tools", "\u{e74c}"=>"plugin", "\u{e713}"=>"prefs",
         "\u{e719}"=>"store", "\u{e945}"=>"code", "\u{e8ab}"=>"relay", "\u{e81c}"=>"history",
+        "\u{e700}"=>"menu", "\u{e706}"=>"sun", "\u{e708}"=>"moon", "\u{e710}"=>"add",
+        "\u{e7c3}"=>"file", "\u{e8a7}"=>"open", "\u{e8c8}"=>"copy", "\u{e93c}"=>"send",
+        "\u{e80f}"=>"home", "\u{eb44}"=>"radar", "\u{e8fd}"=>"list", "\u{f0e2}"=>"grid",
         _=>return None
     })
 }
 #[cfg(test)]
 #[::core::prelude::v1::test]
 fn native_settings_icons_match_monitor_pixels(){
+    let src=::image::load_from_memory(include_bytes!("glyphs.png")).unwrap().to_rgba8();
+    assert_eq!(src.dimensions(),(1440,1152));
+    for i in 0..77 {
+        let tile=::image::imageops::crop_imm(&src,(i%10)*144,(i/10)*144,144,144).to_image();
+        assert!(tile.pixels().any(|p|p[3]>240),"empty icon {i}");
+        assert!(tile.pixels().any(|p|p[3]>10 && p[3]<245),"aliased icon {i}");
+        for j in 0..144{
+            for (x,y) in [(0,j),(j,0),(143,j),(j,143)]{
+                assert_eq!(tile.get_pixel(x,y)[3],0,"clipped icon {i}");
+            }
+        }
+    }
+    for (i, (key, _)) in parts::ICONS.iter().enumerate(){
+        let name=mapped_glyph(parts::glyph_text(i)).unwrap_or_else(||panic!("unmapped icon {key}"));
+        assert!(symbol_index(name).is_some(),"missing artwork for {key}");
+    }
     for (scale,side) in [(1.,20),(1.25,25),(1.5,30),(1.75,35),(2.,40),(2.5,50)] {
         assert_eq!(target_px(20.,scale),side);
-        for i in 0..73{let _ = render_symbol(i,side,0x185d9a);}
+        for i in 0..77{let _ = render_symbol(i,side,0x185d9a);}
     }
 }
 
-pub(super) fn glyph(name:&str,x:f32,y:f32,size:f32,color:u32)->Div{
-    let index:u32=match name {
+fn symbol_index(name:&str)->Option<u32>{
+    Some(match name {
         "send" => 0,
         "recv" => 1,
         "near" => 2,
@@ -226,9 +245,16 @@ pub(super) fn glyph(name:&str,x:f32,y:f32,size:f32,color:u32)->Div{
         "cloud" => 70,
         "tools" => 71,
         "note" => 72,
+        "home" => 73,
+        "radar" => 74,
+        "list" => 75,
+        "grid" => 76,
 
-        _=>10
-    };
+        _=>return None
+    })
+}
+pub(super) fn glyph(name:&str,x:f32,y:f32,size:f32,color:u32)->Div{
+    let index=symbol_index(name).unwrap_or(10);
     at(x,y,size,size).child(Sprite{index,side:size,color:skin::raw(color),x,y})
 }
 
@@ -359,8 +385,9 @@ impl Ui {
                 112003,cx,|_,w,_|zoom(w)))
             .child(press(at(width-46.,0.,46.,CAP).group("desk-close")
                 .hover(|s|s.bg(gpui::rgb(0xc42b1c)))
-                .child(icon(23.,16.,"\u{e8bb}",10.,SUB)
-                    .group_hover("desk-close",|s|s.text_color(gpui::rgb(0xffffff)))),
+                .child(glyph("close",15.,8.,16.,SUB).group_hover("desk-close",|s|s.opacity(0.)))
+                .child(at(15.,8.,16.,16.).opacity(0.).group_hover("desk-close",|s|s.opacity(1.))
+                    .child(Sprite{index:17,side:16.,color:0xffffff,x:15.,y:8.})),
                 112002,cx,|s,w,cx|s.close_panel(w,cx)));
         root.child(h)
     }
@@ -387,7 +414,7 @@ impl Ui {
         let here=self.current_view();
         let about=settings_slot("set.tab.updates").map(View::Tab);
         let mut entries=vec![(View::SendFiles,"",""),(View::ReceiveFiles,"",""),(View::Nearby,"",""),
-            (View::Tab(navigation::HISTORY),"","")];
+            (View::Tab(navigation::HISTORY),"\u{e81c}","")];
         for (slot,ic,title) in tabs {
             let view=View::Tab(*slot);
             if Some(view)!=about && *slot!=navigation::HISTORY {entries.push((view,*ic,title.as_str()));}
@@ -421,7 +448,8 @@ impl Ui {
             let art=match view{
                 View::Tab(j) if j>=apps::FIRST && j!=navigation::HISTORY && j!=navigation::WIFI && !upstream.is_empty()=>
                     icon(gx+9.5,slot_h/2.,upstream,16.,line_color),
-                _=>glyph(view.icon(),gx,(slot_h-20.)/2.,20.,line_color)
+                _=>parts::icon_art(upstream,gx+10.,slot_h/2.,16.,line_color)
+                    .unwrap_or_else(||glyph(view.icon(),gx,(slot_h-20.)/2.,20.,line_color))
             };
             item=item.child(art);
             let pct=if i==3{transfer_meter(&self.state)}else{None};
@@ -434,8 +462,12 @@ impl Ui {
                 if !tight{item=item.child(numeric(txt(row-46.,slot_h/2.,40.,format!("{:.0}%",100.*p),11.,TEAL)).justify_end());}
             }
             if i==1 && !pending(&self.state).is_empty(){item=item.child(radar::disc(row-12.,slot_h/2.,4.,TEAL));}
-            let control=press(item,112200+i,cx,move|s,w,cx|s.pick_view(view,w,cx))
-                .active(|s|s.bg(rgb(TINT)));
+            let slot=match view{View::Tab(j) if j!=navigation::HISTORY=>Some(j+1), _=>None};
+            let ignore=slot.is_some_and(|n|self.desk_held(n));
+            let control=press(item,112200+i,cx,move|s,w,cx|{
+                if !ignore{s.pick_view(view,w,cx);}
+            }).active(|s|s.bg(rgb(TINT)));
+            let control=if let Some(n)=slot{self.desk_reorder(control,n,cx)}else{control};
             list=list.child(if tight{control.tooltip(move|_,cx|cx.new(|_|plugin_views::BarTip(title.clone())).into())}else{control});
         }
         let foot=if tight{139.}else{73.};
@@ -454,7 +486,8 @@ impl Ui {
             let mut item=at(gap,ay,if tight{row}else{row-42.},38.).rounded(px(9.))
                 .when(on,|d|d.bg(rgb(TINT)).child(at(0.,10.,3.,18.).rounded(px(2.)).bg(rgb(TEAL))))
                 .when(!on,|d|d.hover(|s|s.bg(tone(0xe2ecf7,0x233548))))
-                .child(glyph("about",if tight{(row-20.)/2.}else{13.},9.,20.,if on{TEAL}else{SUB}));
+                .child(parts::icon_art("\u{e946}",if tight{row/2.}else{23.},19.,16.,if on{TEAL}else{SUB})
+                    .unwrap_or_else(||glyph("about",if tight{(row-20.)/2.}else{13.},9.,20.,if on{TEAL}else{SUB})));
             if !tight{item=item.child(txt(44.,19.,row-86.,view.label(""),14.,c).when(on,strong));}
             if self.banner{item=item.child(radar::disc(if tight{row-6.}else{row-52.},10.,3.,TEAL));}
             pane=pane.child(press(item,112101,cx,move|s,w,cx|s.pick_view(view,w,cx)));
@@ -495,7 +528,11 @@ impl Ui {
     }
     fn desk_keys(&mut self,e:&KeyDownEvent,w:&mut Window,cx:&mut Context<Self>){
         let key=e.keystroke.key.as_str();
-        if self.desk.rename || self.plugin_peer.is_some() {return;}
+        if self.desk.rename {return;}
+        if self.plugin_peer.is_some(){
+            if key=="escape"{self.plugin_peer=None;cx.notify();cx.stop_propagation();}
+            return;
+        }
         if self.links_ui.open() {self.radar_keys(e,w,cx);return;}
         if self.quick_popup.is_some(){
             if key=="escape"{self.quick_popup=None;cx.notify();cx.stop_propagation();}
@@ -509,6 +546,11 @@ impl Ui {
         if key=="v" && e.keystroke.modifiers.control && self.desk.receive {
             self.desk_switch(false,false,w,cx);
         }
+        if key=="escape" && self.desk.receive && !self.state.devices.iter().any(|v|v["confirmCancel"]==true){
+            self.desk_switch(false,false,w,cx);
+            cx.stop_propagation();
+            return;
+        }
         if key=="escape" || (key=="v" && e.keystroke.modifiers.control) {
             self.radar_keys(e,w,cx);
         } else if !self.desk.receive && !self.desk.radar {
@@ -517,7 +559,7 @@ impl Ui {
     }
 
     fn desk_radar(&mut self,win:&mut Window,cx:&mut Context<Self>)->(Div,f32) {
-        let mut header=card(0.,532.).child(heading(16.,31.,175.,tr("附近设备","Nearby devices")));
+        let mut header=card(0.,532.).child(heading(21.,31.,225.,tr("设备视图","Device view")));
         let registered = nekodrop_core::modules::Modules::VIEWS;
         let views: Vec<usize> = if self.demo || self.live.is_none() {
             (0..registered.len()).collect()
@@ -610,8 +652,12 @@ impl Ui {
             }
         }
         let show_mcp=self.demo || mcp::installed();
-        let order=navigation::desk_order(&self.state.apps,show_mcp);
-        let tabs=settings_tabs(&self.state,navigation::desk_items(),&order,show_mcp);
+        // Keep transfer actions and About anchored. The settings group uses
+        // the author's saved plugin order and long-press threshold.
+        let (next,order)=self.desk_rail(root,w,cx,show_mcp);
+        root=next;
+        let mut tabs=settings_tabs(&self.state,navigation::desk_items(),&order,show_mcp);
+        tabs.sort_by_key(|t|order.iter().position(|&n|n==t.0+1).unwrap_or(usize::MAX));
         let rail=if width>=942.{212.}else if width>=917.{181.}else{64.};
         let h=(height-BODY_INSET).max(1.);
         let area=(width-rail).max(1.);
@@ -668,7 +714,7 @@ impl Ui {
             .drag_over::<ExternalPaths>(|s,_,_,_|s.bg(rgb(TINT)))
             .on_drop(cx.listener(|s,drop:&ExternalPaths,w,cx|{
                 let paths=Self::paths(drop);
-                if !paths.is_empty() && !s.links_ui.open(){
+                if !paths.is_empty() && !s.links_ui.open() && s.plugin_peer.is_none(){
                     if s.desk.receive || s.desk.radar{s.desk_switch(false,false,w,cx);}
                     s.stage_files(paths);
                     cx.stop_propagation();

@@ -384,7 +384,7 @@ index df0fe87b42591c098b40f04f45e7c1b6e4d9d8de..3713f15567ec0feff5f53d50c436c1bc
  }
  #[cfg(test)]
 diff --git a/rust/crates/nekodrop-gpui/src/general.rs b/rust/crates/nekodrop-gpui/src/general.rs
-index 620d4c085fd71dc7b335fc438b2c7f1f0627374e..fb0db5f7771a114c196756936f12fd4a311184db 100644
+index 620d4c085fd71dc7b335fc438b2c7f1f0627374e..ffa9568c04a9db40bf5b74cfde27821f525dc827 100644
 --- a/rust/crates/nekodrop-gpui/src/general.rs
 +++ b/rust/crates/nekodrop-gpui/src/general.rs
 @@ -1,5 +1,7 @@
@@ -413,7 +413,7 @@ index 620d4c085fd71dc7b335fc438b2c7f1f0627374e..fb0db5f7771a114c196756936f12fd4a
                  y,
                  160.,
                  32.,
-@@ -128,10 +132,10 @@ impl Ui {
+@@ -128,38 +132,128 @@ impl Ui {
                  .on_mouse_up_out(MouseButton::Left, cx.listener(release)),
          )
      }
@@ -425,9 +425,23 @@ index 620d4c085fd71dc7b335fc438b2c7f1f0627374e..fb0db5f7771a114c196756936f12fd4a
 -        let mut top = 16.;
 +        let mut top = 0.;
          if nekodrop_win_platform::uac::is_elevated() {
-             let note = thai::wrap(cx, L::t("set.adminDrag"), 456., 12.);
-             let admin = forms::height(cx, &note, 456.).max(18.) + 24.;
-@@ -147,19 +151,101 @@ impl Ui {
+-            let note = thai::wrap(cx, L::t("set.adminDrag"), 456., 12.);
+-            let admin = forms::height(cx, &note, 456.).max(18.) + 24.;
++            let note = thai::wrap(cx, L::t("set.adminDrag"), 612., 12.);
++            let admin = forms::height(cx, &note, 612.).max(18.) + 24.;
+             root = root
+-                .child(forms::surface(top, admin))
+-                .child(icon(40., top + 20., "\u{e7ba}", 16., 0xd08010))
++                .child(forms::sheet(top, admin))
++                .child(icon(53., top + 21., "\u{e7ba}", 16., 0xd08010))
+                 .child(forms::note(
+-                    60.,
++                    76.,
+                     top + 12.,
+-                    456.,
++                    612.,
+                     admin - 20.,
+                     note,
                  ));
              top += admin + GAP;
          }
@@ -535,13 +549,21 @@ index 620d4c085fd71dc7b335fc438b2c7f1f0627374e..fb0db5f7771a114c196756936f12fd4a
 +                }
 +            }
 +            root = float.place(root, &mut top);
++        } else if self.state.version != 0 {
++            let mut float = Group::wide();
++            let y = float.row_icon(cx,L::t("set.dragFloat"),
++                tr("启用后，拖动文件时会在屏幕边缘显示发送入口。","Show a drop target at the screen edge while dragging files.").to_owned(),
++                104., false, "floating");
++            float.child(click(button(END-98.,y-17.,98.,34.,tr("启用","Enable"),false),94756,cx,
++                |ui,w,cx|ui.float_control(w,cx)));
++            root = float.place(root, &mut top);
 +        }
 +        root = forms::heading(root, &mut top, tr("接收文件","Received files"));
 +        let mut files = Group::wide();
          let change = L::t("main.change");
          let w =
              forms::grid(pages::measure_text(cx, &change, 12., FontWeight::NORMAL) + 24.).max(80.);
-@@ -168,16 +254,16 @@ impl Ui {
+@@ -168,16 +262,16 @@ impl Ui {
          let open_x=END-w-8.-open_w;
          files.append(
              68.,
@@ -562,7 +584,7 @@ index 620d4c085fd71dc7b335fc438b2c7f1f0627374e..fb0db5f7771a114c196756936f12fd4a
                      .id("receive-path").tooltip({
                          let path=self.folder.clone();
                          move |_,cx|cx.new(|_|plugin_views::BarTip(path.clone())).into()
-@@ -199,9 +285,9 @@ impl Ui {
+@@ -199,9 +293,9 @@ impl Ui {
                      },
                  )),
          );
@@ -574,7 +596,7 @@ index 620d4c085fd71dc7b335fc438b2c7f1f0627374e..fb0db5f7771a114c196756936f12fd4a
              50,
              cx,
              |s, _, _| {
-@@ -223,15 +309,13 @@ impl Ui {
+@@ -223,15 +317,13 @@ impl Ui {
          }
          root = files.place(root, &mut top);
  
@@ -594,7 +616,7 @@ index 620d4c085fd71dc7b335fc438b2c7f1f0627374e..fb0db5f7771a114c196756936f12fd4a
                  if self.language_open == Some(2) { TINT } else { skin::DIALOG })
                  .child(txt(12., 16., 226., fonts::label(saved), 12., INK))
                  .child(icon(248., 16., "\u{e70d}", 9., SUB)),
-@@ -239,16 +323,16 @@ impl Ui {
+@@ -239,16 +331,16 @@ impl Ui {
          ));
          if !self.state.themes.is_empty() {
              let (control, h) = self.theme_controls(cx);
@@ -614,7 +636,7 @@ index 620d4c085fd71dc7b335fc438b2c7f1f0627374e..fb0db5f7771a114c196756936f12fd4a
                  .cursor_pointer()
                  .child(
                      canvas(
-@@ -278,7 +362,7 @@ impl Ui {
+@@ -278,7 +370,7 @@ impl Ui {
                  ),
          );
          look.child(numeric(center(
@@ -623,7 +645,7 @@ index 620d4c085fd71dc7b335fc438b2c7f1f0627374e..fb0db5f7771a114c196756936f12fd4a
              cy,
              52.,
              format!("{value:.0} px"),
-@@ -286,7 +370,7 @@ impl Ui {
+@@ -286,7 +378,7 @@ impl Ui {
              SUB,
          )));
          look.child(click(
@@ -632,7 +654,7 @@ index 620d4c085fd71dc7b335fc438b2c7f1f0627374e..fb0db5f7771a114c196756936f12fd4a
              94517,
              cx,
              |s, _, _| s.prefs.general.radius = Some(None),
-@@ -322,15 +406,19 @@ impl Ui {
+@@ -322,15 +414,19 @@ impl Ui {
                  })
                  .collect();
              let width = widths.iter().sum::<f32>() + 8.;
@@ -655,7 +677,7 @@ index 620d4c085fd71dc7b335fc438b2c7f1f0627374e..fb0db5f7771a114c196756936f12fd4a
                      .child(if group == 0 && i > 0 {
                          div()
                              .child(icon(
-@@ -352,53 +440,8 @@ impl Ui {
+@@ -352,53 +448,8 @@ impl Ui {
          }
          root = look.place(root, &mut top);
  
@@ -710,7 +732,7 @@ index 620d4c085fd71dc7b335fc438b2c7f1f0627374e..fb0db5f7771a114c196756936f12fd4a
              let mid = finder.row(
                  cx,
                  L::t("set.finderLook"),
-@@ -407,14 +450,15 @@ impl Ui {
+@@ -407,14 +458,15 @@ impl Ui {
                  false,
              );
              finder.child(click(
@@ -728,7 +750,7 @@ index 620d4c085fd71dc7b335fc438b2c7f1f0627374e..fb0db5f7771a114c196756936f12fd4a
      }
      fn launch_controls(&self, root: Div, top: &mut f32, cx: &mut Context<Self>) -> Div {
          let g = &self.prefs.general;
-@@ -437,17 +481,17 @@ impl Ui {
+@@ -437,17 +489,17 @@ impl Ui {
              L::t("set.hotkeyHint")
          };
          let custom = current != DEFAULT_HOTKEY;
@@ -751,7 +773,7 @@ index 620d4c085fd71dc7b335fc438b2c7f1f0627374e..fb0db5f7771a114c196756936f12fd4a
              89601,
              cx,
              move |s, w, _| {
-@@ -540,12 +584,12 @@ impl Ui {
+@@ -540,12 +592,12 @@ impl Ui {
                  ));
              }
          }
@@ -866,9 +888,21 @@ index 78927ca7bba61d503f7ce3dc74673ca5f2427930..ae8605fa3fa7c5775f6c9427b1b41e4a
          #[cfg(test)]
          let content=content.when(self.demo && self.page==Main,|d|d.child(
 diff --git a/rust/crates/nekodrop-gpui/src/navigation.rs b/rust/crates/nekodrop-gpui/src/navigation.rs
-index 83f11a55a789a709bcceabd9c1311200d8114e21..a630658d1cf361d9dec559602612cabcad98100c 100644
+index 83f11a55a789a709bcceabd9c1311200d8114e21..b2f50019e0311b6a22895b3adb84b48a86b64705 100644
 --- a/rust/crates/nekodrop-gpui/src/navigation.rs
 +++ b/rust/crates/nekodrop-gpui/src/navigation.rs
+@@ -112,9 +112,9 @@ fn rail_button(button: Stateful<Div>, i: usize, apps: &apps::Registry, hold: Opt
+     // Keep the same GPUI element ID and pending press. Register a drag source
+     // only after the hold: a quick swipe can never start a drag.
+     let button = if phase == Some(HoldPhase::Armed) {
+-        button.cursor_move().bg(rgb(TINT)).border_2().border_color(rgb(TEAL)).on_drag(drag, |info, _, _, cx| cx.new(|_| info.clone()))
++        button.cursor_move().bg(rgb(TINT)).on_drag(drag, |info, _, _, cx| cx.new(|_| info.clone()))
+     } else { button };
+-    button.drag_over::<RailDrag>(|style, _, _, _| style.border_2().border_color(rgb(TEAL)))
++    button.drag_over::<RailDrag>(|style, _, _, _| style.bg(rgb(TINT)))
+         .on_drop(cx.listener(move |s, item: &RailDrag, _, cx| {
+             let mounted = |id: &str| id.starts_with("builtin:") || s.state.apps.find(id).is_some();
+             if !mounted(&item.owner) || !mounted(&target) { return; }
 @@ -526,22 +526,20 @@ impl Ui {
          }
      }
@@ -899,8 +933,95 @@ index 83f11a55a789a709bcceabd9c1311200d8114e21..a630658d1cf361d9dec559602612cabc
          self.nav.change = (old.is_some() && to.is_some())
              .then(|| (Instant::now(), if to > old { 1. } else { -1. }));
          self.quick_popup = None;
+@@ -691,33 +689,8 @@ impl Ui {
+             moving_strip = Some(strip);
+         }
+         let show_mcp = self.demo || mcp::installed();
+-        let demo = self.demo;
+-        // The press and release of a fast click can both arrive before the
+-        // next paint. Always listen for release, including outside the rail.
+-        // Capture before a child consumes mouse-up. GPUI owns the drag payload.
+-        let release = |s: &mut Ui, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Ui>| {
+-            if e.button == MouseButton::Left && s.nav.rail_hold.take().is_some() {
+-                cx.notify();
+-            }
+-        };
+-        root = root.capture_any_mouse_up(cx.listener(release))
+-            .on_mouse_up_out(MouseButton::Left, cx.listener(release));
+-        if let Some(hold) = &mut self.nav.rail_hold {
+-            if !w.is_window_active() || (!hold.owner.starts_with("builtin:") && self.state.apps.find(&hold.owner).is_none()) {
+-                self.nav.rail_hold = None;
+-            } else if hold.phase == HoldPhase::Waiting {
+-                hold.phase = hold.phase.advance(hold.start.elapsed().as_millis(),
+-                    (w.mouse_position() - hold.origin).magnitude());
+-                if hold.phase == HoldPhase::Waiting { w.request_animation_frame(); }
+-            }
+-        }
+-        let frozen = self.frozen;
+-        let order = self.nav.plugin_order.get_or_insert_with(|| {
+-            if frozen { return Vec::new(); }
+-            rail_file(demo).and_then(|p| std::fs::read(p).ok())
+-                .and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default()
+-        });
+-        let order = rail_indices(&self.state.apps, show_mcp, order);
++        let (next,order)=self.desk_rail(root,w,cx,show_mcp);
++        root=next;
+         let app_tabs: Vec<_> = self.state.apps.items().map(|(i,p)|(i+1,p.name.clone(),p.glyph())).collect();
+         let current = self.nav.tab.map_or(0, |i| i + 1);
+         let mut offset = 0.;
+@@ -1283,3 +1256,50 @@ mod tests {
+         }
+     }
+ }
++
++impl Ui {
++    pub(super) fn desk_held(&self, i:usize)->bool{
++        self.nav.rail_hold.as_ref().is_some_and(|h|
++            h.phase != HoldPhase::Waiting && rail_key(i,&self.state.apps).as_ref()==Some(&h.owner))
++    }
++    pub(super) fn desk_reorder(&self, button:Stateful<Div>,i:usize,cx:&mut Context<Self>)->Stateful<Div>{
++        rail_button(button,i,&self.state.apps,self.nav.rail_hold.as_ref(),cx)
++    }
++    pub(super) fn desk_rail(&mut self, mut root:Div, w:&mut Window, cx:&mut Context<Self>,show_mcp:bool)->(Div,Vec<usize>){
++        let demo = self.demo;
++        // The press and release of a fast click can both arrive before the
++        // next paint. Always listen for release, including outside the rail.
++        // Capture before a child consumes mouse-up. GPUI owns the drag payload.
++        let release = |s: &mut Ui, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Ui>| {
++            if e.button == MouseButton::Left && s.nav.rail_hold.take().is_some() {
++                cx.notify();
++            }
++        };
++        root = root.capture_any_mouse_up(cx.listener(release))
++            .on_mouse_up_out(MouseButton::Left, cx.listener(release));
++        if let Some(hold) = &mut self.nav.rail_hold {
++            if !w.is_window_active() || (!hold.owner.starts_with("builtin:") && self.state.apps.find(&hold.owner).is_none()) {
++                self.nav.rail_hold = None;
++            } else if hold.phase == HoldPhase::Waiting {
++                hold.phase = hold.phase.advance(hold.start.elapsed().as_millis(),
++                    (w.mouse_position() - hold.origin).magnitude());
++                if hold.phase == HoldPhase::Waiting { w.request_animation_frame(); }
++            }
++        }
++        let frozen = self.frozen;
++        let order = self.nav.plugin_order.get_or_insert_with(|| {
++            if frozen { return Vec::new(); }
++            rail_file(demo).and_then(|p| std::fs::read(p).ok())
++                .and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_else(|| {
++                    let mut initial = Vec::new();
++                    rail_indices(&self.state.apps, true, &mut initial);
++                    if let (Some(wifi),Some(next))=(rail_key(WIFI+1,&self.state.apps),rail_key(3,&self.state.apps)){
++                        move_owner(&mut initial,&wifi,&next);
++                    }
++                    initial
++                })
++        });
++        let order = rail_indices(&self.state.apps, show_mcp, order);
++        (root,order)
++    }
++}
 diff --git a/rust/crates/nekodrop-gpui/src/pages.rs b/rust/crates/nekodrop-gpui/src/pages.rs
-index f8ff9ef1201013b728c6cf13b8acb2fac947b205..ea7efa06b5c3af83da977e38fe20d3c37eeb285e 100644
+index f8ff9ef1201013b728c6cf13b8acb2fac947b205..2462177b10189e4985bfeeb426dcf3bdbd28f1dc 100644
 --- a/rust/crates/nekodrop-gpui/src/pages.rs
 +++ b/rust/crates/nekodrop-gpui/src/pages.rs
 @@ -128,17 +128,17 @@ pub(super) fn field_hint(key: &'static str) -> &'static str {
@@ -1049,7 +1170,7 @@ index f8ff9ef1201013b728c6cf13b8acb2fac947b205..ea7efa06b5c3af83da977e38fe20d3c3
                      } else {
                          button(x, h / 2. - 13., open_w, 26., open_label, false)
                      },
-@@ -538,7 +556,7 @@ impl Ui {
+@@ -538,10 +556,10 @@ impl Ui {
          if full && can_resend {
              let id = r.id.clone();
              row = row.child(click(
@@ -1057,8 +1178,35 @@ index f8ff9ef1201013b728c6cf13b8acb2fac947b205..ea7efa06b5c3af83da977e38fe20d3c3
 +                desk::btn(resend_x, 10., resend_w, resend_label, false),
                  4000 + i,
                  cx,
-                 move |s, _, cx| {
-@@ -559,36 +577,52 @@ impl Ui {
+-                move |s, _, cx| {
++                move |s, w, cx| {
+                     let files = s
+                         .history_payload(&id)
+                         .map(existing_items)
+@@ -550,45 +568,72 @@ impl Ui {
+                         s.missing_history_item();
+                         return;
+                     }
+-                    s.dispatch(live::Action::Clear);
+-                    s.stage_files(files);
+-                    s.open(Send, cx)
++                    if let Some(parent) = s.nav.parent.clone() {
++                        w.defer(cx, move |w,cx| {
++                            let _ = parent.update(cx, |ui,cx| {
++                                ui.dispatch(live::Action::Clear);
++                                ui.desk.selected=None;
++                                ui.stage_files(files);
++                                ui.desk_switch(false,false,w,cx);
++                            });
++                        });
++                    } else {
++                        s.dispatch(live::Action::Clear);
++                        s.stage_files(files);
++                        s.open(Send,cx);
++                    }
+                 },
+             ));
+         }
          row
      }
      pub(super) fn history(&self, mut d: Div, win:&mut Window, cx: &mut Context<Self>) -> Div {
@@ -1136,7 +1284,7 @@ index f8ff9ef1201013b728c6cf13b8acb2fac947b205..ea7efa06b5c3af83da977e38fe20d3c3
          };
          // Match the brand panel's segmented control. The filter and search stay
          // in place while only the contents of the record card scroll.
-@@ -596,23 +630,22 @@ impl Ui {
+@@ -596,23 +641,22 @@ impl Ui {
              (measure_text(cx, t, 13., FontWeight::SEMIBOLD) + 22.).clamp(68., 96.)
          });
          let host = d;
@@ -1166,7 +1314,7 @@ index f8ff9ef1201013b728c6cf13b8acb2fac947b205..ea7efa06b5c3af83da977e38fe20d3c3
                  30 + i, cx, move |s, _, _| {
                      s.tab = i;
                      s.scroll.set_offset(point(px(0.), px(0.)));
-@@ -633,7 +666,7 @@ impl Ui {
+@@ -633,7 +677,7 @@ impl Ui {
                          .iter()
                          .any(|s| s.to_lowercase().contains(&query))
              })
@@ -1175,7 +1323,7 @@ index f8ff9ef1201013b728c6cf13b8acb2fac947b205..ea7efa06b5c3af83da977e38fe20d3c3
              .collect::<Vec<_>>();
          let mut list = div()
              .relative()
-@@ -672,11 +705,11 @@ impl Ui {
+@@ -672,11 +716,11 @@ impl Ui {
                      } else {
                          L::t("hist.empty")
                      };
@@ -1190,7 +1338,7 @@ index f8ff9ef1201013b728c6cf13b8acb2fac947b205..ea7efa06b5c3af83da977e38fe20d3c3
                                  904, cx, |s, w, cx| {
                                      w.blur();
                                      s.tab = 0;
-@@ -690,15 +723,15 @@ impl Ui {
+@@ -690,15 +734,15 @@ impl Ui {
                  })
                  .child(list.on_scroll_wheel(cx.listener(Self::wheel))),
          )
@@ -1210,7 +1358,7 @@ index f8ff9ef1201013b728c6cf13b8acb2fac947b205..ea7efa06b5c3af83da977e38fe20d3c3
                      .rounded(px(7.)).hover(|d| d.bg(rgb(TINT)))
                      .child(icon(12., 15., "\u{e74d}", 12., SUB))
                      .child(txt(25., 15., clear_w - 25., clear_label, 12., SUB).justify_end()),
-@@ -728,6 +761,7 @@ impl Ui {
+@@ -728,6 +772,7 @@ impl Ui {
          self.prefs.network.picking=false;
          self.prefs.general.targets.open=false;
          self.prefs.general.recording=false;
@@ -1218,7 +1366,7 @@ index f8ff9ef1201013b728c6cf13b8acb2fac947b205..ea7efa06b5c3af83da977e38fe20d3c3
          self.language_open=None;
          super::preferences::with_update_source(self, |d| d.open = false);
          if i==6 {self.fetch_cards()}
-@@ -740,15 +774,13 @@ impl Ui {
+@@ -740,15 +785,13 @@ impl Ui {
          self.start=Instant::now();
      }
      pub(super) fn settings(&self, mut d: Div, win:&mut Window, cx: &mut Context<Self>) -> Div {
@@ -1241,7 +1389,7 @@ index f8ff9ef1201013b728c6cf13b8acb2fac947b205..ea7efa06b5c3af83da977e38fe20d3c3
          if !self.state.themes.is_empty() {
              d = d.on_drop(cx.listener(|s, drop: &ExternalPaths, _, cx| {
                  let paths = Self::paths(drop);
-@@ -761,27 +793,27 @@ impl Ui {
+@@ -761,27 +804,27 @@ impl Ui {
                  }
              }));
          }
@@ -1274,7 +1422,7 @@ index f8ff9ef1201013b728c6cf13b8acb2fac947b205..ea7efa06b5c3af83da977e38fe20d3c3
          if self.tab == 8 || self.tab >= apps::FIRST {
              if self.tab >= apps::FIRST {
                  d=self.app_footer(d,footer,cx);
-@@ -796,10 +828,10 @@ impl Ui {
+@@ -796,10 +839,10 @@ impl Ui {
                      }
                  })));
          }
@@ -1288,7 +1436,7 @@ index f8ff9ef1201013b728c6cf13b8acb2fac947b205..ea7efa06b5c3af83da977e38fe20d3c3
              40,
              cx,
              |s, w, cx| {
-@@ -815,7 +847,7 @@ impl Ui {
+@@ -815,7 +858,7 @@ impl Ui {
              },
          ))
          .child(click(
@@ -1297,7 +1445,7 @@ index f8ff9ef1201013b728c6cf13b8acb2fac947b205..ea7efa06b5c3af83da977e38fe20d3c3
              41,
              cx,
              |s, w, cx| {
-@@ -834,6 +866,9 @@ impl Ui {
+@@ -834,6 +877,9 @@ impl Ui {
                  d = self.language_overlay(d, which, anchors[which as usize]+top, height, cx);
              }
          }
@@ -1307,7 +1455,7 @@ index f8ff9ef1201013b728c6cf13b8acb2fac947b205..ea7efa06b5c3af83da977e38fe20d3c3
          root.child(d)
      }
  
-@@ -843,7 +878,7 @@ impl Ui {
+@@ -843,7 +889,7 @@ impl Ui {
          let font_menu = which == 2;
          let choices = if font_menu { fonts::choices() } else { locale_choices() };
          let width = if font_menu { 264. } else { 160. };
@@ -1316,7 +1464,7 @@ index f8ff9ef1201013b728c6cf13b8acb2fac947b205..ea7efa06b5c3af83da977e38fe20d3c3
          let scroll = f32::from(self.scroll.offset().y);
          let trigger_top = anchor+scroll;
          let max_y = height - bottom_inset - 4.;
-@@ -857,7 +892,7 @@ impl Ui {
+@@ -857,7 +903,7 @@ impl Ui {
              _ => self.prefs.general.ui_font.as_ref().unwrap_or(&self.state.ui_font),
          };
          let selected = choices.iter().position(|(c, _)| c == current).unwrap_or(0);
@@ -1325,7 +1473,7 @@ index f8ff9ef1201013b728c6cf13b8acb2fac947b205..ea7efa06b5c3af83da977e38fe20d3c3
              .restyle(Part::Popup).shadow(motion::popup_shadow(1.))
              .occlude()
              .id(("settings-menu", which as usize))
-@@ -885,7 +920,7 @@ impl Ui {
+@@ -885,7 +931,7 @@ impl Ui {
              let text = if sel { strong(text) } else { text };
              menu = menu.child(entry.child(text));
          }
@@ -1334,7 +1482,7 @@ index f8ff9ef1201013b728c6cf13b8acb2fac947b205..ea7efa06b5c3af83da977e38fe20d3c3
              MouseButton::Left,
              cx.listener(|s, _, _, cx| {
                  s.language_open = None;
-@@ -903,14 +938,14 @@ struct Thumb { on:bool, still:bool }
+@@ -903,14 +949,14 @@ struct Thumb { on:bool, still:bool }
  impl RenderOnce for Thumb {
      fn render(self,w:&mut Window,cx:&mut App)->impl IntoElement{
          let t=motion::slide(w,cx,"switch-position",if self.on{1.}else{0.},self.still);
@@ -1468,22 +1616,57 @@ index c7e0e7c62c8518e78aaf8de28a708565d8df1c23..d11e70e841422b8fc9270a4316d84f90
                              cx.listener(|s, _, _, cx| {
                                  with_update_source(s, |d| d.open = false);
 diff --git a/rust/crates/nekodrop-gpui/src/quick.rs b/rust/crates/nekodrop-gpui/src/quick.rs
-index 46b93cea659934901927b0448317165eddcb703f..15860af0e3294dfad1747358834264dfcb2f84e7 100644
+index 46b93cea659934901927b0448317165eddcb703f..ed44d438c0cbe7b34b4b4a5388de480c25d3e7f3 100644
 --- a/rust/crates/nekodrop-gpui/src/quick.rs
 +++ b/rust/crates/nekodrop-gpui/src/quick.rs
-@@ -250,7 +250,7 @@ impl Ui {
+@@ -57,7 +57,8 @@ pub(super) fn channel_tip(wifi: &serde_json::Value, demo: bool) -> String {
+ 
+ impl Ui {
+     pub fn quick_menu(&self, mut root: Div, height: f32, w: &mut Window, cx: &mut Context<Self>) -> Div {
+-        let bottom_header = true;
++        let client_width=f32::from(w.viewport_size().width);
++        let bottom_header = client_width<917.;
+         let open = self.quick_popup.is_some();
+         let p = motion::glide_to(
+             w,
+@@ -237,20 +238,20 @@ impl Ui {
+         }
+         let full_h = y + 54.;
+         // A short window scrolls the menu instead of cutting it off.
+-        let shown = full_h.min(height - 52.);
++        let shown = full_h.min((height - 82.).max(40.));
+         let cur_h = shown * (0.92 + 0.08 * p);
+         let mut bg = rgb(BG);
+         bg.a *= surface;
+         let mut edge = rgb(EDGE);
+         edge.a *= surface;
+         let popup_y = if bottom_header {
+-            (height - 44. - cur_h + 8. * (1. - p)).max(6.)
++            (height - 51. - cur_h + 8. * (1. - p)).max(6.)
+         } else {
+-            44. - 8. * (1. - p)
++            65. - 8. * (1. - p)
          };
          root.child(
              at(
 -                254.,
-+                (f32::from(w.viewport_size().width)-269.).min(156.).max(0.),
++                if bottom_header{56.}else if client_width>=942.{155.}else{124.},
                  popup_y,
                  264.,
                  cur_h,
 diff --git a/rust/crates/nekodrop-gpui/src/shell.rs b/rust/crates/nekodrop-gpui/src/shell.rs
-index 843eb4c8352f8ce1c88126fd1e30366aa0e49346..96923ad63bf266d4ae58b4e570c5e24de8742a3d 100644
+index 843eb4c8352f8ce1c88126fd1e30366aa0e49346..a9c9598416b1c29dcf5255d1bfbf2d3525f01723 100644
 --- a/rust/crates/nekodrop-gpui/src/shell.rs
 +++ b/rust/crates/nekodrop-gpui/src/shell.rs
+@@ -241,7 +241,7 @@ pub fn start(
+ // The settings editor shares the Main window. It must not count as a
+ // discovery panel just because the host HWND is open or has focus.
+ fn discovery_panel(page: Page, tab: Option<usize>) -> bool {
+-    page == Send || (page == Main && tab.is_none())
++    matches!(page,Main|Send) && tab.is_none()
+ }
+ 
+ // Windows that accept dropped files, so the floating pill is not needed there.
 @@ -452,7 +452,7 @@ async fn drive(
                              .windows()
                              .iter()
@@ -1493,6 +1676,14 @@ index 843eb4c8352f8ce1c88126fd1e30366aa0e49346..96923ad63bf266d4ae58b4e570c5e24d
                          {
                              let _ = h.update(cx, |_, w, _| w.remove_window());
                          }
+@@ -593,6 +593,7 @@ mod transfer_tests {
+         use super::{Page::*, discovery_panel, navigation};
+         for tab in 0..=crate::apps::FIRST + 1 {
+             assert!(!discovery_panel(Main, Some(tab)));
++            assert!(!discovery_panel(Send, Some(tab)));
+         }
+         assert!(!discovery_panel(Main, Some(navigation::WIFI)));
+         assert!(!discovery_panel(Settings, None));
 diff --git a/rust/crates/nekodrop-gpui/src/shop.rs b/rust/crates/nekodrop-gpui/src/shop.rs
 index 37f4118b1b4439a12c70dd7552f9326d0348719e..dfd9ca6b596a9f94b0882271823fcfe781a090f6 100644
 --- a/rust/crates/nekodrop-gpui/src/shop.rs
@@ -1522,7 +1713,7 @@ index b0db903bb8cb7f3694d657eb844bbff6babafdf6..647baa38234e979b8e711c047d84ebbe
              let p = Palette::with_material(&find(""), system, true);
              assert_eq!(p.style.mode, super::material::Mode::Solid);
 diff --git a/rust/crates/nekodrop-gpui/src/wireless.rs b/rust/crates/nekodrop-gpui/src/wireless.rs
-index 26d017823ac2f5ab372844b646dfc6e6f9294ba3..8641441b7e2994836a0cd6a63b84d51bfd5405f8 100644
+index 26d017823ac2f5ab372844b646dfc6e6f9294ba3..cd9d0469d206f419e1a69738ba6e414e38846c72 100644
 --- a/rust/crates/nekodrop-gpui/src/wireless.rs
 +++ b/rust/crates/nekodrop-gpui/src/wireless.rs
 @@ -316,11 +316,9 @@ impl Ui {
@@ -1549,3 +1740,24 @@ index 26d017823ac2f5ab372844b646dfc6e6f9294ba3..8641441b7e2994836a0cd6a63b84d51b
                      })
                      .when(saved, |v| {
                          v.child(
+@@ -870,9 +868,9 @@ fn localize_wifi_error(raw: &str) -> String {
+                         12.,
+                         INK,
+                     )))
+-                    .child(txt(252., 22., 127., L::t("wifi.autoConnect"), 11., SUB))
++                    .child(txt(252., 22., 99., L::t("wifi.autoConnect"), 11., SUB))
+                     .child(click(
+-                        pages::toggle(383., 11., auto,self.still),
++                        pages::toggle(362., 12., auto,self.still),
+                         12000 + i,
+                         cx,
+                         move |s, _, _| {
+@@ -882,7 +880,7 @@ fn localize_wifi_error(raw: &str) -> String {
+                         },
+                     ))
+                     .child(if current {
+-                        strong(txt(423., 22., 56., L::t("wifi.connected"), 11., TEAL))
++                        strong(txt(430., 22., 49., L::t("wifi.connected"), 11., TEAL))
+                     } else {
+                         div().child(click(
+                             button(425., 9., 53., 25., L::t("wifi.connect"), false),

@@ -28,7 +28,7 @@ $inputs = @($exe,"$exe.sha256",'测试说明.txt','source.zip','LICENSE','GPUI.m
 if ($env:GITHUB_ACTIONS -eq 'true' -and !(Test-Path -LiteralPath './previews')) {
     & ./Capture.ps1
     if (Test-Path -LiteralPath './previews') {
-        foreach ($view in 'send','receive','history','settings','about','near','empty','queue','wifi','active','store','dark') {
+        foreach ($view in 'send','receive','history','settings','about','near','empty','queue','wifi','active','store','dark','plugins','mcp','quick','settings-dark') {
             $picture = "./previews/$view.png"
             if (Test-Path -LiteralPath $picture -PathType Leaf) { $inputs += $picture }
         }
