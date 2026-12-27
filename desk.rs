@@ -11,6 +11,35 @@ const FOOT: f32 = 40.;
 const WIDTH: f32 = 540.;
 const TAB: f32 = 112.;
 
+// Use a single PNG-backed Windows icon family for GPUI, Explorer and the tray.
+// Decode each physical size once. A 16 DIP caption needs a different frame
+// than a 40 DIP brand mark, including on monitors with fractional DPI.
+fn icon_frame(data: &'static [u8], pixels: u32) -> Option<(u32, &'static [u8])> {
+    let count = u16::from_le_bytes(data.get(4..6)?.try_into().ok()?) as usize;
+    data.get(6..6+16*count)?.chunks_exact(16).filter_map(|d| {
+        let side = if d[0]==0 {256} else {d[0] as u32};
+        let len = u32::from_le_bytes(d[8..12].try_into().ok()?) as usize;
+        let offset = u32::from_le_bytes(d[12..16].try_into().ok()?) as usize;
+        let bytes = data.get(offset..offset.checked_add(len)?)?;
+        bytes.starts_with(b"\x89PNG\r\n\x1a\n").then_some((side,bytes))
+    }).min_by_key(|&(side,_)| (side.abs_diff(pixels),side<pixels))
+}
+const ICONS: &[u8] = include_bytes!("../../../../app/assets/nekodrop.ico");
+pub(super) fn logo(x:f32, y:f32, size:f32, win:&Window) -> Div {
+    use std::{collections::BTreeMap, sync::Arc};
+    thread_local! {
+        static CACHE: std::cell::RefCell<BTreeMap<u32,Arc<Image>>> = Default::default();
+    }
+    let scale=win.scale_factor().max(1.);
+    let snap=|n:f32| (n*scale).round()/scale;
+    let Some((side,png)) = icon_frame(ICONS,(size*scale).round() as u32) else {
+        return qingdrop_logo(x,y,size);
+    };
+    let image=CACHE.with_borrow_mut(|cache|cache.entry(side).or_insert_with(||
+        Arc::new(Image::from_bytes(ImageFormat::Png,png.to_vec()))).clone());
+    at(snap(x),snap(y),snap(size),snap(size)).child(img(image).size_full())
+}
+
 #[derive(Clone, Default)]
 pub(super) struct Desk {
     pub(super) control: bool,
@@ -59,15 +88,15 @@ pub(super) fn caption_text(page:Page,control:bool)->&'static str {
     match page {
         History=>tr("传输记录","Transfer history"),
         Send=>tr("发送文件","Send files"),
-        _=>tr("轻传控制面板","QingDrop control panel"),
+        _=>tr("轻传","QingDrop"),
     }
 }
 fn foot(x:f32,y:f32,w:f32,text:impl Into<SharedString>,on:bool)->Div{
     let title:SharedString=text.into();
     at(x,y,w,30.).rounded(px(7.5)).flex().items_center().justify_center()
         .text_color(rgb(if on{TEAL}else{SUB})).when(on,|s|s.bg(rgb(TINT)))
-        .hover(move|s|s.bg(rgb(if on{0xffffff}else{TINT})).text_color(rgb(TEAL)))
-        .child(div().min_w_0().truncate().text_size(px(12.)).line_height(px(17.)).child(title))
+        .hover(|s|s.bg(rgb(TINT)).text_color(rgb(TEAL)))
+        .child(div().min_w_0().truncate().text_size(px(13.)).line_height(px(18.)).child(title))
 }
 // The rail includes Home at index zero, while editor slots start with General.
 pub(super) fn settings_slot(key: &str) -> Option<usize> {
@@ -128,11 +157,11 @@ fn pending(s:&live::Snapshot)->&str{
 }
 
 impl Ui {
-    pub(super) fn desk_caption(&self,root:Div,width:f32,cx:&mut Context<Self>)->Div{
+    pub(super) fn desk_caption(&self,root:Div,width:f32,w:&Window,cx:&mut Context<Self>)->Div{
         let header=at(0.,0.,width,CAP).bg(tone(0xeff4f9,0x242b34))
             .child(at(0.,0.,width-92.,CAP).window_control_area(WindowControlArea::Drag))
-            .child(qingdrop_logo(11.,8.,16.))
-            .child(txt(34.,16.,width-130.,caption_text(self.page,self.desk.control),12.,INK))
+            .child(logo(12.,8.,16.,w))
+            .child(txt(35.,16.,width-130.,caption_text(self.page,self.desk.control),12.,INK))
             .child(press(at(width-92.,0.,46.,CAP).hover(|s|s.bg(rgb(TINT)))
                 .child(icon(23.,16.,"\u{e921}",10.,INK)),112001,cx,|_,w,_|w.minimize_window()))
             .child(press(at(width-46.,0.,46.,CAP).group("desk-close")
@@ -145,7 +174,6 @@ impl Ui {
     pub(super) fn desk_switch(&mut self,receive:bool,radar:bool,w:&mut Window,cx:&mut Context<Self>){
         w.blur();
         self.quick_popup=None;
-        self.recv_popup=None;
         self.plugin_peer=None;
         self.thumb_drag=None;
         self.desk.rename=false;
@@ -182,7 +210,7 @@ impl Ui {
     }
     fn desk_brand(&self,w:&mut Window,cx:&mut Context<Self>)->Div{
         let title=at(0.,CAP,WIDTH,76.)
-            .child(qingdrop_logo(20.,20.,40.))
+            .child(logo(20.,20.,40.,w))
             .child(strong(txt(68.,40.,48.,"轻传",19.,INK)))
             .child(txt(114.,42.,112.,"QingDrop",11.,SUB));
         let position=motion::slide(w,cx,"desk-choice",if self.desk.receive{TAB}else{0.},self.still);
@@ -200,20 +228,20 @@ impl Ui {
         title.child(tabs)
     }
     fn desk_footer(&self,y:f32,cx:&mut Context<Self>)->Div{
-        let version=format!("v{}",nekodrop_core::APP_VERSION);
-        let radar=self.desk.radar;
+        let version = format!("v{}", nekodrop_core::APP_VERSION);
+        let mut info = at(15.,5.,94.,30.).rounded(px(6.)).hover(|s|s.bg(rgb(TINT)))
+            .child(numeric(txt(5.,15.,79.,version,11.,if self.banner{TEAL}else{SUB})));
+        if self.banner {
+            info=info.child(at(80.,12.,6.,6.).rounded_full().bg(rgb(TEAL)));
+        }
         at(0.,y,WIDTH,FOOT)
             .child(at(20.,0.,500.,1.).bg(tone(0xbcc9d6,0x475362)))
-            .child(press(foot(12.,5.,102.,version,self.banner),112021,cx,
+            .child(press(info,112021,cx,
                 |s,_,cx|s.open_tab(Settings,settings_slot("set.tab.updates"),cx)))
-            .child(press(foot(119.,5.,76.,if radar{tr("返回发送","Back")}else{tr("附近设备","Devices")},radar),
-                112022,cx,move|s,w,cx|s.desk_switch(false,!radar,w,cx)))
-            .child(press(foot(199.,5.,86.,tr("拖拽悬浮窗","Drop zone"),self.float_enabled()),
-                112023,cx,|s,w,cx|s.float_control(w,cx)))
-            .child(press(foot(289.,5.,74.,tr("传输记录","History"),false),112024,cx,|s,_,cx|s.open(History,cx)))
-            .child(press(foot(367.,5.,84.,tr("快捷控制","Controls"),self.quick_popup.is_some()),
+            .child(press(foot(232.,5.,96.,tr("传输记录","History"),false),112024,cx,|s,_,cx|s.open(History,cx)))
+            .child(press(foot(330.,5.,96.,tr("快捷控制","Controls"),self.quick_popup.is_some()),
                 112025,cx,|s,_,_|{if s.quick_popup.take().is_none(){s.quick_popup=Some(Instant::now());}}))
-            .child(press(foot(455.,5.,68.,tr("设置","Settings"),false),112026,cx,|s,_,cx|s.open(Settings,cx)))
+            .child(press(foot(428.,5.,96.,tr("设置","Settings"),false),112026,cx,|s,_,cx|s.open(Settings,cx)))
     }
     fn desk_radar(&mut self,win:&mut Window,cx:&mut Context<Self>)->(Div,f32) {
         let mut header=card(0.,440.).child(heading(16.,31.,175.,tr("附近设备","Nearby devices")));
@@ -260,11 +288,11 @@ impl Ui {
                 let tag=self.state.update_tag.as_deref().unwrap_or("").trim_start_matches('v');
                 let title=L::f(if self.state.update_preview{"update.barPreview"}else{"update.bar"},&[&tag]);
                 row=row.child(strong(txt(12.,19.,266.,title,12.,INK)))
-                    .child(click(button(278.,4.,120.,30.,L::t("update.now"),true),112061,cx,|s,_,_|{
+                    .child(click(button(280.,4.,102.,30.,L::t("update.now"),true),112061,cx,|s,_,_|{
                         if let Some(t)=s.state.update_tag.clone(){s.dispatch(live::Action::Update(Some(t)))}
                         else {s.banner=false;}
                     }))
-                    .child(click(button(404.,4.,88.,30.,L::t("update.later"),false),112062,cx,|s,_,_|{
+                    .child(click(button(390.,4.,102.,30.,L::t("update.later"),false),112062,cx,|s,_,_|{
                         if let Some(t)=s.state.update_tag.clone(){s.dispatch(live::Action::Skip(t))}
                         s.banner=false;
                     }));
@@ -277,11 +305,11 @@ impl Ui {
             let name=race::protocol_name(self.state.race["protocol"].as_str().unwrap_or(""));
             let busy=self.state.race["busy"].is_string();
             let mode=if busy{"正在校验"}else if self.state.race["dir"]==0{"发送 1 GB"}else{"等待接收 1 GB"};
-            let mut row=card(y,48.).child(txt(16.,24.,260.,format!("竞速 · {name} · {mode}"),13.,INK))
-                .child(click(btn(396.,6.,88.,tr("取消","Cancel"),false),112064,cx,
+            let mut row=card(y,48.).child(txt(16.,24.,240.,format!("竞速 · {name} · {mode}"),13.,INK))
+                .child(click(btn(378.,6.,106.,tr("取消","Cancel"),false),112064,cx,
                     |s,_,_|s.dispatch(live::Action::Race(json!({"op":"cancel"})))));
             if self.state.race["protocol"]=="xiaomi" && self.state.race["dir"]==1 && !busy {
-                row=row.child(click(btn(282.,6.,106.,tr("显示二维码","Show QR"),true),112065,cx,
+                row=row.child(click(btn(264.,6.,106.,tr("显示二维码","Show QR"),true),112065,cx,
                     |s,_,cx|xiaomi_share::open(s,cx)));
             }
             d=d.child(row);
@@ -375,7 +403,7 @@ impl Ui {
             .child(icon(19.,18.,glyph,14.,SUB)).child(txt(36.,18.,95.,label,13.,SUB))
             .child(icon(132.,18.,"\u{e895}",12.,SUB));
         let left=at(0.,CAP,176.,height-CAP).bg(rgb(CARD)).border_r_1().border_color(rgb(EDGE))
-            .child(qingdrop_logo(17.,17.,32.)).child(heading(58.,33.,100.,tr("轻传设置","Settings")))
+            .child(logo(16.,16.,32.,w)).child(heading(58.,33.,100.,tr("轻传设置","Settings")))
             .child(line(16.,64.,144.))
             .child(at(0.,70.,175.,(height-162.).max(1.)).id("desk-settings-tabs").overflow_y_scroll().child(list));
         let mut page=at(176.,0.,forms::WIDTH,height).overflow_hidden();
@@ -397,6 +425,16 @@ impl Ui {
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[::core::prelude::v1::test]
+    fn windows_scales_share_exact_logo_frames() {
+        for n in [16,20,24,28,32,36,40,48,50,60,64,70,80,100,120,160] {
+            let (actual,png) = icon_frame(ICONS,n).unwrap();
+            assert_eq!(actual,n);
+            assert_eq!(u32::from_be_bytes(png[16..20].try_into().unwrap()),n);
+            assert_eq!(u32::from_be_bytes(png[20..24].try_into().unwrap()),n);
+        }
+        assert!(icon_frame(&ICONS[..8],16).is_none());
+    }
     #[::core::prelude::v1::test]
     fn settings_include_a_new_item_before_the_rail_order_changes() {
         let mut items = vec![("nav.home", ""), ("set.tab.general", "\u{e713}")];

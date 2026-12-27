@@ -390,7 +390,7 @@ index 81c05d6f2e8bd05cfe99361430d2098c8c6840e6..790aeea5b4a7f2a67fbbf1479da433de
  
      /// True when the adapter is up and described by mihomo/Clash as `"Meta Tunnel"`
 diff --git a/rust/crates/nekodrop-core/src/persistence.rs b/rust/crates/nekodrop-core/src/persistence.rs
-index baec9397c458d3bcf749fbb368152e873b90ef24..c0fef3f6ccd5fe8bc838dc8782d511ddde93f395 100644
+index baec9397c458d3bcf749fbb368152e873b90ef24..10e5ee3e17b7f0a4b51e6e54ff784014c1c17668 100644
 --- a/rust/crates/nekodrop-core/src/persistence.rs
 +++ b/rust/crates/nekodrop-core/src/persistence.rs
 @@ -1,3 +1,4 @@
@@ -416,6 +416,79 @@ index baec9397c458d3bcf749fbb368152e873b90ef24..c0fef3f6ccd5fe8bc838dc8782d511dd
      }
  
      pub fn discover() -> io::Result<Self> {
+@@ -63,6 +64,22 @@ pub(crate) fn save_json(path: &Path, value: &(impl Serialize + ?Sized)) -> io::R
+ 
+ pub struct SettingsRepository(pub PathBuf);
+ 
++fn qingdrop_name_for(host: &str) -> String {
++    let clean: String = host.chars()
++        .filter(|&c| !c.is_control() && !matches!(c, '\u{fffe}' | '\u{ffff}'))
++        .collect();
++    let host = clean.trim().trim_start_matches("轻传 · ").trim();
++    match host {
++        "" | "轻传" => "轻传".into(),
++        _ => format!("轻传 · {}", host.chars().take(32).collect::<String>()),
++    }
++}
++
++pub fn qingdrop_default_name() -> String {
++    let host = env::var("COMPUTERNAME").or_else(|_| env::var("HOSTNAME")).unwrap_or_default();
++    qingdrop_name_for(&host)
++}
++
+ impl SettingsRepository {
+     // Keep C#-only and future fields intact. Never overwrite an unreadable document.
+     pub fn document(&self) -> io::Result<Map<String, Value>> {
+@@ -90,6 +107,21 @@ impl SettingsRepository {
+             }
+         }
+         settings.apply_legacy_rules();
++        // Apply the same name to the UI snapshot and every built-in transport.
++        // Only names sourced from Windows should follow a PC rename.
++        let marker = settings.device_name_from_pc.as_deref();
++        let tracked = marker == Some(settings.device_name.as_str());
++        if !doc.contains_key("DeviceName") || settings.device_name.trim().is_empty()
++            || tracked || settings.device_name == crate::settings::machine_name()
++        {
++            let default = qingdrop_default_name();
++            if marker.is_none() || tracked {
++                settings.set_device_name("", &default);
++            } else {
++                // Preserve a separate legacy origin field on unrelated edits.
++                settings.device_name = default;
++            }
++        }
+         Ok(settings)
+     }
+ 
+@@ -214,6 +246,27 @@ mod upgrade_parity {
+         assert_eq!(repo.load().unwrap().linked_devices, novel);
+     }
+ 
++    #[test]
++    fn qingdrop_default_and_custom_names_survive_reloads() {
++        assert_eq!(qingdrop_name_for("  \n工作室\t "), "轻传 · 工作室");
++        assert_eq!(qingdrop_name_for("轻传 · 书房"), "轻传 · 书房");
++        assert_eq!(qingdrop_name_for(""), "轻传");
++        assert_eq!(qingdrop_name_for(&"界".repeat(40)), format!("轻传 · {}", "界".repeat(32)));
++        let dir = tempfile::tempdir().unwrap();
++        let repo = SettingsRepository(dir.path().join("settings.json"));
++        let default = qingdrop_default_name();
++        assert_eq!(repo.load().unwrap().device_name, default);
++        let moved = repo.update_and_load(&json!({"DeviceName":"OLD-PC","DeviceNameFromPc":"OLD-PC"})).unwrap();
++        assert_eq!(moved.device_name, default);
++        assert_eq!(repo.load().unwrap().device_name, default);
++        for custom in ["书房", "轻传 · 固定别名"] {
++            repo.update(&json!({"DeviceName":custom,"DeviceNameFromPc":null})).unwrap();
++            assert_eq!(repo.load().unwrap().device_name, custom);
++        }
++        repo.update(&json!({"DeviceName":default,"DeviceNameFromPc":default})).unwrap();
++        assert_eq!(repo.load().unwrap().device_name, default);
++    }
++
+     #[test]
+     fn every_wpf_property_roundtrips_across_an_unrelated_edit() {
+         let source = include_str!("../../../../app/NekoDrop.Core/Settings/Settings.cs");
 diff --git a/rust/crates/nekodrop-core/src/plugin_installer.rs b/rust/crates/nekodrop-core/src/plugin_installer.rs
 index 9b731540e379eb356fb28bbefe27f2e20dc0de9a..d438af81794f2f8a504bd81249db57b2113d48b7 100644
 --- a/rust/crates/nekodrop-core/src/plugin_installer.rs
@@ -998,7 +1071,7 @@ index 54a7f41d37b31da346da8c7a26bfb3f6ae85d8d9..9e71bdcf4ee249f581d738a5df70eee8
              .set("ProductVersion", version)
              .set_version_info(VersionInfo::FILEVERSION, numeric)
 diff --git a/rust/crates/nekodrop-gpui/src/about.rs b/rust/crates/nekodrop-gpui/src/about.rs
-index 4a427b4ea32821249d9ea2678b8bb4c3a4656475..f983013f37e1ef2b581d30c82fc40e1bfed03a51 100644
+index 4a427b4ea32821249d9ea2678b8bb4c3a4656475..cc72c959cbda34188e539e481ea1539b81f91456 100644
 --- a/rust/crates/nekodrop-gpui/src/about.rs
 +++ b/rust/crates/nekodrop-gpui/src/about.rs
 @@ -1,4 +1,5 @@
@@ -1012,88 +1085,213 @@ index 4a427b4ea32821249d9ea2678b8bb4c3a4656475..f983013f37e1ef2b581d30c82fc40e1b
          }).absolute().size_full());
      }
 -    tile.child(img(art.cat.clone()).size_full())
-+    tile.child(qingdrop_logo(0., 0., w).opacity(if level >= 1. { 1. } else { 0.66 }))
++    tile.child(desk::logo(0., 0., w, win).opacity(if level >= 1. { 1. } else { 0.66 }))
  }
  
  #[::core::prelude::v1::test]
-@@ -171,7 +172,8 @@ fn project(art: &Art, github: bool, cx: &mut Context<Ui>) -> Div {
-             [
-                 ("about.issues", "/issues"),
-                 ("about.talk", "/discussions"),
+@@ -161,135 +162,96 @@ fn link(d: Div, id: usize, path: &'static str, cx: &mut Context<Ui>) -> Stateful
+     click(d, id, cx, move |_, _, cx| cx.open_url(&url(path)))
+ }
+ 
+-fn project(art: &Art, github: bool, cx: &mut Context<Ui>) -> Div {
+-    let (id, title, domain, path, items) = if github {
+-        (
+-            926_010,
+-            "about.repo",
+-            "zheznanohana/nekodrop",
+-            "",
+-            [
+-                ("about.issues", "/issues"),
+-                ("about.talk", "/discussions"),
 -                ("about.release", "/releases"),
-+                // QingDrop 2026-12-26: link to this distribution.
-+                ("about.release", nekodrop_core::updater::RELEASES_PAGE),
-             ],
-         )
-     } else {
-@@ -181,7 +183,7 @@ fn project(art: &Art, github: bool, cx: &mut Context<Ui>) -> Div {
-             "nekodrop.studiozhe.com",
-             SITE,
-             [
+-            ],
+-        )
+-    } else {
+-        (
+-            926_020,
+-            "about.site",
+-            "nekodrop.studiozhe.com",
+-            SITE,
+-            [
 -                ("about.download", "/releases/latest"),
-+                ("about.download", nekodrop_core::updater::RELEASES_LATEST),
-                 ("", "/wiki"),
-                 ("about.history", "/blob/main/CHANGELOG.md"),
-             ],
-@@ -230,6 +232,10 @@ impl Ui {
+-                ("", "/wiki"),
+-                ("about.history", "/blob/main/CHANGELOG.md"),
+-            ],
+-        )
+-    };
+-    let header = at(0., 0., 254., 58.)
+-        .child(art.logo(11., 12., 34., github))
+-        .child(strong(txt(54., 20., 166., L::t(title), 13., INK)))
+-        .child(txt(
+-            54.,
+-            38.,
+-            188.,
+-            domain,
+-            11.,
+-            if github { SUB } else { TEAL },
+-        ))
+-        .child(icon(234., 21., "\u{e8a7}", 11., SUB));
+-    let mut card = panel(if github { 282. } else { 16. }, 0., 254., 96., 8., CARD)
+-        .when(!github, |d| {
+-            d.child(
+-                at(0., 0., 252., 94.)
+-                    .rounded(px(skin::card_radius(8.)))
+-                    .bg(rgb(TINT))
+-                    .opacity(0.45),
+-            )
+-        })
+-        .child(link(header, id, path, cx))
+-        .child(at(12., 58., 228., 1.).bg(rgb(EDGE)));
+-    for (i, (key, path)) in items.into_iter().enumerate() {
+-        let name = if key.is_empty() {
+-            "GitHub Wiki".into()
+-        } else {
+-            L::t(key)
+-        };
+-        let action = center(42. + i as f32 * 84., 76., 84., name, 12., INK);
+-        card = card.child(link(action, id + i + 1, path, cx));
++// Keep the update source distinct from upstream help and attribution.
++const HOME: &str = "https://github.com/HakunaMatata-CN/qingdrop-releases";
++fn projects(mut root: Div, top: &mut f32, cx: &mut Context<Ui>) -> Div {
++    use desk::tr;
++    root = root.child(strong(txt(18., *top + 17., 480., tr("项目与致谢", "Projects and credits"), 14., INK)));
++    *top += 38.;
++    let mut card = forms::surface(*top, 148.);
++    for (i, (title, path, description, links)) in [
++        ("轻传  QingDrop", HOME, tr("轻系列 · Windows 版", "Qing series for Windows"), [
++            (tr("反馈问题", "Issues"), "https://github.com/HakunaMatata-CN/qingdrop-releases/issues"),
++            (tr("版本下载", "Releases"), nekodrop_core::updater::RELEASES_PAGE),
++            (tr("源代码", "Source"), HOME),
++        ]),
++        ("NekoDrop", REPO, tr("原作 · zheznanohana 与贡献者", "By zheznanohana and contributors"), [
++            (tr("官网", "Site"), SITE), (tr("文档", "Wiki"), "/wiki"),
++            (tr("讨论", "Discuss"), "/discussions"),
++        ]),
++    ].into_iter().enumerate() {
++        let y = i as f32 * 74.;
++        let id = 926_010 + i * 10;
++        if i != 0 { card = card.child(desk::line(16.,y,488.)); }
++        let project = at(16.,y + 6.,222.,62.).child(strong(txt(0.,21.,204.,title,14.,INK)))
++            .child(txt(0.,42.,222.,description,12.,SUB));
++        card = card.child(link(project,id,path,cx));
++        for (j,(label,target)) in links.into_iter().enumerate() {
++            let action = at(244.+j as f32 * 88.,y+20.,84.,34.).rounded(px(7.))
++                .hover(|s|s.bg(rgb(TINT))).child(center(42.,17.,82.,label,13.,TEAL));
++            card = card.child(link(action,id+j+1,target,cx));
++        }
+     }
+-    card
++    *top += 148. + forms::GAP;
++    root.child(card)
+ }
+ 
+ fn button_width(cx: &App, label: &str) -> f32 {
+-    forms::grid(pages::measure_text(cx, label, 12., FontWeight::SEMIBOLD) + 17.).clamp(64., 192.)
++    forms::grid(pages::measure_text(cx, label, 13., FontWeight::SEMIBOLD) + 20.).clamp(100., 156.)
+ }
+ 
+ impl Ui {
      pub(super) fn about_header(&self, root: Div, top: &mut f32, win: &Window, cx: &mut Context<Self>) -> Div {
-         let art = Art::current();
+-        let art = Art::current();
          let release = self.state.update_tag.clone();
 +        let notes_page = match &release {
 +            Some(tag) => format!("{}{tag}", nekodrop_core::updater::TAG_URL_PREFIX),
 +            None => nekodrop_core::updater::RELEASES_PAGE.to_owned(),
 +        };
          let status = if self.state.update_status.is_empty() {
-             "Windows 10 / 11  ·  x64".into()
+-            "Windows 10 / 11  ·  x64".into()
++            "Windows 10 / 11  ·  x64".to_owned()
          } else {
-@@ -268,28 +274,37 @@ impl Ui {
-             (download_logo(16., 19., 50., d, self.still, win),
-              button(80., h - 49., w, 32., L::t("update.now"), true).opacity(0.5).into_any_element())
+             self.state.update_status.clone()
+         };
+-        let status = thai::wrap(cx, status, 280., 12.);
+-        let detail = forms::height(cx, &status, 280.);
+-        let h = 112. + detail;
++        let status = forms::wrap_hint(cx, status, 432.);
++        let detail = forms::height(cx, &status, 432.).max(18.);
++        let y = 56. + detail;
+         let title = L::t(if release.is_some() || self.state.download.is_some() {
+             "update.now"
+         } else {
+             "store.checkUpdates"
+         });
+-        let w = button_width(cx, &title).max(92.);
+         let notes = L::t("about.notes");
+-        let b = button_width(cx, &notes);
+-        let mut head = forms::surface(*top, h).overflow_hidden().child(
+-            at(280., h - 118., 240., 117.)
+-                .child(img(art.sunset.clone()).size_full())
+-                .opacity(0.65),
+-        );
+-        // One soft highlight on entry, no continuous rendering while idle.
+-        if !self.still && self.state.download.is_none() {
+-            head = head.child(
+-                at(10., 13., 62., 62.)
+-                    .rounded(px(16.))
+-                    .bg(rgb(TEAL))
+-                    .with_animation(
+-                        "about-highlight",
+-                        Animation::new(std::time::Duration::from_millis(1850)),
+-                        |d, t| d.opacity(0.16 * (0.5 - 0.5 * (t * TAU).cos())),
+-                    ),
+-            );
+-        }
++        let w = button_width(cx,&title).max(button_width(cx,&notes)).max(128.);
+         let (logo, action) = if let Some(d) = &self.state.download {
+-            (download_logo(16., 19., 50., d, self.still, win),
+-             button(80., h - 49., w, 32., L::t("update.now"), true).opacity(0.5).into_any_element())
++            (download_logo(16., 16., 40., d, self.still, win),
++             desk::disabled(504.-w, y, w, title).into_any_element())
          } else {
 -            (art.logo(16., 19., 50., false),
-+            (qingdrop_logo(16., 19., 50.),
-              click(button(80., h - 49., w, 32., title, true), 930, cx,
+-             click(button(80., h - 49., w, 32., title, true), 930, cx,
 -                move |s, _, _| s.dispatch(live::Action::Update(release.clone()))).into_any_element())
-+                move |s, _, _| {
-+                    if !s.prefs.busy { s.dispatch(live::Action::Update(release.clone())); }
-+                }).into_any_element())
++            (desk::logo(16.,16.,40.,win),
++             click(desk::btn(504.-w,y,w,title,true),930,cx,move |s,_,_|{
++                 if !s.prefs.busy {s.dispatch(live::Action::Update(release.clone()));}
++             }).into_any_element())
          };
-         head = head
+-        head = head
++        let h = y + 50.;
++        let head = forms::surface(*top,h).overflow_hidden()
              .child(logo)
 -            .child(strong(txt(80., 29., 102., "nekodrop", 19., INK)))
 -            .child(txt(184., 31., 140., nekodrop_core::APP_VERSION, 12., SUB))
-+            .child(strong(txt(80., 29., 48., "轻传", 19., INK)))
-+            .child(txt(128., 31., 80., nekodrop_core::APP_VERSION, 12., SUB))
-+            .child(txt(212., 31., 210., if L::code() == "zh" { "基于 NekoDrop · 非官方界面版" } else { "Based on NekoDrop · Unofficial" }, 11., SUB))
-             .child(forms::note(80., 47., 280., detail, status))
-             .child(action)
+-            .child(forms::note(80., 47., 280., detail, status))
+-            .child(action)
 -            .child(link(
-+            .child(click(
-                 button(88. + w, h - 49., b, 32., notes, false),
+-                button(88. + w, h - 49., b, 32., notes, false),
 -                926_001,
 -                "/blob/main/CHANGELOG.md",
 -                cx,
-+                926_001, cx, move |_, _, cx| cx.open_url(&notes_page),
-             ));
+-            ));
++            .child(strong(txt(66.,25.,46.,"轻传",19.,INK)))
++            .child(txt(112.,27.,82.,"QingDrop",12.,SUB))
++            .child(numeric(txt(280.,25.,224.,format!("v{}", nekodrop_core::APP_VERSION),13.,SUB).justify_end()))
++            .child(forms::note(66.,40.,432.,detail,status))
++            .child(click(desk::btn(496.-2.*w,y,w,notes,false),926_001,cx,
++                move |_,_,cx|cx.open_url(&notes_page)))
++            .child(action);
          *top += h + forms::GAP;
+-        let cards = at(0., *top, forms::WIDTH, 96.)
+-            .child(project(&art, false, cx))
+-            .child(project(&art, true, cx));
+-        *top += 96. + forms::GAP;
+-        root.child(head).child(cards)
 +        let mut root = root.child(head);
 +        if self.state.update_tag.is_some() && !self.state.update_notes.is_empty() {
-+            let text = forms::wrap_hint(cx, self.state.update_notes.clone(), 488.);
-+            let detail = forms::height(cx, &text, 488.);
-+            root = root.child(forms::surface(*top, detail + 24.).overflow_hidden()
-+                .child(forms::note(16., 12., 488., detail, text)));
-+            *top += detail + 24. + forms::GAP;
++            let text = forms::wrap_hint(cx,self.state.update_notes.clone(),488.);
++            let detail = forms::height(cx,&text,488.);
++            root = root.child(forms::surface(*top,detail + 54.).overflow_hidden()
++                .child(strong(txt(16.,20.,488.,L::t("about.notes"),13.,INK)))
++                .child(forms::note(16.,36.,488.,detail,text)));
++            *top += detail + 54. + forms::GAP;
 +        }
-         let cards = at(0., *top, forms::WIDTH, 96.)
-             .child(project(&art, false, cx))
-             .child(project(&art, true, cx));
-         *top += 96. + forms::GAP;
--        root.child(head).child(cards)
-+        root.child(cards)
++        root
      }
  
      pub(super) fn update_heading(&self, cx: &mut Context<Self>) -> forms::Group {
-@@ -299,23 +314,10 @@ impl Ui {
+@@ -299,23 +261,11 @@ impl Ui {
          } else {
              "\u{e70d}"
          };
@@ -1101,6 +1299,7 @@ index 4a427b4ea32821249d9ea2678b8bb4c3a4656475..f983013f37e1ef2b581d30c82fc40e1b
 +        let row = at(16., 0., 520., 48.)
              .child(icon(24., 24., "\u{e713}", 15., SUB))
              .child(strong(txt(42., 24., 164., L::t("about.updates"), 13., INK)))
++            .child(txt(280.,24.,195.,desk::tr("高级选项","Advanced"),12.,SUB).justify_end())
              .child(icon(496., 24., arrow, 11., SUB));
 -        if !self.prefs.updates_expanded {
 -            let mut end = 474.;
@@ -1118,6 +1317,62 @@ index 4a427b4ea32821249d9ea2678b8bb4c3a4656475..f983013f37e1ef2b581d30c82fc40e1b
          checks.append(
              48.,
              click(row, 926_040, cx, |s, _, _| s.prefs.updates_expanded ^= true),
+@@ -330,6 +280,7 @@ impl Ui {
+         cx: &mut Context<Self>,
+     ) -> Div {
+         use self::Action::*;
++        root = projects(root,top,cx);
+         let support = [
+             (
+                 "\u{e7ba}",
+@@ -405,11 +356,11 @@ impl Ui {
+                 } else {
+                     None
+                 };
+-                let width = x - 74. - copy.as_ref().map_or(0., |(w, _, _)| w + 6.);
++                let width = x - 74. - copy.as_ref().map_or(0., |(w, _, _)| w + 8.);
+                 let desc = thai::wrap(cx, desc, width, 12.);
+                 let detail = forms::height(cx, &desc, width);
+                 let h = 44. + detail;
+-                let y = h / 2. - 16.;
++                let y = h / 2. - 17.;
+                 let mut row = div()
+                     .when(group.height > 0., |d| d.child(forms::rule(32., 0.)))
+                     .child(icon(40., h / 2., glyph, 16., SUB))
+@@ -417,7 +368,7 @@ impl Ui {
+                     .child(forms::note(60., 33., width, detail, desc));
+                 if let Some((width, name, value)) = copy {
+                     row = row.child(click(
+-                        button(x - 6. - width, y, width, 32., name, false),
++                        desk::btn(x - 8. - width, y, width, name, false),
+                         id,
+                         cx,
+                         move |s, _, cx| {
+@@ -427,7 +378,7 @@ impl Ui {
+                     ));
+                 }
+                 row = row.child(click(
+-                    button(x, y, w, 32., label, matches!(action, Join(..))),
++                    desk::btn(x, y, w, label, false),
+                     id + 1,
+                     cx,
+                     move |s, w, cx| action.run(s, w, cx),
+@@ -437,11 +388,13 @@ impl Ui {
+             }
+             root = group.place(root, top);
+         }
+-        root = root.child(Art::current().logo(18., *top + 3., 20., false));
+-        let mut left = 48.;
++        root = root.child(icon(28.,*top+13.,"\u{e946}",14.,SUB));
++        let mut left = 44.;
+         for (key, path) in [
+             ("about.privacy", "/blob/main/docs/PRIVACY.md"),
+             ("about.cards", "/blob/main/docs/COMPATIBILITY.zh-CN.md"),
++            ("about.history", "/blob/main/CHANGELOG.md"),
++            ("about.issues", "/issues"),
+         ] {
+             let name = L::t(key);
+             let w = button_width(cx, &name);
 diff --git a/rust/crates/nekodrop-gpui/src/client.rs b/rust/crates/nekodrop-gpui/src/client.rs
 index 6ea041a8153a7a50dfe68e3aa17a2f94a7fe2a4f..43b228e8b0cab256f35a31cfa77fa2d9d7e75fee 100644
 --- a/rust/crates/nekodrop-gpui/src/client.rs
@@ -1526,7 +1781,7 @@ index ce1f88d81c7f79a6fbb11c9193e313c45db6f48b..cefc5d542d93df1f9c342d0b81d1e233
                  self.flush_fields(cx);
              }
 diff --git a/rust/crates/nekodrop-gpui/src/preferences.rs b/rust/crates/nekodrop-gpui/src/preferences.rs
-index 0351132afe42c17430fc41a7e3c5eb0ccb7f2033..d2a57a6d0040d6d880e75d8c206508f973a6fb2e 100644
+index 0351132afe42c17430fc41a7e3c5eb0ccb7f2033..c7e0e7c62c8518e78aaf8de28a708565d8df1c23 100644
 --- a/rust/crates/nekodrop-gpui/src/preferences.rs
 +++ b/rust/crates/nekodrop-gpui/src/preferences.rs
 @@ -1,4 +1,6 @@
@@ -1545,7 +1800,25 @@ index 0351132afe42c17430fc41a7e3c5eb0ccb7f2033..d2a57a6d0040d6d880e75d8c206508f9
      "Discoverable",
      "LocalSendOn",
      "QuickShareOn",
-@@ -253,7 +255,7 @@ impl Ui {
+@@ -103,10 +105,13 @@ impl Ui {
+         if let Some(radius)=self.prefs.general.radius {
+             if radius!=self.state.card_radius{patch["CardRadius"]=json!(radius)}
+         }
+-        let name = self.edit.text.trim();
+-        if !name.is_empty() && name != self.name && name.chars().count() <= 64 {
+-            patch["DeviceName"] = json!(name);
+-            patch["DeviceNameFromPc"] = json!(null)
++        if self.edit.text != self.name && !cast_receive::valid_name(&self.edit.text) {
++            self.prefs.message = desk::tr("设备名称需为 1 至 64 个字符，不能包含控制字符。",
++                "Enter 1 to 64 characters without control characters.").to_owned();
++            return;
++        }
++        if let Some(serde_json::Value::Object(name)) = cast_receive::name_patch(&self.name, &self.edit.text) {
++            patch.as_object_mut().unwrap().extend(name);
+         }
+         if self.accent != self.state.accent
+             && self.state.themes.iter().any(|t| skin::id(t) == self.accent)
+@@ -253,7 +258,7 @@ impl Ui {
              move |s, w, cx| {
                  if matches!(
                      index,
@@ -1554,7 +1827,7 @@ index 0351132afe42c17430fc41a7e3c5eb0ccb7f2033..d2a57a6d0040d6d880e75d8c206508f9
                  ) {
                      s.apply_immediate_option(index, w, cx);
                  } else if let Some(v) = s.options.get_mut(index) {
-@@ -263,6 +265,7 @@ impl Ui {
+@@ -263,6 +268,7 @@ impl Ui {
          )
      }
  
@@ -1562,12 +1835,12 @@ index 0351132afe42c17430fc41a7e3c5eb0ccb7f2033..d2a57a6d0040d6d880e75d8c206508f9
      // Plus selects the helper and its options for the next sign-in or refresh.
      // Apply them immediately so the account dialog cannot use a stale draft.
      fn apply_immediate_option(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
-@@ -438,14 +441,17 @@ impl Ui {
+@@ -438,14 +444,17 @@ impl Ui {
                  let mut top = 16.;
                  list = self.about_header(list, &mut top, win, cx);
                  let mut checks = self.update_heading(cx);
-+                let preview = if L::code() == "zh" {
-+                    "同时检查预发布版，关闭后仅检查正式版。".to_owned()
++                let preview = if L::code().starts_with("zh") {
++                    "关闭后只检查正式版。".to_owned()
 +                } else { String::new() };
 +                for (i,key,hint) in [(7,"set.checkUpdates",L::t("set.updates.hint")),(8,"set.previewUpdates",preview)] {
 +                    let cy=checks.row(cx,L::t(key),hint,40.,false);
@@ -1584,7 +1857,7 @@ index 0351132afe42c17430fc41a7e3c5eb0ccb7f2033..d2a57a6d0040d6d880e75d8c206508f9
                  let source_y = top + checks.row(cx, L::t("set.updateSource"), L::t("set.updateSourceHint"), 160., false) - 16.;
                  let cy = checks.row(cx, L::t("set.deleteInstaller"), L::t("set.deleteInstallerHint"), 40., false);
                  checks.child(self.switch(9, cy - 10., cx));
-@@ -683,7 +689,7 @@ impl Ui {
+@@ -683,7 +692,7 @@ impl Ui {
                  ),
              );
              list = list.child(panel(230., mid - 21., 92., 42., 8., CARD));
@@ -1593,7 +1866,7 @@ index 0351132afe42c17430fc41a7e3c5eb0ccb7f2033..d2a57a6d0040d6d880e75d8c206508f9
              for (i, e) in srcs.iter().enumerate() {
                  let by = lane_y(i) - 18.;
                  list = list
-@@ -1192,7 +1198,7 @@ fn main_panels_open(cx: &gpui::App) -> bool {
+@@ -1192,7 +1201,7 @@ fn main_panels_open(cx: &gpui::App) -> bool {
      cx.windows()
          .iter()
          .filter_map(|h| h.downcast::<Ui>())
@@ -1603,7 +1876,7 @@ index 0351132afe42c17430fc41a7e3c5eb0ccb7f2033..d2a57a6d0040d6d880e75d8c206508f9
  
  fn para(x: f32, y: f32, w: f32, h: f32, t: String, size: f32, c: u32) -> Div {
 diff --git a/rust/crates/nekodrop-gpui/src/quick.rs b/rust/crates/nekodrop-gpui/src/quick.rs
-index 705d001a464b4585405d7fa957dbf0465fa753d8..0e31597e8262d482a06262d895663003d531c6c0 100644
+index 705d001a464b4585405d7fa957dbf0465fa753d8..6802d3e779510e2a60bd046c32afe30c861f6c65 100644
 --- a/rust/crates/nekodrop-gpui/src/quick.rs
 +++ b/rust/crates/nekodrop-gpui/src/quick.rs
 @@ -1,3 +1,4 @@
@@ -1634,7 +1907,31 @@ index 705d001a464b4585405d7fa957dbf0465fa753d8..0e31597e8262d482a06262d895663003
          let open = self.quick_popup.is_some();
          let p = motion::glide_to(
              w,
-@@ -251,7 +252,7 @@ impl Ui {
+@@ -195,6 +196,14 @@ impl Ui {
+         menu = menu.child(forms::note(40., y + 4., 206., tip_h, tip));
+         y += tip_h + 8.;
+         }
++        let floating = self.float_enabled();
++        menu = menu.child(at(12.,y,238.,1.).bg(rgb(EDGE)))
++            .child(strong(txt(12.,y+20.,194.,desk::tr("拖拽悬浮窗","Drop window"),12.,INK)))
++            .child(click(pages::toggle(212.,y+10.,floating,self.still),112023,cx,|s,w,cx|{
++                if !s.state.available.contains(&"dragfloat") && !s.demo { s.quick_popup=None; }
++                s.float_control(w,cx);
++            }));
++        y += 40.;
+         menu=menu.child(click(at(10.,y,240.,30.).child(txt(4.,15.,231.,L::t("link.manage"),12.,INK)),71125,cx,|s,_,_|{
+             s.quick_popup=None;s.links_ui.home()
+         }));
+@@ -239,7 +248,7 @@ impl Ui {
+             ));
+         }
+         let full_h = y + 54.;
+-        let cur_h = full_h * (0.92 + 0.08 * p);
++        let cur_h = full_h.min((height-52.).max(1.)) * (0.92 + 0.08 * p);
+         let mut bg = rgb(BG);
+         bg.a *= surface;
+         let mut edge = rgb(EDGE);
+@@ -251,7 +260,7 @@ impl Ui {
          };
          root.child(
              at(
@@ -1643,6 +1940,16 @@ index 705d001a464b4585405d7fa957dbf0465fa753d8..0e31597e8262d482a06262d895663003
                  popup_y,
                  264.,
                  cur_h,
+@@ -263,7 +272,8 @@ impl Ui {
+             .overflow_hidden()
+             .shadow(motion::popup_shadow(p))
+             .when(open, |d| d.occlude())
+-            .child(menu.opacity(content)),
++            .child(div().id("quick-scroll").size_full().overflow_y_scroll()
++                .child(menu.relative().flex_none().w(px(262.)).h(px(full_h - 2.)).opacity(content))),
+         )
+     }
+ }
 diff --git a/rust/crates/nekodrop-huaweishare/src/identity.rs b/rust/crates/nekodrop-huaweishare/src/identity.rs
 index b14cb6b3b01433a5c8e3158a15d105b9d89216a0..d464de7b7cd660fb08251d8cf017b45c79bc1d03 100644
 --- a/rust/crates/nekodrop-huaweishare/src/identity.rs

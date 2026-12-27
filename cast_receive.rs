@@ -4,6 +4,7 @@
 use super::*;
 use desk::{btn, card, heading, line, tr};
 use nekodrop_core::history::TransferRecord;
+use nekodrop_core::persistence::qingdrop_default_name;
 use nearby::field;
 use serde_json::{Value, json};
 
@@ -76,12 +77,18 @@ fn routes(available: &[&str], active: &[String], plugins: &Value, demo: bool) ->
     rows
 }
 
-fn name_patch(current: &str, draft: &str) -> Option<Value> {
+pub(super) fn valid_name(draft: &str) -> bool {
+    (1..=64).contains(&draft.trim().chars().count())
+        && !draft.chars().any(|c| c.is_control() || matches!(c, '\u{fffe}' | '\u{ffff}'))
+}
+
+pub(super) fn name_patch(current: &str, draft: &str) -> Option<Value> {
     let name = draft.trim();
-    if name.is_empty() || name == current || name.chars().count() > 64 {
+    if draft == current || name == current || !valid_name(draft) {
         return None;
     }
-    Some(json!({"DeviceName":name, "DeviceNameFromPc":null}))
+    let origin = (name == qingdrop_default_name()).then_some(name);
+    Some(json!({"DeviceName":name, "DeviceNameFromPc":origin}))
 }
 
 fn offer_detail(ask: &Value) -> String {
@@ -173,15 +180,18 @@ impl Ui {
                 }
             }));
         if self.desk.rename && self.edit.focus.is_some() {
-            let draft = self.edit.text.trim();
-            let valid = !draft.is_empty() && draft.chars().count() <= 64;
-            body = body.child(self.field(36., y + 54., 286., 34., pages::field_hint("set.name"), cx))
-                .child(click(btn(330., y + 54., 83., tr("取消", "Cancel"), false), BASE, cx, |s, w, _| {
+            body = body.child(self.field(36., y + 54., 204., 34., pages::field_hint("set.name"), cx))
+                .child(click(btn(248., y + 54., 80., tr("恢复默认", "Reset"), false), BASE+23, cx, |s, w, cx| {
+                    s.edit.init(cx, qingdrop_default_name());
+                    s.edit.limit = Some(64);
+                    if let Some(focus) = &s.edit.focus { w.focus(focus); }
+                }))
+                .child(click(btn(336., y + 54., 80., tr("取消", "Cancel"), false), BASE, cx, |s, w, _| {
                     s.desk.rename = false;
                     w.blur();
                 }));
-            return if valid {
-                body.child(click(btn(421., y + 54., 83., tr("保存", "Save"), true), BASE+1, cx, |s, w, _| {
+            return if valid_name(&self.edit.text) {
+                body.child(click(btn(424., y + 54., 80., tr("保存", "Save"), true), BASE+1, cx, |s, w, _| {
                     if let Some(patch) = name_patch(&s.name, &s.edit.text) {
                         if s.demo {
                             s.name = s.edit.text.trim().to_owned();
@@ -193,7 +203,7 @@ impl Ui {
                     w.blur();
                 }))
             } else {
-                body.child(desk::disabled(421., y + 54., 83., tr("保存", "Save")))
+                body.child(desk::disabled(424., y + 54., 80., tr("保存", "Save")))
             };
         }
         let rename = btn(376., y + 16., 128., tr("修改名称", "Rename"), false);
@@ -236,14 +246,14 @@ impl Ui {
             tr("自动接收", "Auto-accept")
         };
         body.child(card(y, FOLDER_H))
-            .child(heading(36., y + 33., 214., tr("保存位置", "Save location")))
-            .child(click(btn(264., y + 16., 120., tr("打开文件夹", "Open folder"), false), BASE+3, cx,
+            .child(heading(36., y + 33., 198., tr("保存位置", "Save location")))
+            .child(click(btn(240., y + 16., 128., tr("打开文件夹", "Open folder"), false), BASE+3, cx,
                 |s, _, cx| {
                     if !s.demo && std::path::Path::new(&s.folder).is_dir() {
                         cx.open_with_system(s.folder.as_ref())
                     }
                 }))
-            .child(click(btn(392., y + 16., 112., tr("更改位置", "Change"), false), BASE+4, cx,
+            .child(click(btn(376., y + 16., 128., tr("更改位置", "Change"), false), BASE+4, cx,
                 |s, w, cx| {
                     let dialog = rfd::AsyncFileDialog::new().set_directory(&s.folder);
                     pick_path(w, cx, dialog, true, |s, folder, _| {
@@ -293,9 +303,9 @@ impl Ui {
                 (tr("共享服务可能未启动或不兼容", "Service stopped or incompatible").to_owned(),
                     tr("查看网络", "Network"), "set.tab.network")
             };
-            return body.child(txt(118., cy, 258., message.clone(), 12., if account { RED } else { SUB })
+            return body.child(txt(118., cy, 248., message.clone(), 12., if account { RED } else { SUB })
                 .id("receive-service").tooltip(move |_, cx| cx.new(|_| plugin_views::BarTip(message.clone())).into()))
-                .child(click(btn(384., cy - 17., 120., action, false), BASE+7, cx, move |s, w, cx| {
+                .child(click(btn(376., cy - 17., 128., action, false), BASE+7, cx, move |s, w, cx| {
                     s.navigate(desk::settings_slot(to), w, cx)
                 }));
         }
@@ -303,14 +313,14 @@ impl Ui {
         let contacts = self.demo || (opted(&self.options, "AppleIdOn") && self.state.apple_present);
         let mode = if contacts && self.contacts { 1 } else { 2 };
         let status = if !allow { tr("已暂停", "Paused").to_owned() } else { quick::channel_tip(wifi, self.demo) };
-        body = body.child(txt(118., cy, 128., status, 12., SUB));
+        body = body.child(txt(118., cy, 114., status, 12., SUB));
         for (i, title) in [(1, tr("仅联系人", "Contacts")), (2, tr("所有人", "Everyone"))] {
-            let x = 264. + (i - 1) as f32 * 124.;
+            let x = 240. + (i - 1) as f32 * 136.;
             if !allow {
-                body = body.child(desk::disabled(x, cy - 17., 116., title));
+                body = body.child(desk::disabled(x, cy - 17., 128., title));
                 continue;
             }
-            body = body.child(click(btn(x, cy - 17., 116., title, mode == i), BASE+8+i, cx, move |s, w, cx| {
+            body = body.child(click(btn(x, cy - 17., 128., title, mode == i), BASE+8+i, cx, move |s, w, cx| {
                 if i == 1 && !contacts {
                     s.navigate(desk::settings_slot("set.tab.appleid"), w, cx);
                 } else if s.demo {
@@ -443,10 +453,14 @@ mod tests {
     fn rename_keeps_the_original_limits_and_name_origin() {
         assert_eq!(name_patch("old", "  新设备  "), Some(json!({"DeviceName":"新设备","DeviceNameFromPc":null})));
         let long = "界".repeat(65);
-        for invalid in ["", "    ", "old", long.as_str()] {
+        for invalid in ["", "    ", "old", "a\nb", "\tname", "a\u{fffe}", "a\u{ffff}", long.as_str()] {
             assert_eq!(name_patch("old", invalid), None);
         }
         assert!(name_patch("", &"界".repeat(64)).is_some());
+        assert!(name_patch("", &"🖥".repeat(64)).is_some());
+        let default = qingdrop_default_name();
+        assert_eq!(name_patch("old", &default), Some(json!({"DeviceName":default,"DeviceNameFromPc":default})));
+        assert_eq!(name_patch(&default, &default), None);
     }
 
     #[::core::prelude::v1::test]

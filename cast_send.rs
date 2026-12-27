@@ -163,14 +163,14 @@ impl Ui {
         let h = PAYLOAD_H + extra;
         d = d.child(desk::card(y,h))
             .child(desk::heading(36., y+33., 88., tr("发送内容","Send")))
-            .child(click(desk::btn(252.,y+16.,116.,tr("粘贴","Paste"),false),
+            .child(click(desk::btn(240.,y+16.,128.,tr("粘贴","Paste"),false),
                 BASE,cx,|s,_,_|s.paste()))
             .child(click(desk::btn(376.,y+16.,128.,tr("选择文件","Choose files"),count==0),
                 BASE+2,cx,|s,_,_|s.pick(None)));
         if count == 0 {
             let drop=at(36.,y+60.,468.,76.).rounded(px(8.)).bg(rgb(PANEL))
                 .border_1().border_color(desk::tone(0xcfd8e2,0x44505e))
-                .hover(|s|s.bg(rgb(0xffffff)).border_color(rgb(TEAL)))
+                .hover(|s|s.bg(desk::tone(0xffffff,0x364b63)).border_color(rgb(TEAL)))
                 .child(icon(234.,23.,"\u{e898}",20.,TEAL))
                 .child(center(234.,52.,448.,tr("拖入文件，或按 Ctrl + V 粘贴文件或链接",
                     "Drop files here or press Ctrl + V to paste files or links"),13.,SUB));
@@ -215,8 +215,12 @@ impl Ui {
     fn cast_recipient_table(&self, mut d: Div, y: f32, cx: &mut Context<Self>) -> Div {
         let peers = &self.state.devices;
         d = d.child(desk::card(y,194.))
-            .child(desk::heading(36.,y+31.,178.,tr("接收设备","Recipients")))
-            .child(click(desk::btn(252.,y+14.,116.,tr("关联设备","Linked devices"),false),
+            .child(desk::heading(36.,y+31.,88.,tr("接收设备","Recipients")))
+            .child(press(at(126.,y+16.,103.,30.).rounded(px(6.)).hover(|s|s.bg(rgb(TINT)))
+                .child(center(43.,15.,82.,tr("附近设备","Nearby"),13.,TEAL))
+                .child(icon(89.,15.,"\u{e76c}",10.,TEAL)),
+                112022,cx,|s,w,cx|s.desk_switch(false,true,w,cx)))
+            .child(click(desk::btn(240.,y+14.,128.,tr("关联设备","Linked devices"),false),
                 BASE+4,cx,|s,_,_|s.links_ui.home()))
             .child(at(36.,y+56.,468.,122.).rounded(px(8.)).bg(rgb(CARD))
                 .border_1().border_color(desk::tone(0xcfd8e2,0x44505e)));
@@ -260,7 +264,7 @@ impl Ui {
             let mut row = at(0.,ROW*i as f32,466.,ROW).rounded(px(7.))
                 .when(selected,|s|s.bg(desk::tone(0xcedcea,0x364b63)))
                 .when(waiting,|s|s.bg(rgb(TINT)))
-                .when(allowed && !selected,|s|s.hover(|h|h.bg(rgb(0xffffff))))
+                .when(allowed && !selected,|s|s.hover(|h|h.bg(desk::tone(0xffffff,0x364b63))))
                 .child(at(8.,6.,28.,28.).rounded(px(7.)).bg(rgb(if selected {TEAL}else{PANEL}))
                     .child(icon(14.,14.,if selected {"\u{e73e}"}else{glyph},15.,
                         if selected {ON_ACCENT}else if allowed {TEAL}else{SUB})))

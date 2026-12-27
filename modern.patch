@@ -1544,7 +1544,7 @@ index be8300670c88404c885f20918429853c06946ced..c4753b6256b278d370233bf81388e969
                  INK,
              )))
 diff --git a/rust/crates/nekodrop-gpui/src/main.rs b/rust/crates/nekodrop-gpui/src/main.rs
-index 0505a7f10fa9c828e12775a5d32dab6acc7ab38c..e4c2be2ce2e25a9fe4f28f4b44101bbd53b28871 100644
+index 0505a7f10fa9c828e12775a5d32dab6acc7ab38c..9bece85452eda8de8e18bab6d92afdee04c1e392 100644
 --- a/rust/crates/nekodrop-gpui/src/main.rs
 +++ b/rust/crates/nekodrop-gpui/src/main.rs
 @@ -1,4 +1,7 @@
@@ -1874,7 +1874,7 @@ index 0505a7f10fa9c828e12775a5d32dab6acc7ab38c..e4c2be2ce2e25a9fe4f28f4b44101bbd
 -            content
 +            self.desk_home(root,width,height,w,cx)
          };
-+        let content = self.desk_caption(content,width,cx);
++        let content = self.desk_caption(content,width,w,cx);
          #[cfg(test)]
          let content=content.when(self.demo && self.page==Main,|d|d.child(
              at(70.,110.,28.,28.).id("test-drag-source")
@@ -3005,7 +3005,7 @@ index efcf901f29cba056c84d692afd0332f95c751144..26d017823ac2f5ab372844b646dfc6e6
          let dedicated = wifi["mode"] == "dedicated";
          if !retained && (wifi["mode"] != "concurrent" || cannot) {
 diff --git a/rust/crates/nekodrop-win-shell/src/host.rs b/rust/crates/nekodrop-win-shell/src/host.rs
-index 1bff9b058894ea43275820bf5bd7d93490a774d5..4d461f898f9cf710ef904dfa5f42c67c547b6a44 100644
+index 1bff9b058894ea43275820bf5bd7d93490a774d5..16aadc4378b0cae22d0504a49c9044ff0b976a86 100644
 --- a/rust/crates/nekodrop-win-shell/src/host.rs
 +++ b/rust/crates/nekodrop-win-shell/src/host.rs
 @@ -1,3 +1,5 @@
@@ -3023,7 +3023,75 @@ index 1bff9b058894ea43275820bf5bd7d93490a774d5..4d461f898f9cf710ef904dfa5f42c67c
              .spawn(move || {
                  if let Err(e) = run(
                      settings,
-@@ -948,12 +950,12 @@ fn run(
+@@ -476,36 +478,46 @@ impl Popup {
+         let muted = theme.text_2;
+         let card = theme.card;
+         let bg = theme.mica_solid;
++        // QingDrop: use the same DirectWrite family throughout drag-to-send.
++        // Keep the tray menu and the symbol font on their original settings.
++        let floating = matches!(self.kind, Panel::Pill | Panel::Expand | Panel::Staged);
++        let family = if floating {
++            match L::code() {
++                "zh-Hant" => "Microsoft JhengHei UI",
++                lang if lang.starts_with("zh") => "Microsoft YaHei UI",
++                _ => theme.ui_font.as_str(),
++            }
++        } else {
++            ""
++        };
+         let fmt = env.text_format(
+-            "",
+-            13.,
+-            weight_normal(),
++            family,
++            if floating { 14. } else { 13. },
++            if floating { weight_semibold() } else { weight_normal() },
+             align_left(),
+             valign_center(),
+             false,
+         )?;
+         let bold = env.text_format(
+-            if self.kind == Panel::Pill && L::code().starts_with("zh") {
+-                "Microsoft YaHei UI"
+-            } else { "" },
+-            if self.kind==Panel::Pill {13.}else{12.},
+-            if self.kind==Panel::Pill {weight_normal()}else{weight_semibold()},
++            family,
++            if floating { 13. } else { 12. },
++            if floating { weight_normal() } else { weight_semibold() },
+             align_left(),
+             valign_center(),
+             false,
+         )?;
+         let small = env.text_format(
+-            "",
+-            11.,
++            family,
++            if floating { 12. } else { 11. },
+             weight_normal(),
+             align_left(),
+             valign_center(),
+             false,
+         )?;
+         let center = env.text_format(
+-            "",
++            family,
+             12.,
+-            weight_semibold(),
++            if floating { weight_normal() } else { weight_semibold() },
+             align_center(),
+             valign_center(),
+             false,
+@@ -656,7 +668,7 @@ impl Popup {
+                 let staged = self.kind == Panel::Staged;
+                 fill(0., 0., w, h, theme.popup_radius, theme.float_card_bg);
+                 mark(24.,21.,15.);
+-                label(&L::t("drag.title"), 41., 0., 264., 42., fg);
++                draw_text(rt, &L::t("drag.title"), &fmt, rect_f(41., 0., 264., 42.), fg);
+                 if staged {
+                     glyph(
+                         if self.snap.drag_float_pinned {
+@@ -948,12 +960,12 @@ fn run(
      unsafe {
          OleInitialize(None)?;
          let env = D2dEnv::new()?;
@@ -3038,7 +3106,7 @@ index 1bff9b058894ea43275820bf5bd7d93490a774d5..4d461f898f9cf710ef904dfa5f42c67c
              WS_POPUP,
              0,
              0,
-@@ -1554,6 +1556,12 @@ fn dark_menus(dark: bool) {
+@@ -1554,6 +1566,12 @@ fn dark_menus(dark: bool) {
      }
  }
  
@@ -3051,15 +3119,15 @@ index 1bff9b058894ea43275820bf5bd7d93490a774d5..4d461f898f9cf710ef904dfa5f42c67c
  struct TrayMenu<'a> {
      handle: HMENU,
      actions: Vec<(&'a String, &'a crate::contract::ShellPluginMenuItem)>,
-@@ -1582,9 +1590,19 @@ impl<'a> TrayMenu<'a> {
+@@ -1582,9 +1600,19 @@ impl<'a> TrayMenu<'a> {
          unsafe {
              let menu = CreatePopupMenu().ok()?;
              let mut result = Self { handle: menu, actions: Vec::new(), spacer: Default::default() };
 -            append(menu, 1, &t.tray_open, MF_STRING)?;
 +            let panel = match L::code() {
-+                "zh" => ["控制面板", "发送文件", "接收文件", "传输记录", "退出轻传"],
-+                "zh-Hant" => ["控制面板", "傳送檔案", "接收檔案", "傳輸記錄", "結束輕傳"],
-+                "en" => ["Control panel", "Send files", "Receive files", "Transfer history", "Quit QingDrop"],
++                "zh" => ["打开轻传", "发送文件", "接收文件", "传输记录", "退出轻传"],
++                "zh-Hant" => ["開啟輕傳", "傳送檔案", "接收檔案", "傳輸記錄", "結束輕傳"],
++                "en" => ["Open QingDrop", "Send files", "Receive files", "Transfer history", "Quit QingDrop"],
 +                _ => [&t.tray_open[..], "Send files", "Receive files", "Transfer history", &t.tray_quit[..]],
 +            };
 +            append(menu, 1, panel[0], MF_STRING)?;
@@ -3072,7 +3140,7 @@ index 1bff9b058894ea43275820bf5bd7d93490a774d5..4d461f898f9cf710ef904dfa5f42c67c
              append(menu, 2, &t.tray_receive, check(snapshot.allow_discoverable))?;
              append(menu, 3, &t.tray_auto_accept, check(snapshot.auto_accept_mode != "off"))?;
              let sub = CreatePopupMenu().ok()?;
-@@ -1616,7 +1634,7 @@ impl<'a> TrayMenu<'a> {
+@@ -1616,7 +1644,7 @@ impl<'a> TrayMenu<'a> {
              append(menu, 8, &t.tray_settings, MF_STRING)?;
              append(menu, 10, &t.tray_report, MF_STRING)?;
              AppendMenuW(menu, MF_SEPARATOR, 0, None).ok()?;
@@ -3081,7 +3149,7 @@ index 1bff9b058894ea43275820bf5bd7d93490a774d5..4d461f898f9cf710ef904dfa5f42c67c
              Some(result)
          }
      }
-@@ -1686,6 +1704,9 @@ impl<'a> TrayMenu<'a> {
+@@ -1686,6 +1714,9 @@ impl<'a> TrayMenu<'a> {
              8 => ShellEvent::TrayOpenSettings("general".into()),
              9 => ShellEvent::TrayQuit,
              10 => ShellEvent::TrayRunReport,
@@ -3091,7 +3159,7 @@ index 1bff9b058894ea43275820bf5bd7d93490a774d5..4d461f898f9cf710ef904dfa5f42c67c
              k if k >= 100 => {
                  let (id,item)=actions.get((k-100) as usize)?;
                  if !item.enabled {return None;}
-@@ -1730,7 +1751,7 @@ mod menu_tests {
+@@ -1730,7 +1761,7 @@ mod menu_tests {
          let mut menu = TrayMenu::build(&snap).unwrap();
          menu.roomy(1.5).unwrap();
          unsafe {
@@ -3100,7 +3168,7 @@ index 1bff9b058894ea43275820bf5bd7d93490a774d5..4d461f898f9cf710ef904dfa5f42c67c
                  let mut item = MENUITEMINFOW {
                      cbSize: size_of::<MENUITEMINFOW>() as u32,
                      fMask: MIIM_BITMAP,
-@@ -1739,8 +1760,8 @@ mod menu_tests {
+@@ -1739,8 +1770,8 @@ mod menu_tests {
                  GetMenuItemInfoW(menu, i, true, &mut item).unwrap();
                  assert!(!item.hbmpItem.is_invalid());
              }
@@ -3111,7 +3179,7 @@ index 1bff9b058894ea43275820bf5bd7d93490a774d5..4d461f898f9cf710ef904dfa5f42c67c
              assert!(!sub.is_invalid());
              assert_eq!(GetMenuItemCount(sub), 4);
              for (pos, id) in [4,5,11,6].into_iter().enumerate() {
-@@ -1748,12 +1769,15 @@ mod menu_tests {
+@@ -1748,12 +1779,15 @@ mod menu_tests {
                  let flags = GetMenuState(sub, id, MF_BYCOMMAND);
                  assert_eq!(flags & MF_CHECKED.0 != 0, id == 5);
              }

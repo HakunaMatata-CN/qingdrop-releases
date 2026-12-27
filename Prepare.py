@@ -80,13 +80,14 @@ def require(ok, message):
 UI = {'rust/crates/nekodrop-gpui/src/'+name+'.rs' for name in ('desk','cast_send','cast_receive')}
 PROTOCOL = 'rust/crates/nekodrop-contracts/src/service_protocol.rs'
 BASES = {
+    'current': '1568720919816cc937c892ef412ea119bde37ee6',
     'modern': '318bbf87fe67c62182056ea6a33b21ea57680ff3',
     'shared': '318bbf87fe67c62182056ea6a33b21ea57680ff3',
     'legacy': 'd54b1dfea0e7acbc4490719e24fb7d47f2474c59',
 }
 def adapters():
     choices={}
-    for family in ('shared','modern','legacy','bridge'):
+    for family in ('shared','modern','legacy','bridge','current'):
         contents=(ROOT/(family+'.patch')).read_bytes().replace(b'\r\n',b'\n')
         for part in re.split(br'(?=^diff --git )',contents,flags=re.M):
             if not part:
