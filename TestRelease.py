@@ -61,7 +61,7 @@ class Publication(unittest.TestCase):
             patch.dict(os.environ, GH_TOKEN='test', GITHUB_REPOSITORY=R.OWNER,
                        GITHUB_SHA=HEAD, GITHUB_REF='refs/heads/main'),
             patch.object(P.subprocess, 'check_output', return_value=HEAD+'\n'),
-            patch.object(P, 'gh', self.gh), patch.object(R, 'api', self.api)]:
+            patch.object(P, 'write', self.write), patch.object(P.time, 'sleep'), patch.object(R, 'api', self.api)]:
             mock.start()
             self.addCleanup(mock.stop)
 
@@ -87,35 +87,44 @@ class Publication(unittest.TestCase):
             return {'object':dict(type='commit',sha=self.refs[path])}
         if path.startswith(R.UPSTREAM+'/git/ref/tags/'):
             return {'object':dict(type='commit',sha=self.sha)}
+        if path == R.OWNER+'/releases/12':
+            return self.local[0]
         if path.startswith(R.OWNER+'/releases?'):
             return self.local
         if path.startswith(R.UPSTREAM+'/releases?'):
             return self.upstream
         raise AssertionError(path)
 
-    def gh(self, action, tag, *args):
-        self.calls.append(action)
-        self.assertNotIn('--clobber',args)
-        if action == 'create':
-            self.assertIn('--draft',args)
-            row = release('3.7.2','--prerelease=true' in args,True)
-            row.update(id=12,assets=[],target_commitish=HEAD,body=args[args.index('--notes')+1])
+    def write(self, method, suffix, data):
+        if method == 'POST' and suffix == '':
+            self.calls.append('create')
+            self.assertTrue(data['draft'])
+            row = dict(data, id=12, assets=[], published_at=None, author={'login':'github-actions[bot]'})
             self.local.append(row)
-        elif action == 'upload':
-            self.assertTrue(self.local[0]['draft'])
-            for name in args:
-                p = Path(name)
-                self.local[0]['assets'].append(dict(name=p.name,size=p.stat().st_size,
-                                    state='uploaded',digest='sha256:'+P.digest(p)))
-        elif action == 'edit':
-            row = self.local[0]
-            self.assertEqual(len(row['assets']),4)
-            row['draft'] = False
-            row['prerelease'] = '--prerelease=true' in args
-            self.assertIn('--latest='+('false' if row['prerelease'] else 'true'),args)
-            self.refs[R.OWNER+'/git/ref/tags/'+tag] = HEAD
+            return row
+        row = self.local[0]
+        if method == 'POST':
+            self.assertEqual(suffix, '/12/assets?name='+data.name)
+            self.assertTrue(row['draft'])
+            self.assertNotIn(data.name, [a['name'] for a in row['assets']])
+            if not self.calls or self.calls[-1] != 'upload':
+                self.calls.append('upload')
+            item = dict(name=data.name, size=data.stat().st_size, state='uploaded',
+                        digest='sha256:'+P.digest(data))
+            row['assets'].append(item)
+            return item
+        self.assertEqual((method, suffix), ('PATCH','/12'))
+        if data['draft']:
+            self.assertEqual(row['assets'], [])
+            self.calls.append('resume')
         else:
-            raise AssertionError(action)
+            self.calls.append('edit')
+            self.assertEqual(len(row['assets']), 4)
+            self.assertEqual(data['make_latest'], 'false' if data['prerelease'] else 'true')
+            self.refs[R.OWNER+'/git/ref/tags/'+data['tag_name']] = HEAD
+            row['published_at'] = '2026-12-27'
+        row.update(data)
+        return row
 
     def run_release(self, channel='true'):
         P.publish('3.7.2', SHA, channel)
@@ -148,10 +157,11 @@ class Publication(unittest.TestCase):
 
     def test_late_channel_change_stays_draft(self):
         def changed(action, tag, *args):
-            self.gh(action, tag, *args)
-            if action == 'upload':
+            reply = self.write(action, tag, *args)
+            if '/assets?' in tag:
                 self.upstream[0]['prerelease'] = False
-        with patch.object(P, 'gh', changed):
+            return reply
+        with patch.object(P, 'write', changed):
             self.assertRaises(ValueError, self.run_release)
         self.assertTrue(self.local[0]['draft'])
         self.assertEqual(self.calls,['create','upload'])
@@ -192,14 +202,38 @@ class Publication(unittest.TestCase):
         self.assertEqual(self.calls,[])
 
     def test_missing_remote_file_never_public(self):
-        def incomplete(action, tag, *args):
-            self.gh(action, tag, *args)
-            if action=='upload':
+        def incomplete(method, suffix, data):
+            result = self.write(method, suffix, data)
+            if '/assets?name=resolved.json' in suffix:
                 self.local[0]['assets'].pop()
-        with patch.object(P,'gh',incomplete):
-            self.assertRaises(ValueError,self.run_release)
-        self.assertEqual(self.calls,['create','upload'])
+            return result
+        with patch.object(P, 'write', incomplete):
+            self.assertRaises(ValueError, self.run_release)
         self.assertTrue(self.local[0]['draft'])
+        self.assertEqual(self.calls,['create','upload'])
+
+    def test_release_list_lags_behind_direct_reads(self):
+        def lag(path):
+            if path.startswith(R.OWNER+'/releases?'): return []
+            return self.api(path)
+        with patch.object(R, 'api', lag):
+            self.run_release()
+        self.assertEqual(self.calls,['create','upload','edit'])
+
+    def test_resume_empty_bot_draft_and_protect_unrelated_releases(self):
+        prior = 'e'*40
+        self.local.append(dict(id=12, draft=True, prerelease=True, name='轻传 QingDrop v3.7.2 · 预发布版',
+                tag_name='v3.7.2', target_commitish=prior, assets=[], author={'login':'other'},
+                body=P.notes(self.upstream[0], SHA, prior, {self.exe.name:'d'*64})))
+        self.assertRaises(ValueError, self.run_release)
+        self.local[0]['author']['login'] = 'github-actions[bot]'
+        old = self.local[0]['body']
+        self.local[0]['body'] += 'manual edit'
+        self.assertRaises(ValueError, self.run_release)
+        self.local[0]['body'] = old
+        self.run_release()
+        self.assertEqual(self.calls, ['resume','upload','edit'])
+        self.assertEqual(self.local[0]['target_commitish'], HEAD)
 
 if __name__ == '__main__':
     unittest.main()

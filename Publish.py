@@ -1,5 +1,7 @@
 """Publish tested QingDrop artifacts from a clean Ubuntu job. Never run build outputs."""
 import hashlib
+import http.client
+import time
 import json
 import os
 import re
@@ -89,8 +91,68 @@ def notes(row, sha, overlay, hashes):
 
 <!-- QingDrop upstream={sha} overlay={overlay} -->"""
 
-def gh(*args):
-    subprocess.run(['gh', 'release', *args, '--repo', R.OWNER], check=True)
+def write(method, suffix, data):
+    # Fixed hosts and repository. Never use redirects or a server-provided
+    # URL with the repository token. Upload by release ID, not by tag lookup.
+    upload = isinstance(data, Path)
+    host = 'uploads.github.com' if upload else 'api.github.com'
+    content = data.read_bytes() if upload else json.dumps(data).encode()
+    conn = http.client.HTTPSConnection(host, timeout=180)
+    try:
+        conn.request(method, f'/repos/{R.OWNER}/releases{suffix}', body=content, headers={
+            'Authorization':'Bearer '+os.environ['GH_TOKEN'], 'User-Agent':'QingDrop-Windows',
+            'Accept':'application/vnd.github+json',
+            'Content-Type':'application/octet-stream' if upload else 'application/json'})
+        response = conn.getresponse()
+        data = json.loads(response.read())
+        require(response.status == (201 if method == 'POST' else 200),
+                f'GitHub {method} {suffix} returned {response.status}: ' + str(data.get('message',''))[:160])
+        return data
+    finally:
+        conn.close()
+
+def identity(obj):
+    rid = obj.get('id')
+    require(type(rid) is int and rid > 0, 'Missing numeric release ID')
+    return rid
+
+def clean(text):
+    return (text or '').strip().replace('\r\n','\n')
+
+def verify_draft(obj, meta):
+    require(obj.get('draft') is True and obj.get('tag_name') == meta['tag_name']
+            and obj.get('prerelease') is meta['prerelease'] and obj.get('name') == meta['name'],
+            'Unexpected draft tag, channel or title')
+    require(obj.get('target_commitish') == meta['target_commitish'], 'Unexpected draft commit')
+    require(clean(obj.get('body')) == clean(meta['body']), 'Unexpected draft notes')
+
+def complete_draft(rid, meta, hashes):
+    # GitHub's list endpoint can still show an earlier snapshot after a write.
+    for delay in (0, 1, 2, 4, 8, 12):
+        if delay:
+            time.sleep(delay)
+        try:
+            obj = R.api(f'{R.OWNER}/releases/{rid}')
+        except HTTPError as exc:
+            if exc.code == 404: continue
+            raise
+        require(identity(obj) == rid and obj.get('draft') is True, 'Draft changed during upload')
+        if len(obj['assets']) != len(hashes) or not all(a.get('digest') for a in obj['assets']):
+            continue
+        verify_draft(obj, meta)
+        require(remote_assets(obj) == hashes, 'Attachment verification failed')
+        return
+    raise ValueError('Missing or incomplete draft attachments')
+
+def finish(rid, meta, hashes):
+    payload = dict(meta, draft=False, make_latest='false' if meta['prerelease'] else 'true')
+    published = write('PATCH', f'/{rid}', payload)
+    require(identity(published) == rid and published['draft'] is False and
+            published['tag_name'] == meta['tag_name'] and
+            published['prerelease'] is meta['prerelease'] and remote_assets(published) == hashes,
+            'Unexpected final release response')
+    check_tag(meta['tag_name'], meta['target_commitish'], required=True)
+    print('Published', meta['tag_name'], rid, 'preview:', meta['prerelease'])
 
 def find(rows, tag):
     matches = [row for row in rows if row['tag_name'] == tag]
@@ -154,31 +216,48 @@ def publish(version, sha, channel):
                 and marker[1] == sha and set(old) == set(hashes)
                 and body.startswith('SHA-256: ' + old[files[0].name]), 'Unsafe preview promotion')
         check_tag(tag, marker[2], required=True)
-        gh('edit', tag, '--title', title, '--prerelease=false', '--latest=true',
-           '--notes', notes(row, sha, marker[2], old))
+        finish(identity(existing), dict(tag_name=tag, target_commitish=marker[2],
+               name=title, prerelease=False, body=notes(row, sha, marker[2], old)), old)
         return
     check_tag(tag, overlay)
-    body = notes(row, sha, overlay, hashes)
+    meta = dict(tag_name=tag, target_commitish=overlay, draft=True, name=title,
+                prerelease=preview, body=notes(row, sha, overlay, hashes))
     if not existing:
-        gh('create', tag, '--target', overlay, '--draft', '--title', title,
-           '--prerelease='+channel, '--notes', body)
-        existing = find(R.releases(R.OWNER), tag)
-    require(existing and existing['draft'] and existing['target_commitish'] == overlay
-            and existing['body'].strip().replace('\r\n', '\n') == body,
-            'Refusing to replace an unrelated draft')
+        existing = write('POST', '', meta)
+    elif not existing['assets'] and (existing['target_commitish'] != overlay
+                                      or clean(existing['body']) != clean(meta['body'])):
+        # A prior run may have stopped between creation and its first upload.
+        # Only our empty bot draft with the exact expected prior text can resume.
+        target = existing['target_commitish']
+        old = clean(existing['body'])
+        prefix = re.match(r'SHA-256: ([a-f0-9]{64})\n', old)
+        require(R.SHA.fullmatch(target) and prefix and
+                existing.get('author',{}).get('login') == 'github-actions[bot]',
+                'Unrelated empty draft')
+        prior = dict(meta, target_commitish=target,
+                     body=notes(row, sha, target, {files[0].name: prefix[1]}))
+        verify_draft(existing, prior)
+        rid = identity(existing)
+        current = R.api(f'{R.OWNER}/releases/{rid}')
+        verify_draft(current, prior)
+        require(not current['assets'] and identity(current) == rid, 'Draft already in use')
+        existing = write('PATCH', f'/{rid}', meta)
+        require(identity(existing) == rid, 'Wrong draft updated')
+    verify_draft(existing, meta)
+    rid = identity(existing)
     uploaded = remote_assets(existing)
     require(all(hashes.get(k) == h for k, h in uploaded.items()), 'Conflicting draft attachment')
-    missing = [str(p) for p in files if p.name not in uploaded]
-    if missing:
-        gh('upload', tag, *missing)
-    # Recheck both channels immediately before making the release public.
-    fresh, draft = validate(version, sha, preview, overlay)
-    require(fresh and draft and draft['draft'] and draft['id'] == existing['id']
-            and draft['target_commitish'] == overlay and remote_assets(draft) == hashes,
-            'Draft changed or upload incomplete')
+    for f in files:
+        if f.name not in uploaded:
+            entry = write('POST', f'/{rid}/assets?name={f.name}', f)
+            require(entry.get('name') == f.name and entry.get('size') == f.stat().st_size
+                    and entry.get('state') == 'uploaded', 'Unexpected upload response')
+    complete_draft(rid, meta, hashes)
+    fresh, listed = validate(version, sha, preview, overlay)
+    require(fresh and (not listed or (listed['draft'] and identity(listed) == rid)),
+            'Release changed while uploading')
     check_tag(tag, overlay)
-    gh('edit', tag, '--draft=false', '--prerelease='+channel,
-       '--latest='+('false' if preview else 'true'), '--title', title, '--notes', body)
+    finish(rid, meta, hashes)
 
 if __name__ == '__main__':
     publish(*sys.argv[1:])

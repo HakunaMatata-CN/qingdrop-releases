@@ -346,7 +346,20 @@ impl Ui {
             else { names.join("  ·  ") };
         let label = if count == 0 { tr("添加协议", "Add protocols") }
             else if expanded { tr("收起", "Collapse") } else { tr("管理协议", "Manage") };
-        body = body.child(txt(118., y + 122., 252., summary.clone(), 12., SUB)
+        // Keep the full list in the tooltip and in Manage. The collapsed row
+        // must also fit long third-party names and the larger font setting.
+        let compact = if opted(&self.options, "Discoverable") && !names.is_empty()
+            && (names.len() > 2 || summary.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum::<usize>() > 23)
+        {
+            if L::code().starts_with("zh") {
+                format!("已开启 {} 种协议", names.len())
+            } else if names.len() == 1 {
+                "1 protocol enabled".to_owned()
+            } else {
+                format!("{} protocols enabled", names.len())
+            }
+        } else { summary.clone() };
+        body = body.child(txt(118., y + 122., 252., compact, 12., SUB)
             .id("receive-routes").tooltip(move |_, cx| cx.new(|_| plugin_views::BarTip(summary.clone())).into()))
             .child(click(btn(376., y + 105., 128., label, false), BASE+12, cx, move |s, w, cx| {
                 if count == 0 { s.navigate(desk::settings_slot("set.tab.plugins"), w, cx); }
