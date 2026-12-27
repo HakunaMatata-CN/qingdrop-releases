@@ -1366,6 +1366,56 @@ index 6a68e4dd1d356c5331fb2dfe255080e208bdbc2f..7c338d8bfb5c316e9a040339528793fc
 +if ($failures) { "QingDrop platform removal: $failures step(s) failed. See $Log"; exit 1 }
 +'QingDrop platform removed.'
  exit 0
+diff --git a/rust/crates/nekodrop-desktop/src/desktop/notifications.rs b/rust/crates/nekodrop-desktop/src/desktop/notifications.rs
+index 31f70a22da728bc53a20704f3e5c0c6f48a34d8e..3734f8365676e5e8879fb84aa5489602d5ab3938 100644
+--- a/rust/crates/nekodrop-desktop/src/desktop/notifications.rs
++++ b/rust/crates/nekodrop-desktop/src/desktop/notifications.rs
+@@ -1,3 +1,5 @@
++// QingDrop, modified 2026-12-27 for isolated Windows notification links. See GPUI.md.
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! Transfer notification policy. Keep activation IDs tied to the saved record,
+ //! never to a URL or file name supplied by the external protocol handler.
+@@ -55,7 +57,7 @@ pub(super) fn icon(protocol: &str, msg: &Value) -> Option<PathBuf> {
+         return None;
+     }
+     let path = PathBuf::from(msg["icon"].as_str()?);
+-    if path.parent()? != std::env::temp_dir().join("nekodrop-previews")
++    if path.parent()? != std::env::temp_dir().join("qingdrop-previews")
+         || !path.file_name()?.to_str()?.starts_with("ask-")
+         || path.is_symlink()
+         || path.metadata().ok()?.len() > preview::MAX_PREVIEW_BYTES as u64
+@@ -247,8 +249,8 @@ mod tests {
+             "%20%23.jpg",
+             "A &amp; B",
+             "b23.tv/example",
+-            "nekodrop:openurl?id=row",
+-            "nekodrop:copy?id=row",
++            "qingdrop:openurl?id=row",
++            "qingdrop:copy?id=row",
+         ] {
+             assert!(xml.contains(value), "{xml}");
+         }
+@@ -258,7 +260,7 @@ mod tests {
+             dir.path().into(),
+             LinkPreview::default(),
+         ));
+-        assert!(fallback.contains("https://b23.tv/example") && fallback.contains("openurl?id=row"));
++        assert!(fallback.contains("https://b23.tv/example") && fallback.contains("qingdrop:openurl?id=row"));
+         std::fs::write(&path, "[InternetShortcut]\nURL=file:///C:/secret").unwrap();
+         assert!(link(&msg, &row.paths, true).is_empty());
+     }
+@@ -285,8 +287,8 @@ mod tests {
+             build_toast_xml(&payload(&row, "offer".into(), dir.path().into(), preview));
+         assert!(
+             xml.contains("placement=\"hero\"")
+-                && xml.contains("copy?id=row")
+-                && xml.contains("folder?path=")
++                && xml.contains("qingdrop:copy?id=row")
++                && xml.contains("qingdrop:folder?path=")
+         );
+         assert!(!xml.contains("openurl"));
+         row.paths.pop();
 diff --git a/rust/crates/nekodrop-flclash-link/src/win_lifecycle.rs b/rust/crates/nekodrop-flclash-link/src/win_lifecycle.rs
 index e997b198e9de5a68e6a16d921f7dae94b579bc54..d8cabea7c7918135ed70744a29f71f8a4c946ccb 100644
 --- a/rust/crates/nekodrop-flclash-link/src/win_lifecycle.rs

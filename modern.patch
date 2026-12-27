@@ -1406,6 +1406,67 @@ index d448655e8f2904fe08a325523954cd5fc495aced..8f7f4ce12ee91af787fd25251e105980
  }
  
  pub const CONTROL_PIPE_NAME: &str = "nekodrop";
+diff --git a/rust/crates/nekodrop-desktop/src/desktop/notifications.rs b/rust/crates/nekodrop-desktop/src/desktop/notifications.rs
+index afc0d5d50129170d4fad44212ca259d6f71e3c8f..0504fc72bd887aa2cc7f77c160f19a70896b8c52 100644
+--- a/rust/crates/nekodrop-desktop/src/desktop/notifications.rs
++++ b/rust/crates/nekodrop-desktop/src/desktop/notifications.rs
+@@ -1,3 +1,5 @@
++// QingDrop, modified 2026-12-27 for isolated Windows notification links. See GPUI.md.
++// QingDrop: modified 2026-12-27 for separate Windows paths and startup. See GPUI.md.
+ // SPDX-License-Identifier: GPL-2.0-only
+ //! Transfer notification policy. Keep activation IDs tied to the saved record,
+ //! never to a URL or file name supplied by the external protocol handler.
+@@ -55,7 +57,7 @@ pub(super) fn icon(protocol: &str, msg: &Value) -> Option<PathBuf> {
+         return None;
+     }
+     let path = PathBuf::from(msg["icon"].as_str()?);
+-    if path.parent()? != std::env::temp_dir().join("nekodrop-previews")
++    if path.parent()? != std::env::temp_dir().join("qingdrop-previews")
+         || !path.file_name()?.to_str()?.starts_with("ask-")
+         || path.is_symlink()
+         || path.metadata().ok()?.len() > preview::MAX_PREVIEW_BYTES as u64
+@@ -247,8 +249,8 @@ mod tests {
+             "%20%23.jpg",
+             "A &amp; B",
+             "b23.tv/example",
+-            "nekodrop:openurl?id=row",
+-            "nekodrop:copy?id=row",
++            "qingdrop:openurl?id=row",
++            "qingdrop:copy?id=row",
+         ] {
+             assert!(xml.contains(value), "{xml}");
+         }
+@@ -258,7 +260,7 @@ mod tests {
+             dir.path().into(),
+             LinkPreview::default(),
+         ));
+-        assert!(fallback.contains("https://b23.tv/example") && fallback.contains("openurl?id=row"));
++        assert!(fallback.contains("https://b23.tv/example") && fallback.contains("qingdrop:openurl?id=row"));
+         std::fs::write(&path, "[InternetShortcut]\nURL=file:///C:/secret").unwrap();
+         assert!(link(&msg, &row.paths, true).is_empty());
+     }
+@@ -285,8 +287,8 @@ mod tests {
+             build_toast_xml(&payload(&row, "offer".into(), dir.path().into(), preview));
+         assert!(
+             xml.contains("placement=\"hero\"")
+-                && xml.contains("copy?id=row")
+-                && xml.contains("folder?path=")
++                && xml.contains("qingdrop:copy?id=row")
++                && xml.contains("qingdrop:folder?path=")
+         );
+         assert!(!xml.contains("openurl"));
+         row.paths.pop();
+@@ -436,7 +438,8 @@ fn assert_received_shortcut_sort_preserves_link_and_history_path(
+         let (xml, _, _) = nekodrop_win_shell::toast::build_toast_xml(&payload(
+             item, "offer".into(), folder, LinkPreview::default(),
+         ));
+-        assert!(xml.contains("nekodrop:openurl"));
+-        assert!(xml.contains("nekodrop:copy"));
++        assert!(!xml.contains("nekodrop:"));
++        assert!(xml.contains("qingdrop:openurl"));
++        assert!(xml.contains("qingdrop:copy"));
+     }
+ }
 diff --git a/rust/crates/nekodrop-flclash-link/src/win_lifecycle.rs b/rust/crates/nekodrop-flclash-link/src/win_lifecycle.rs
 index bcd901cafbabc664afdc40f975da4e1909f204aa..5f552967229f1fb3a841b530f611de8f3ba9a22e 100644
 --- a/rust/crates/nekodrop-flclash-link/src/win_lifecycle.rs

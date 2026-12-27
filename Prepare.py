@@ -43,6 +43,7 @@ TARGETS = {
     'rust/crates/nekodrop-gpui/src/live.rs',
     'rust/crates/nekodrop-gpui/src/live/mcp.rs',
     'rust/crates/nekodrop-gpui/src/main.rs',
+    'rust/crates/nekodrop-gpui/src/material.rs',
     'rust/crates/nekodrop-gpui/src/navigation.rs',
     'rust/crates/nekodrop-gpui/src/pages.rs',
     'rust/crates/nekodrop-gpui/src/placement.rs',
