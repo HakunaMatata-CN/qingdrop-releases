@@ -148,8 +148,7 @@ try {
     # Independent debug workspace tests include the English string export,
     # all embedded translations, theme rendering helpers and updater checks.
     if (!$ci) {
-        cargo.exe test --manifest-path rust/Cargo.toml --locked --workspace
-        Assert-BuildExit 'Rust workspace tests'
+        & "$PSScriptRoot/Test.ps1" -RustOnly
     }
 
     New-Item -ItemType Directory -Path $out -Force | Out-Null
