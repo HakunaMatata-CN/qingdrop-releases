@@ -73,6 +73,16 @@ function Save-DemoFrame([Diagnostics.Process]$Process, [string]$Destination) {
             finally { $surface.ReleaseHdc($dc) }
         } finally { $surface.Dispose() }
         if (!$drawn -or $Process.HasExited) { return $false }
+        # PrintWindow can return just the lower tiles of a DirectComposition
+        # frame. Defer the image when any edge band is still uniformly black.
+        foreach ($row in @(15, [int]($size[1] / 2), ($size[1] - 16))) {
+            $visible = 0
+            for ($col = 16; $col -lt $size[0] - 16; $col += 16) {
+                $pixel = $bitmap.GetPixel($col, $row)
+                if ($pixel.R + $pixel.G + $pixel.B -gt 24) { $visible++ }
+            }
+            if ($visible -lt 5) { return $false }
+        }
         # Ignore the caption and outer frame. Require a populated body rather
         # than a blank GPU surface with a thin border or title.
         $colors = [Collections.Generic.HashSet[int]]::new()
