@@ -1,0 +1,242 @@
+name: Build and verify one Windows release
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      sha:
+        required: true
+        type: string
+      preview:
+        required: true
+        type: boolean
+      test_only:
+        required: true
+        type: boolean
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+  PYTHONUTF8: '1'
+  UPSTREAM_SHA: ${{ inputs.sha }}
+  VERSION: ${{ inputs.version }}
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: zheznanohana/nekodrop
+          ref: ${{ inputs.sha }}
+          path: U
+          persist-credentials: false
+      - run: python Prepare.py Test $env:VERSION $env:UPSTREAM_SHA
+      - run: choco install innosetup --no-progress -y
+      - run: ./DesktopCheck.ps1
+      - run: ./TestUnlock.ps1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: U/ui/package-lock.json
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: U/rust
+          shared-key: qingdrop-tests
+          cache-bin: 'false'
+          cache-on-failure: true
+      - run: ./Test.ps1
+  client:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: zheznanohana/nekodrop
+          ref: ${{ inputs.sha }}
+          path: U
+          persist-credentials: false
+      - run: python Prepare.py Test $env:VERSION $env:UPSTREAM_SHA
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: U/rust
+          shared-key: qingdrop-client
+          cache-bin: 'false'
+          cache-on-failure: true
+      - run: ./scripts/build-rust-client.ps1
+        working-directory: U
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'false'
+      - uses: actions/upload-artifact@v4
+        id: upload
+        with:
+          name: client-${{ inputs.version }}-${{ github.run_attempt }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            U/rust/target/release/nekodrop-gpui.exe
+            U/rust/target/release/nekodrop-mcp.exe
+            U/rust/target/release/nekodrop-engine.exe
+            U/rust/target/release/nekodrop-plugin-host.exe
+            U/rust/target/release/nekodrop-huaweishare.exe
+            U/rust/target/release/nekodrop-flclash-shim.exe
+  helpers:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          repository: zheznanohana/nekodrop
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - run: rustup target add i686-pc-windows-msvc
+      - run: |
+          ./scripts/fetch-deps.ps1 -WirDropOnly
+          ./scripts/build-appleid.ps1 -Phase Prepare -Stage build/ci-apple
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: |
+            third_party/WirDrop
+            build/appleid-plus/crates/appleid
+            build/appleid-plus/crates/appleid-anisette
+          shared-key: qingdrop-apple
+          cache-bin: 'false'
+      - run: ./scripts/build-appleid.ps1 -Phase Compile -Stage build/ci-apple
+      - uses: actions/upload-artifact@v4
+        id: upload
+        with:
+          name: helpers-${{ inputs.version }}-${{ github.run_attempt }}
+          retention-days: 1
+          if-no-files-found: error
+          path: build/ci-apple/
+  radios:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          repository: zheznanohana/nekodrop
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - if: hashFiles('scripts/build-radios.ps1') != ''
+        run: |
+          ./scripts/fetch-deps.ps1
+          ./scripts/build-radios.ps1
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('scripts/build-radios.ps1') != ''
+        id: upload
+        with:
+          name: radios-${{ inputs.version }}-${{ github.run_attempt }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            build/*radio/winawdl_radio.exe
+            build/*radio/nekodrop-radio-*.exe
+            build/*radio/firmware/LICEN*
+            third_party/winawdl/build/awdl/awdld.exe
+  package:
+    needs: [verify, client, helpers, radios]
+    runs-on: windows-2025
+    timeout-minutes: 60
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: zheznanohana/nekodrop
+          ref: ${{ inputs.sha }}
+          path: U
+          persist-credentials: false
+      - run: python Prepare.py Build $env:VERSION $env:UPSTREAM_SHA
+      - run: choco install innosetup --no-progress -y
+      - run: ./scripts/fetch-deps.ps1
+        working-directory: U
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.client.outputs.artifact }}
+          merge-multiple: true
+          path: U/build/ci-client
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.helpers.outputs.artifact }}
+          merge-multiple: true
+          path: U/build/ci-apple
+      - uses: actions/download-artifact@v4
+        if: needs.radios.outputs.artifact != ''
+        with:
+          artifact-ids: ${{ needs.radios.outputs.artifact }}
+          merge-multiple: true
+          path: U
+      - run: ./Build.ps1
+      - if: inputs.test_only
+        run: ./Seal.ps1
+      - if: inputs.test_only
+        uses: actions/upload-artifact@v4
+        with:
+          name: QingDrop-Build-${{ inputs.version }}-locked
+          path: sealed/
+          compression-level: 0
+          retention-days: 30
+          if-no-files-found: error
+      - if: ${{ !inputs.test_only }}
+        run: ./Capture.ps1
+      - uses: actions/upload-artifact@v4
+        id: upload
+        if: ${{ !inputs.test_only }}
+        with:
+          name: package-${{ inputs.version }}-${{ github.run_attempt }}
+          path: |
+            out/*.exe
+            out/*.sha256
+            resolved.json
+            source.zip
+            previews/*.png
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+  publish:
+    needs: package
+    if: ${{ !inputs.test_only && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact }}
+          merge-multiple: true
+          path: verified
+      - run: |
+          mv verified/out verified/resolved.json verified/source.zip .
+          python3 -I -c 'import sys,os; sys.path.insert(0,os.getcwd()); import Publish; Publish.publish(*sys.argv[1:])' "$VERSION" "$UPSTREAM_SHA" "$PREVIEW"
+        env:
+          PREVIEW: ${{ inputs.preview }}
+          GH_TOKEN: ${{ github.token }}

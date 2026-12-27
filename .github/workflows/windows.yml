@@ -1,19 +1,24 @@
-name: QingDrop Windows test
+name: QingDrop Windows
 on:
   schedule:
-    - cron: '17 * * * *'
+    - cron: '13,43 * * * *'
   workflow_dispatch:
+    inputs:
+      test_only:
+        description: '仅构建加密测试包，不公开发布'
+        type: boolean
+        default: false
   push:
     branches: [main]
-    paths: ['**.patch', '**.ps1', '**.py', '**.nekotheme', '**.png', '**.ico', '**.pem', '**.iss']
+    paths: ['.github/workflows/*.yml', '**.patch', '**.ps1', '**.py', '**.nekotheme', '**.png', '**.ico', '**.pem', '**.iss']
 permissions:
   contents: read
-  actions: read
 concurrency:
-  group: qingdrop-windows-test
+  group: qingdrop-windows-tracking
   cancel-in-progress: false
 jobs:
   resolve:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.releases.outputs.matrix }}
@@ -21,91 +26,27 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - if: hashFiles('TestRelease.py') != ''
+        run: python3 -m unittest -v TestRelease
       - id: releases
+        if: hashFiles('Publish.py') != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          TEST_ONLY: ${{ inputs.test_only && 'true' || 'false' }}
         run: python3 Resolve.py
-  test:
+  windows:
     needs: resolve
-    if: needs.resolve.outputs.matrix != '[]'
-    runs-on: windows-2025
-    timeout-minutes: 90
+    if: needs.resolve.outputs.matrix != '' && needs.resolve.outputs.matrix != '[]'
     strategy:
       fail-fast: false
       matrix:
         release: ${{ fromJSON(needs.resolve.outputs.matrix) }}
-    name: Test ${{ matrix.release.version }}
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - run: echo "${{ matrix.release.sha }}" > tracked.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: tracked-${{ matrix.release.version }}
-          path: tracked.txt
-          retention-days: 90
-          overwrite: true
-      - uses: actions/checkout@v4
-        with:
-          repository: zheznanohana/nekodrop
-          ref: ${{ matrix.release.sha }}
-          path: U
-          persist-credentials: false
-      - run: python Prepare.py Test ${{ matrix.release.version }} ${{ matrix.release.sha }}
-      - run: choco install innosetup --no-progress -y
-      - run: ./DesktopCheck.ps1
-      - run: ./TestUnlock.ps1
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          workspaces: U/rust
-          key: Test
-          cache-on-failure: true
-      - run: ./Test.ps1
-  package:
-    needs: [resolve, test]
-    runs-on: windows-2025
-    timeout-minutes: 150
-    strategy:
-      fail-fast: false
-      matrix:
-        release: ${{ fromJSON(needs.resolve.outputs.matrix) }}
-        task: [Build]
-    name: ${{ matrix.task }} ${{ matrix.release.version }}
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          repository: zheznanohana/nekodrop
-          ref: ${{ matrix.release.sha }}
-          path: U
-          persist-credentials: false
-      - run: python Prepare.py ${{ matrix.task }} ${{ matrix.release.version }} ${{ matrix.release.sha }}
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: rustup target add i686-pc-windows-msvc
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-        with:
-          workspaces: U/rust
-          key: ${{ matrix.task }}
-          cache-on-failure: true
-      - run: choco install innosetup --no-progress -y
-      - run: ./${{ matrix.task }}.ps1
-      - run: ./Seal.ps1
-      - uses: actions/upload-artifact@v4
-        with:
-          name: QingDrop-${{ matrix.task }}-${{ matrix.release.version }}-locked
-          path: |
-            sealed/*.zip.cms
-            sealed/*.zip.sha256
-          compression-level: 0
-          retention-days: 30
-          if-no-files-found: error
+    name: Windows ${{ matrix.release.version }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/series.yml
+    with:
+      version: ${{ matrix.release.version }}
+      sha: ${{ matrix.release.sha }}
+      preview: ${{ matrix.release.preview }}
+      test_only: ${{ inputs.test_only || false }}
