@@ -7960,7 +7960,7 @@ index 4ebfbb5bd8fd6eb9d2a5a4559aa14491be28c916..a9ad83827c847897709b6a5e44f30801
              let p = Palette::with_material(&find(""), system, true);
              assert_eq!(p.style.mode, super::material::Mode::Solid);
 diff --git a/rust/crates/nekodrop-gpui/src/wireless.rs b/rust/crates/nekodrop-gpui/src/wireless.rs
-index b41c565d742741b4b722d5ce4f6c97e361b9d10c..73da038ad2a11e33011e7515318579613e5a1d53 100644
+index d3a39998f36e6ca7f3a2ae89a6cd7a26ca91ff7b..0e5870f2d15f950b35f7c263231737d97800f620 100644
 --- a/rust/crates/nekodrop-gpui/src/wireless.rs
 +++ b/rust/crates/nekodrop-gpui/src/wireless.rs
 @@ -1,5 +1,5 @@
@@ -8380,7 +8380,7 @@ index b41c565d742741b4b722d5ce4f6c97e361b9d10c..73da038ad2a11e33011e751531857961
                  935,
                  cx,
                  |s, _, cx| {
-@@ -673,73 +661,50 @@ fn localize_wifi_error(raw: &str) -> String
+@@ -684,40 +672,32 @@ fn localize_wifi_error(raw: &str) -> String {
                  },
              ))
              .child(if !scan && wifi["radio"] == "on" {
@@ -8424,12 +8424,6 @@ index b41c565d742741b4b722d5ce4f6c97e361b9d10c..73da038ad2a11e33011e751531857961
 -                                }
 -                            })),
 -                    )
--                    .child(click(
--                        button(446., 68., 60., 32., L::t("wifi.connect"), true),
--                        936,
--                        cx,
--                        |s, _, cx| s.submit_wifi(true, cx),
--                    )),
 +                forms::sheet(y, 146.)
 +                    .child(strong(txt(PAD, 25., INNER, format!("{} / {}", L::t("wifi.ssid"), L::t("wifi.password")), 13., INK)))
 +                    .child(at(PAD, 45., INNER, BTN).child(fields[1].clone()))
@@ -8440,8 +8434,13 @@ index b41c565d742741b4b722d5ce4f6c97e361b9d10c..73da038ad2a11e33011e751531857961
 +                                s.submit_wifi(true, cx)
 +                            }
 +                        })))
-+                    .child(click(button(connect_x, 91., connect_w, BTN, connect_label.clone(), true),
-+                        936, cx, |s, _, cx| s.submit_wifi(true, cx))),
+                     .child(click(
+-                        button(446., 68., 60., 32., L::t("wifi.connect"), true),
++                        button(connect_x, 91., connect_w, BTN, connect_label.clone(), true),
+                         936,
+                         cx,
+                         |s, _, cx| s.submit_wifi(true, cx),
+@@ -725,32 +705,21 @@ fn localize_wifi_error(raw: &str) -> String {
              );
 -            y += 125.;
 +            y += 146. + GAP;
@@ -8483,22 +8482,29 @@ index b41c565d742741b4b722d5ce4f6c97e361b9d10c..73da038ad2a11e33011e751531857961
 -                _ => "\u{e872}",
 -            };
  
-@@ -747,51 +712,36 @@ fn localize_wifi_error(raw: &str) -> String
+@@ -768,2 +737,5 @@ fn localize_wifi_error(raw: &str) -> String {
              let open = matches!(sec, "open" | "owe");
++            let current = n["connected"] == true;
++            let height = if expanded { 170. } else { 76. };
++            let title_w = connect_x - 78.;
              let saved = n["saved"] == true;
--            let mut row = panel(
+@@ -770,11 +742,6 @@ fn localize_wifi_error(raw: &str) -> String {
+             let mut row = panel(
 -                16.,
 -                y,
 -                520.,
 -                if expanded { 136. } else { 58. },
 -                6.,
 -                if n["connected"] == true { TINT } else { CARD },
--            )
++                EDGE_X, y, CARD_W, height, 13., if current { TINT } else { CARD },
+             )
 -            .child(icon(20., 28., bars, 15., SUB))
--            .child(
--                at(37., 9., 400., 22.)
--                    .flex()
--                    .items_center()
++            .child(signal(34., 38., Some(dbm), if current { TEAL } else { SUB }))
+             .child(
+                 at(37., 9., 400., 22.)
+@@ -781,32 +748,26 @@ fn localize_wifi_error(raw: &str) -> String {
+                     .flex()
+                     .items_center()
 -                    .gap(px(5.))
 -                    .child(
 -                        label(name.clone(), 13., INK)
@@ -8506,10 +8512,21 @@ index b41c565d742741b4b722d5ce4f6c97e361b9d10c..73da038ad2a11e33011e751531857961
 -                            .overflow_hidden()
 -                            .font_weight(FontWeight::MEDIUM),
 -                    )
--                    .when(!open, |v| {
++                    // Keep upstream's SSID group and screen-reader label when present.
++                    .left(px(60.)).top(px(14.)).w(px(title_w)).h(px(24.))
++                    .gap(px(8.)).overflow_hidden()
++                    .child(label(name.clone(), 14., INK).min_w_0().truncate()
++                        .font_weight(FontWeight::SEMIBOLD)
++                        .id(("wifi-peer-name", i)).tooltip({
++                            let title = name.clone();
++                            move |_, cx| cx.new(|_| plugin_views::BarTip(title.clone())).into()
++                        }))
+                     .when(!open, |v| {
 -                        v.child(label("\u{e72e}", 10., SUB).font_family(icon_face()))
--                    })
--                    .when(saved, |v| {
++                        v.child(div().relative().size(px(15.)).flex_shrink_0()
++                            .child(desk::glyph("lock", 0., 0., 15., SUB)))
+                     })
+                     .when(saved, |v| {
 -                        v.child(
 -                            label(L::t("wifi.savedTag"), 10., TEAL)
 -                                .bg(rgb(CARD))
@@ -8517,7 +8534,11 @@ index b41c565d742741b4b722d5ce4f6c97e361b9d10c..73da038ad2a11e33011e751531857961
 -                                .px(px(6.)),
 -                        )
 -                    }),
--            )
++                        v.child(label(L::t("wifi.savedTag"), 11., TEAL)
++                            .bg(rgb(if current { CARD } else { TINT }))
++                            .shape(Part::Chip, 7.).px(px(7.)).flex_shrink_0())
++                    })
+             )
 -            .child(txt(
 -                37.,
 -                37.,
@@ -8528,35 +8549,12 @@ index b41c565d742741b4b722d5ce4f6c97e361b9d10c..73da038ad2a11e33011e751531857961
 -            ));
 -            if n["connected"] == true {
 -                row = row.child(strong(txt(460., 29., 49., L::t("wifi.connected"), 12., TEAL)))
-+            let current = n["connected"] == true;
-+            let height = if expanded { 170. } else { 76. };
-+            let title_w = connect_x - 78.;
-+            let mut row = panel(EDGE_X, y, CARD_W, height, 13., if current { TINT } else { CARD })
-+                .child(signal(34., 38., Some(dbm), if current { TEAL } else { SUB }))
-+                .child(
-+                    at(60., 14., title_w, 24.)
-+                        .flex().items_center().gap(px(8.)).overflow_hidden()
-+                        .child(label(name.clone(), 14., INK).min_w_0().truncate()
-+                            .font_weight(FontWeight::SEMIBOLD))
-+                        .when(!open, |v| {
-+                            v.child(div().relative().size(px(15.)).flex_shrink_0()
-+                                .child(desk::glyph("lock", 0., 0., 15., SUB)))
-+                        })
-+                        .when(saved, |v| {
-+                            v.child(label(L::t("wifi.savedTag"), 11., TEAL)
-+                                .bg(rgb(if current { CARD } else { TINT }))
-+                                .shape(Part::Chip, 7.).px(px(7.)).flex_shrink_0())
-+                        })
-+                        .id(("wifi-peer-name",i)).tooltip({
-+                            let title = name.clone();
-+                            move |_, cx| cx.new(|_| plugin_views::BarTip(title.clone())).into()
-+                        })
-+                )
-+                .child(txt(60., 50., title_w, format!("{} · {dbm} dBm", security(sec)), 12., SUB));
++            .child(txt(60., 50., title_w, format!("{} · {dbm} dBm", security(sec)), 12., SUB));
 +            if current {
 +                row = row.child(strong(center(connect_x + connect_w / 2., 38., connect_w,
 +                    current_label.clone(), 13., TEAL)))
              } else {
+@@ -813,6 +774,5 @@ fn localize_wifi_error(raw: &str) -> String {
                  row = row.child(click(
 -                    button(454., 13., 54., 30., L::t("wifi.connect"), false),
 -                    10000 + i,
@@ -8565,8 +8563,7 @@ index b41c565d742741b4b722d5ce4f6c97e361b9d10c..73da038ad2a11e33011e751531857961
 +                    10000 + i, cx,
                      move |s, _, cx| {
                          s.wlan.error.clear();
-@@ -806,43 +755,31 @@ fn localize_wifi_error(raw: &str) -> String {
-                 ));
+@@ -836,16 +796,14 @@ fn localize_wifi_error(raw: &str) -> String {
                  if expanded {
                      row = row
 -                        .child(
@@ -8578,19 +8575,6 @@ index b41c565d742741b4b722d5ce4f6c97e361b9d10c..73da038ad2a11e33011e751531857961
 -                                    }
 -                                })),
 -                        )
--                        .child(click(
--                            button(454., 59., 52., 32., L::t("wifi.connect"), true),
--                            16000 + i,
--                            cx,
--                            |s, _, cx| s.submit_wifi(false, cx),
--                        ))
--                        .child(accessibility::toggle(click(
--                            pages::toggle(12., 99., self.wlan.auto,self.still),
--                            18000 + i,
--                            cx,
--                            |s, _, _| s.wlan.auto = !s.wlan.auto,
--                        ), L::t("wifi.autoConnect"), self.wlan.auto))
--                        .child(txt(57., 109., 150., L::t("wifi.autoConnect"), 12., SUB));
 +                        .child(at(PAD, 77., connect_x - PAD - GAP, BTN)
 +                            .child(fields[0].clone())
 +                            .on_key_down(cx.listener(|s, e: &KeyDownEvent, _, cx| {
@@ -8598,10 +8582,21 @@ index b41c565d742741b4b722d5ce4f6c97e361b9d10c..73da038ad2a11e33011e751531857961
 +                                    s.submit_wifi(false, cx)
 +                                }
 +                            })))
-+                        .child(click(button(connect_x, 77., connect_w, BTN, connect_label.clone(), true),
-+                            16000 + i, cx, |s, _, cx| s.submit_wifi(false, cx)))
-+                        .child(accessibility::toggle(click(pages::toggle(PAD + 4., 128., self.wlan.auto, self.still),
-+                            18000 + i, cx, |s, _, _| s.wlan.auto = !s.wlan.auto), auto_label.clone(), self.wlan.auto))
+                         .child(click(
+-                            button(454., 59., 52., 32., L::t("wifi.connect"), true),
++                            button(connect_x, 77., connect_w, BTN, connect_label.clone(), true),
+                             16000 + i,
+                             cx,
+                             |s, _, cx| s.submit_wifi(false, cx),
+@@ -853,5 +811,5 @@ fn localize_wifi_error(raw: &str) -> String {
+                         .child(accessibility::toggle(click(
+-                            pages::toggle(12., 99., self.wlan.auto,self.still),
++                            pages::toggle(PAD + 4., 128., self.wlan.auto, self.still),
+                             18000 + i,
+                             cx,
+                             |s, _, _| s.wlan.auto = !s.wlan.auto,
+@@ -859,19 +817,17 @@ fn localize_wifi_error(raw: &str) -> String {
+-                        .child(txt(57., 109., 150., L::t("wifi.autoConnect"), 12., SUB));
 +                        .child(txt(PAD + 54., 138., 420., auto_label.clone(), 13., SUB));
                  }
              }
@@ -8629,9 +8624,7 @@ index b41c565d742741b4b722d5ce4f6c97e361b9d10c..73da038ad2a11e33011e751531857961
              for (i, n) in known.iter().enumerate() {
                  let name = n["ssid"].as_str().unwrap_or_default().to_owned();
                  let auto = n["auto"] != false;
-@@ -850,69 +787,44 @@ fn localize_wifi_error(raw: &str) -> String {
-                 let connect = name.clone();
-                 let current = connected && ssid == name;
+@@ -881,27 +837,12 @@ fn localize_wifi_error(raw: &str) -> String {
                  rows.push(
 -                    panel(
 -                        16.,
@@ -8668,12 +8661,7 @@ index b41c565d742741b4b722d5ce4f6c97e361b9d10c..73da038ad2a11e33011e751531857961
 +                        pages::toggle(layout.toggle + 4., 24., auto, self.still),
 +                        12000 + i, cx,
                          move |s, _, _| {
--                            s.dispatch(Action::Service(
--                                json!({"do":"wifi-auto","ssid":target,"on":!auto}),
--                            ))
-+                            s.dispatch(Action::Service(json!({"do":"wifi-auto","ssid":target,"on":!auto})))
-                         },
-                     ), L::t("wifi.autoConnect"), auto))
+@@ -913,10 +854,9 @@ fn localize_wifi_error(raw: &str) -> String {
                      .child(if current {
 -                        strong(txt(423., 22., 56., L::t("wifi.connected"), 11., TEAL))
 +                        strong(center(layout.join + layout.join_width / 2., 34., layout.join_width,
@@ -8688,7 +8676,7 @@ index b41c565d742741b4b722d5ce4f6c97e361b9d10c..73da038ad2a11e33011e751531857961
 +                            20000 + i, cx, move |s, _, _| {
                                  s.dispatch(Action::Service(join(&connect, "", None, true)))
                              },
-                         ))
+@@ -924,15 +864,13 @@ fn localize_wifi_error(raw: &str) -> String {
                      })
                      .child(click(
 -                        txt(480., 22., 37., L::t("wifi.forget"), 11., RED),
@@ -8698,17 +8686,15 @@ index b41c565d742741b4b722d5ce4f6c97e361b9d10c..73da038ad2a11e33011e751531857961
 +                        quiet(layout.forget, 34., layout.forget_width, forget.clone(), RED),
 +                        14000 + i, cx, move |_s, w, cx| {
                              let action = Action::Service(json!({"do":"wifi-forget","ssid":name}));
--                            confirm::open(
--                                cx,
--                                w,
--                                L::f("wifi.forgetName", &[&name]),
--                                L::t("wifi.forget"),
--                                move |s, _| s.dispatch(action),
--                            )
-+                            confirm::open(cx, w, L::f("wifi.forgetName", &[&name]), L::t("wifi.forget"),
-+                                move |s, _| s.dispatch(action))
+                             confirm::open(
+                                 cx,
+                                 w,
+                                 L::f("wifi.forgetName", &[&name]),
+                                 L::t("wifi.forget"),
+                                 move |s, _| s.dispatch(action),
+                             )
                          },
-                     )),
+@@ -940,8 +878,8 @@ fn localize_wifi_error(raw: &str) -> String {
                  );
 -                y += 56.;
 +                y += 68. + GAP;
@@ -8719,7 +8705,7 @@ index b41c565d742741b4b722d5ce4f6c97e361b9d10c..73da038ad2a11e33011e751531857961
      }
  }
  
-@@ -922,4 +834,22 @@ fn localize_wifi_error(raw: &str) -> String {
+@@ -951,4 +889,22 @@ fn localize_wifi_error(raw: &str) -> String {
  
 +    #[test]
 +    fn known_actions_do_not_share_a_hit_area() {

@@ -106,7 +106,7 @@ Source: "..\build\stage\uninstall.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\build\stage\setup-tap.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\build\stage\restore.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\build\stage\restore.cmd"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\build\stage\driver\*"; DestDir: "{app}\driver"; Flags: ignoreversion recursesubdirs
+Source: "..\build\stage\driver\*"; DestDir: "{app}\driver"; Flags: onlyifdoesntexist recursesubdirs
 Source: "..\build\stage\radio\*"; DestDir: "{app}\radio"; Flags: ignoreversion recursesubdirs
 Source: "..\build\stage\awdl\*"; DestDir: "{app}\awdl"; Flags: ignoreversion recursesubdirs
 #ifndef Fixture
@@ -173,7 +173,7 @@ const
   CompareKey = 'SOFTWARE\QingDropCompare';
 #endif
 var
-  Primary, Failed, Syncing, RepairIncomplete: Boolean;
+  Primary, Failed, Syncing, RepairIncomplete, ManualLaunch: Boolean;
   ServiceStage: String;
   Steps: array[0..3] of TNewStaticText;
   Rules: array[0..2] of TBitmapImage;
@@ -365,13 +365,15 @@ var Known: String;
 begin
   if WizardSilent then Exit;
   QingSteps(CurPageID);
-  if (CurPageID = wpFinished) and (Failed or RepairIncomplete) then begin
+  if (CurPageID = wpFinished) and (Failed or RepairIncomplete or ManualLaunch) then begin
     if Failed then begin
       WizardForm.FinishedHeadingLabel.Caption := '安装未完成';
       WizardForm.FinishedLabel.Caption := '请按刚才的提示处理后重新运行安装程序。';
-    end else begin
+    end else if RepairIncomplete then begin
       WizardForm.FinishedHeadingLabel.Caption := 'AirDrop 暂不可用';
-      WizardForm.FinishedLabel.Caption := '轻传已安装。可在「Wi-Fi」中检查服务。';
+      WizardForm.FinishedLabel.Caption := '轻传已安装。请从开始菜单打开轻传，在「Wi-Fi」中检查服务。';
+    end else begin
+      WizardForm.FinishedLabel.Caption := '请从开始菜单打开轻传，以便从资源管理器拖入文件。';
     end;
   end;
   if CurPageID = wpSelectDir then begin
@@ -703,8 +705,38 @@ end;
 
 function CanStart: Boolean;
 begin
-  Result := not Failed;
+  Result := (not Failed) and (not ManualLaunch);
 end;
+
+function SetupOption(const Flag: String): Boolean;
+var I: Integer;
+begin
+  Result := True;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), Flag) = 0 then Exit;
+  Result := False;
+end;
+
+function InstallerStartsClient: Boolean;
+begin
+  { Old GPUI helpers also restart the client, but only passed /SILENT
+    /NORESTART. Preserve /SHOWAPP and unattended /VERYSILENT installs. }
+  Result := WizardSilent and CanStart and (not SetupOption('/QDRELAUNCHBYCLIENT')) and
+    (SetupOption('/SHOWAPP') or (not SetupOption('/SILENT')) or (not SetupOption('/NORESTART')));
+end;
+
+#ifndef Fixture
+function StandardLauncher: Boolean;
+var Code: Integer;
+begin
+  { With an already elevated caller (including older updaters), even
+    runasoriginaluser would launch an administrator desktop process.
+    Probe the original caller's token, never Setup's elevated token. }
+  Result := ExecAsOriginalUser(ExpandConstant('{win}\System32\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -Command "$p = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()); if ($p.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { exit 1 }; exit 0"',
+    ExpandConstant('{win}'), SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+end;
+#endif
 
 function ClientArgs(Param: String): String;
 begin
@@ -749,6 +781,10 @@ begin
     ServiceProgress('配置 Wi-Fi 恢复任务', '')
   else if Pos('configure ', Line) = 1 then
     ServiceProgress('配置传输组件', '')
+  else if Line = 'QINGDROP:DRIVER-CHECK' then
+    ServiceProgress('检查网络驱动', '正在核对驱动版本、签名和系统中的驱动文件。')
+  else if Line = 'QINGDROP:DRIVER-READY' then
+    ServiceProgress('网络驱动已就绪', '已保留当前驱动。')
   else if Pos('sign the driver packages', Line) = 1 then
     ServiceProgress('签署网络驱动', '')
   else if Pos('add the driver packages to the store', Line) = 1 then
@@ -805,6 +841,10 @@ end;
 #else
 procedure CheckServiceProgress;
 begin
+  ServiceOutput('QINGDROP:DRIVER-CHECK', False, True);
+  if ServiceStage <> '检查网络驱动' then RaiseException('Missing driver check status');
+  ServiceOutput('QINGDROP:DRIVER-READY', False, False);
+  if ServiceStage <> '网络驱动已就绪' then RaiseException('Missing driver reuse status');
   ServiceOutput('  fetch Wi-Fi firmware matching this PC (SHA-256 verified)', False, True);
   ServiceOutput('unrecognized diagnostic line', False, False);
   if (ServiceStage <> '准备无线网卡固件') or (Pos('安装包', ServiceIssue) = 0) or
@@ -819,7 +859,7 @@ end;
 #endif
 
 procedure CurStepChanged(CurStep: TSetupStep);
-var Args, Watcher: String; Data: AnsiString; I, Code: Integer;
+var Args, Watcher: String; Data: AnsiString; Code: Integer;
 begin
   if CurStep <> ssPostInstall then Exit;
   if Primary then begin
@@ -871,15 +911,23 @@ begin
 #endif
     end;
   end;
-#ifndef Fixture
+#ifdef Fixture
+  ManualLaunch := SetupOption('/TESTELEVATED');
+  if InstallerStartsClient then Log('QingDrop fixture: silent launch')
+  else Log('QingDrop fixture: no silent launch');
+#else
+  ManualLaunch := not StandardLauncher;
+  if ManualLaunch then begin
+    Log('QingDrop: no standard user launch available');
+    Exit;
+  end;
   Watcher := ExpandConstant('{app}\nekodrop-flclash-link.exe');
   if FileExists(Watcher) and LoadStringFromFile(ExpandConstant('{app}\modules.json'), Data) then
     if Pos('"clash"', String(Data)) > 0 then
       ExecAsOriginalUser(Watcher, '--enable', ExpandConstant('{app}'), SW_HIDE, ewNoWait, Code);
-  if WizardSilent then begin
+  if InstallerStartsClient then begin
     Args := '--background';
-    for I := 1 to ParamCount do
-      if CompareText(ParamStr(I), '/SHOWAPP') = 0 then Args := ClientArgs('');
+    if SetupOption('/SHOWAPP') then Args := ClientArgs('');
     ExecAsOriginalUser(ExpandConstant('{app}\nekodrop-gpui.exe'), Args,
       ExpandConstant('{app}'), SW_SHOWNORMAL, ewNoWait, Code);
   end;
@@ -910,6 +958,7 @@ var Code: Integer;
 begin
   if CurUninstallStep <> usUninstall then Exit;
   RegDeleteValue(Hive, OwnerKey, 'RecoveryPending');
+  RegDeleteValue(Hive, OwnerKey, 'DriverReceipt');
   if ServiceIsOurs then begin
     if not Standalone then Abort;
 #ifdef Fixture

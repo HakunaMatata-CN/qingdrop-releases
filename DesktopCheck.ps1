@@ -22,6 +22,15 @@ foreach ($script in 'install.ps1','uninstall.ps1','restore.ps1','report.ps1') {
 & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PSScriptRoot\RepairService.ps1" -SelfTest
 if ($LASTEXITCODE) { throw 'RepairService self-test failed' }
 $scriptText = [IO.File]::ReadAllText($source)
+$live = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'U\rust\crates\nekodrop-gpui\src\live.rs'))
+$restart = [regex]::Match($live, '(?s)const INSTALL: &str = r#"(.*?)"#;').Groups[1].Value
+if (!$restart.Contains("'/QDRELAUNCHBYCLIENT'") -or $restart -match '(?i)-Verb\s+RunAs|\s-Wait\b' -or
+    !$restart.Contains('$setup.WaitForExit()') -or !$restart.Contains('IsInRole(') -or
+    !$restart.Contains('Get-FileHash -InputStream') -or !$restart.Contains('SHA-256 mismatch') -or
+    !$scriptText.Contains('PrivilegesRequired=admin') -or !$scriptText.Contains('skipifsilent runasoriginaluser')) {
+    throw 'Update must verify the installer, elevate only the Inno install phase and restart once as the desktop user'
+}
+[void][scriptblock]::Create($restart)
 & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PSScriptRoot\CloseClient.ps1" -Mode SelfTest
 if ($LASTEXITCODE) { throw 'CloseClient identity test failed' }
 if ($scriptText -match '(?im)^AppMutex=' -or !$scriptText.Contains('Result := RequestClientExit;') -or
@@ -98,11 +107,18 @@ function Assert-Original {
     foreach ($file in $hostFiles.Keys) { Assert-File "$original\$file" $hostFiles[$file] }
     if (@(Get-ChildItem -LiteralPath $original -Force).Count -ne $hostFiles.Count) { throw 'Wrote into the original installation' }
 }
-function Invoke-Fixture([string]$Case, [switch]$Uninstall, [string]$Directory, [switch]$Reject) {
+function Invoke-Fixture([string]$Case, [switch]$Uninstall, [string]$Directory, [switch]$Reject,
+                        [ValidateSet('manual','client','legacy','elevated','show')][string]$Launch = 'manual') {
     $program = if ($Uninstall) { $uninstaller } else { $fixture }
     Assert-File $program
     $arguments = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',('/LOG="{0}\{1}.log"' -f $sandbox,$Case))
     if (!$Uninstall) {
+        if ($Launch -ne 'manual') { $arguments[0] = '/SILENT' }
+        switch ($Launch) {
+            'client'   { $arguments += '/QDRELAUNCHBYCLIENT' }
+            'elevated' { $arguments += '/TESTELEVATED','/SHOWAPP' }
+            'show'     { $arguments += '/SHOWAPP' }
+        }
         $arguments += '/TASKS=mcp'
         if ($Directory) { $arguments += ('/DIR="{0}"' -f $Directory) }
     }
@@ -112,6 +128,12 @@ function Invoke-Fixture([string]$Case, [switch]$Uninstall, [string]$Directory, [
     if ($result.ExitCode -ne $expected) {
         Get-Content "$sandbox\$Case.log" -Tail 20 -ErrorAction SilentlyContinue
         throw "$Case returned $($result.ExitCode), expected $expected"
+    }
+    if (!$Uninstall -and !$Reject) {
+        $action = if ($Launch -in 'manual','show') { 'silent launch' } else { 'no silent launch' }
+        if (![IO.File]::ReadAllText("$sandbox\$Case.log").Contains("QingDrop fixture: $action")) {
+            throw "Unexpected $Launch launch decision in $Case"
+        }
     }
     if ($Uninstall) {
         foreach ($item in $owner,$uninstaller,"$desktop\nekodrop-gpui.exe","$desktop\qingdrop-engine.exe","$desktop\ordinary.txt","$desktop\RepairService.ps1","$desktop\repair\install.ps1") {
@@ -233,14 +255,14 @@ try {
 
     Set-DesktopFixture $defaultDesktop
     Set-Original '3.6.8'
-    Invoke-Fixture 'original-first'
+    Invoke-Fixture 'original-first' -Launch show
     Assert-Desktop
     Assert-Original
     $sharedModules = '{"modules":["localsend","mta"]}'
     [IO.File]::WriteAllText("$desktop\modules.json", $sharedModules)
     Set-Original '9.1.2'
     [IO.File]::WriteAllText("$desktop\ordinary.txt", 'older client file')
-    Invoke-Fixture 'original-updated'
+    Invoke-Fixture 'original-updated' -Launch legacy
     Assert-Desktop
     Assert-Original
     Assert-File "$desktop\modules.json" $sharedModules
@@ -249,14 +271,14 @@ try {
     Write-Host 'PASS original first, differing versions, independent upgrades and uninstall'
     Reset-Case
 
-    Invoke-Fixture 'desktop-first'
+    Invoke-Fixture 'desktop-first' -Launch elevated
     Assert-Desktop -Platform
     Assert-Image $desktopImage
     $modules = '{"modules":["xiaomi","quickshare"]}'
     [IO.File]::WriteAllText("$desktop\modules.json", $modules)
     Set-Original '3.6.8'
     [IO.File]::WriteAllText("$desktop\ordinary.txt", 'older client file')
-    Invoke-Fixture 'desktop-after-takeover'
+    Invoke-Fixture 'desktop-after-takeover' -Launch client
     Assert-Original
     Assert-Desktop -Platform
     Assert-File "$desktop\modules.json" $modules

@@ -251,11 +251,18 @@ function Invoke-Repair {
         }
         { $_ -in 'Install','Recover','Resume' } {
             foreach ($dir in 'repair','driver','radio','awdl') {
+                # A lost runtime driver directory can be rebuilt from the checked
+                # repair tree, never from another installation or an external path.
+                if ($dir -eq 'driver' -and ![IO.Directory]::Exists("$target\driver")) {
+                    if (![IO.Directory]::Exists("$target\repair\driver")) { return 20 }
+                    [void][IO.Directory]::CreateDirectory("$target\driver")
+                }
                 if (![IO.Directory]::Exists("$target\$dir")) { return 20 }
                 Assert-Tree "$target\$dir"
             }
             foreach ($file in 'nekodrop-gpui.exe','nekodrop-engine.exe','qingdrop-engine.exe','setup-tap.ps1',
                                'nekodrop-plugin-host.exe','nekodrop-huaweishare.exe','nekodrop-flclash-link.exe',
+                               'repair\driver\winawdl_regproxy.inf','repair\driver\winawdl_regproxy.cat','repair\driver\winawdl_regproxy.dll',
                                'repair\install.ps1','repair\tap-windows.exe','repair\shell\signtool.exe') {
                 if (![IO.File]::Exists("$target\$file")) { return 20 }
                 Assert-Private "$target\$file"

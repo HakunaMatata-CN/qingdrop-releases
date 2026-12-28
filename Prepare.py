@@ -275,7 +275,14 @@ def integrate():
     files = [b'rust/crates/nekodrop-core/src/updater.rs', b'rust/crates/nekodrop-gpui/src/about.rs', b'rust/crates/nekodrop-gpui/src/identity.rs', b'rust/crates/nekodrop-gpui/src/live.rs', b'rust/crates/nekodrop-gpui/src/live/upstream.rs', b'rust/crates/nekodrop-gpui/src/nearby.rs', b'rust/crates/nekodrop-gpui/src/preferences.rs', b'rust/crates/nekodrop-gpui/src/radar.rs', b'rust/crates/nekodrop-gpui/src/shop.rs']
     require(re.findall(br'^diff --git a/(\S+) b/\1$',handoff,flags=re.M)==files,'Review desktop update targets')
     apply_ui(handoff)
-    return set(choices)|UI|additional|fixes|review|{f.decode() for f in files}
+    # Reuse verified Windows drivers; keep desktop startup at user privilege.
+    maintenance = (ROOT/'maintenance.patch').read_bytes().replace(b'\r\n', b'\n')
+    paths = [b'installer/install.ps1', b'rust/crates/nekodrop-gpui/src/general.rs',
+             b'rust/crates/nekodrop-gpui/src/live.rs', b'scripts/build-installer.ps1']
+    require(re.findall(br'^diff --git a/(\S+) b/\1$', maintenance, flags=re.M) == paths,
+            'Review Windows maintenance targets')
+    apply_ui(maintenance)
+    return set(choices)|UI|additional|fixes|review|{f.decode() for f in files+paths}
 
 def snapshot():
     with zipfile.ZipFile('source.zip','w',zipfile.ZIP_DEFLATED) as z:

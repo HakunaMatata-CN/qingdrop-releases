@@ -1,0 +1,324 @@
+diff --git a/installer/install.ps1 b/installer/install.ps1
+index f31b2f09cc93c06604322ea837d3d216c5785c92..742f07570a525eb0bbd4b9753084f5bec6009aaf 100644
+--- a/installer/install.ps1
++++ b/installer/install.ps1
+@@ -2,7 +2,8 @@
+ # Only provision the upstream AirDrop platform on a standalone installation.
+ # -PrepareUpgrade stops an already-owned service before Inno replaces files.
+ #   1. verifies platform ownership and selects the original modules
+-#   2. makes a code-signing certificate on this PC, trusts it, signs the
++#   2. checks the locally signed driver and the Windows driver store. If needed,
++#      makes a code-signing certificate on this PC, trusts it, signs the
+ #      register-proxy driver with it and deletes its private key (nothing else
+ #      can ever be signed with what this PC now trusts); adds the driver to the
+ #      driver store, which takes over nothing by itself
+@@ -852,8 +853,119 @@ function Stop-QingService {
+   }
+ }
+ 
++# The unsigned repair image and the locally signed runtime image are separate.
++# Only a successful add-driver can write this receipt to QingDrop's machine key.
++function Get-QingDriverHash([string]$File) {
++  if ([IO.File]::GetAttributes($File) -band [IO.FileAttributes]::ReparsePoint) { throw 'Linked driver file' }
++  $digest = (Get-FileHash -LiteralPath $File -Algorithm SHA256 -ErrorAction Stop).Hash
++  if ($digest -notmatch '^[0-9A-F]{64}$') { throw 'Missing driver file digest' }
++  return $digest
++}
++function Get-QingDriverReceipt {
++  $parts = @(Get-QingDriverHash "$Source\driver\qingdrop-driver.id")
++  foreach ($file in ($qingDriverFiles + 'nekodrop-signing.cer')) {
++    $parts += Get-QingDriverHash "$driver\$file"
++  }
++  return ($parts -join ':')
++}
++function Test-QingDriverSignature([string]$Path,[string]$Thumbprint) {
++  $signature = Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
++  if ($signature.SignerCertificate.Thumbprint -ne $Thumbprint) { return $false }
++  if ($signature.Status -eq 'Valid') { return $true }
++  # Same SDK fallback as the upstream signing path for Windows 11 25H2.
++  $tool = Join-Path $Source 'shell\signtool.exe'
++  return ((Invoke-SignTool $tool @('verify','/pa','/q',$Path)).Exit -eq 0)
++}
++function Test-QingDriverTrust {
++  $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new("$driver\nekodrop-signing.cer")
++  if ($cert.Subject -ne $CertSubject -or $cert.NotAfter -le (Get-Date) -or $cert.NotBefore -gt (Get-Date)) { return $false }
++  foreach ($store in $TrustStores) {
++    if (!(Test-Path -LiteralPath "Cert:\LocalMachine\$store\$($cert.Thumbprint)")) { return $false }
++  }
++  foreach ($file in $qingDriverFiles) {
++    if ($file -notmatch '\.(cat|dll)$') { continue }
++    if (!(Test-QingDriverSignature "$driver\$file" $cert.Thumbprint)) { return $false }
++  }
++  return $true
++}
++function Test-QingDriverStore([object[]]$Packages, [string]$Inf, [string[]]$Files) {
++  foreach ($package in $Packages) {
++    if ($package.ProviderName -ne 'winairdrop project' -or $package.Driver -notmatch '^oem[0-9]+\.inf$' -or
++        [IO.Path]::GetFileName($package.OriginalFileName) -ne $Inf) { continue }
++    $repo = [IO.Path]::GetDirectoryName($package.OriginalFileName)
++    if ([IO.Path]::GetDirectoryName($repo) -ne "$env:windir\System32\DriverStore\FileRepository") { continue }
++    if ((Get-QingDriverHash "$env:windir\INF\$($package.Driver)") -ne (Get-QingDriverHash "$driver\$Inf")) { continue }
++    $match = $true
++    foreach ($file in $Files) {
++      if ((Get-QingDriverHash "$repo\$file") -ne (Get-QingDriverHash "$driver\$file")) { $match = $false; break }
++    }
++    if ($match) { return $true }
++  }
++  return $false
++}
++function Get-QingInstalledDrivers { Dism\Get-WindowsDriver -Online -ErrorAction Stop }
++function Test-QingDriverReady([string]$Receipt, [bool]$NeedUsb) {
++  if (!$Receipt -or $Receipt -ne (Get-QingDriverReceipt) -or !(Test-QingDriverTrust)) { return $false }
++  # The proxy is staged, not necessarily bound. The active Wi-Fi adapter
++  # normally uses its vendor driver, so checking its driver name is incorrect.
++  $packages = @(Get-QingInstalledDrivers)
++  if (!(Test-QingDriverStore $packages 'winawdl_regproxy.inf' $proxyFiles)) { return $false }
++  if ($NeedUsb -and !(Test-QingDriverStore $packages 'nekodrop_winusb.inf' $usbFiles)) { return $false }
++  return $true
++}
++
+ if ($SelfTest) {
+   Test-QingGuard
++  # Verify decision and driver store membership without touching Windows.
++  & {
++    $driver = 'D:\QingDrop\driver'
++    $proxyFiles = @('winawdl_regproxy.inf','winawdl_regproxy.cat','winawdl_regproxy.dll')
++    $usbFiles = @('nekodrop_winusb.inf','nekodrop_winusb.cat')
++    $basePath = "$env:windir\System32\DriverStore\FileRepository"
++    $proxy = [pscustomobject]@{ Driver='oem1.inf'; ProviderName='winairdrop project'; OriginalFileName="$basePath\proxy\winawdl_regproxy.inf" }
++    $usb = [pscustomobject]@{ Driver='oem2.inf'; ProviderName='winairdrop project'; OriginalFileName="$basePath\usb\nekodrop_winusb.inf" }
++    $Source = $PSScriptRoot
++    $qingDriverFiles = $proxyFiles + $usbFiles
++    function Test-QingDriverTrust { $trusted }
++    function Get-QingDriverHash($File) {
++      if ($File -eq $damaged) { 'bad' }
++      elseif ($File -like '*qingdrop-driver.id') { $identity }
++      else { 'ok' }
++    }
++    function Get-QingInstalledDrivers { $inventory }
++    $inventory = @($proxy)
++    $damaged = ''
++    $trusted = $true
++    $identity = 'driver-1'
++    $prior = ''
++    $installs = 0
++    foreach ($attempt in 1..3) {
++      if (!(Test-QingDriverReady $prior $false)) { $installs++; $prior = Get-QingDriverReceipt }
++    }
++    if ($installs -ne 1 -or (Test-QingDriverReady $prior $true)) { throw 'Driver upgrade or first USB detection' }
++    $identity = 'driver-2'
++    if (Test-QingDriverReady $prior $false) { throw 'New driver ignored' }
++    $identity = 'driver-1'
++    $inventory += $usb
++    if (!(Test-QingDriverReady $prior $true)) { throw 'USB driver reuse' }
++    foreach ($damaged in "$driver\winawdl_regproxy.inf","$basePath\proxy\winawdl_regproxy.dll","$basePath\usb\nekodrop_winusb.cat","$env:windir\INF\oem1.inf") {
++      if (Test-QingDriverReady $prior $true) { throw "Damaged driver accepted: $damaged" }
++    }
++    $damaged = ''
++    $trusted = $false
++    if (Test-QingDriverReady $prior $false) { throw 'Missing driver trust accepted' }
++    $trusted = $true
++    $inventory = @()
++    if (Test-QingDriverReady $prior $false) { throw 'Missing driver store accepted' }
++    function Get-AuthenticodeSignature($LiteralPath,$ErrorAction) {
++      [pscustomobject]@{ Status='UnknownError'; SignerCertificate=[pscustomobject]@{ Thumbprint='known' } }
++    }
++    function Invoke-SignTool { [pscustomobject]@{ Exit=$verifyResult } }
++    $verifyResult = 0
++    if (!(Test-QingDriverSignature 'stub.cat' 'known') -or (Test-QingDriverSignature 'stub.cat' 'other')) { throw 'Driver signature fallback' }
++    $verifyResult = 1
++    if (Test-QingDriverSignature 'stub.cat' 'known') { throw 'Failed verification accepted' }
++  }
+   $fail = @()
+   # Shadow PKI and store operations only in this scope. No real keys or trust.
+   & {
+@@ -1581,10 +1693,10 @@ $driver = Join-Path $Target 'driver'
+ # The WinUSB package for the USB adapters. Optional in the stage: a PCI-only
+ # installer carries just the register proxy.
+ $winusbInf = Join-Path $driver 'nekodrop_winusb.inf'
+-$hasWinusb = Test-Path -LiteralPath $winusbInf
++$hasWinusb = Test-Path -LiteralPath "$Source\driver\nekodrop_winusb.inf"
++$usbPresent = [bool]@($pnpAll | Where-Object { "$($_.InstanceId)" -match '^USB\\VID_(?:2357&PID_0150|0BDA&PID_C820|0BDA&PID_C811|0BDA&PID_B851)(?=&|\\|$)' }).Count
+ # A PC whose only supported card is the USB adapter cannot run without it.
+ if (-not $hasWinusb) {
+-  $usbPresent = [bool]@($pnpAll | Where-Object { "$($_.InstanceId)" -match '^USB\\VID_(?:2357&PID_0150|0BDA&PID_C820|0BDA&PID_C811|0BDA&PID_B851)(?=&|\\|$)' }).Count
+   $pciPresent = [bool]@($pnpAll | Where-Object { (Test-SupportedWifiCard $_) -and "$($_.InstanceId)" -match '^PCI\\' }).Count
+   if ($usbPresent -and -not $pciPresent) {
+     throw 'The USB Wi-Fi adapter (TP-Link RTL8832CU or Realtek RTL8821CU) needs the WinUSB driver package (driver\nekodrop_winusb.inf), which this installer does not carry. Rebuild the installer with scripts\build-installer.ps1.'
+@@ -1599,7 +1711,34 @@ function Invoke-SignTool([string]$Tool, [string[]]$Arguments) {
+   $output = @(& $Tool @Arguments 2>&1 | ForEach-Object { "$_" })
+   [pscustomobject]@{ Exit = $LASTEXITCODE; Output = ($output -join ' ').Trim() }
+ }
++$proxyFiles = @('winawdl_regproxy.inf','winawdl_regproxy.cat','winawdl_regproxy.dll')
++$usbFiles = @('nekodrop_winusb.inf','nekodrop_winusb.cat')
++$qingDriverFiles = $proxyFiles
++if ($hasWinusb) { $qingDriverFiles += $usbFiles }
++$receiptKey = 'HKEY_LOCAL_MACHINE\SOFTWARE\QingDropDesktop'
++$reuseDriver = $false
++if (!$DryRun) {
++  Assert-QingPlatform
++  'QINGDROP:DRIVER-CHECK'
++  try {
++    $prior = [Microsoft.Win32.Registry]::GetValue($receiptKey, 'DriverReceipt', '')
++    $reuseDriver = Test-QingDriverReady $prior ($hasWinusb -and $usbPresent)
++  } catch { "    driver check inconclusive: $($_.Exception.Message)" }
++}
++if ($reuseDriver) {
++  'QINGDROP:DRIVER-READY'
++} else {
+ Step 'sign the driver packages (register proxy, WinUSB) with a certificate made and trusted on this PC' {
++  # Inno preserves signed files on upgrade. Always restore pristine staged
++  # inputs before signing, including after an interrupted or failed repair.
++  foreach ($file in ($qingDriverFiles + 'nekodrop-signing.cer')) {
++    $dest = Join-Path $driver $file
++    if ((Test-Path -LiteralPath $dest) -and
++        ([IO.File]::GetAttributes($dest) -band ([IO.FileAttributes]::ReparsePoint -bor [IO.FileAttributes]::Directory))) {
++      throw "Unsafe driver path: $dest"
++    }
++    if ($file -ne 'nekodrop-signing.cer') { Copy-Item -LiteralPath "$Source\driver\$file" -Destination $dest -Force }
++  }
+   Invoke-NekoDriverSigning {
+     param($cert)
+     # Run signtool from the stage folder so its SDK DLLs do not stay in $Target.
+@@ -1699,14 +1838,17 @@ Step 'add the driver packages to the store (binds nothing)' {
+   # USB card is taken (Card.Bind forces the signed INF), so skipping it here loses
+   # nothing.
+   if ($hasWinusb) {
+-    $usbPresent = [bool]@($pnpAll | Where-Object { "$($_.InstanceId)" -match '^USB\\VID_(?:2357&PID_0150|0BDA&PID_C820|0BDA&PID_C811|0BDA&PID_B851)(?=&|\\|$)' }).Count
+     if ($usbPresent) {
+       & $pnputil /add-driver $winusbInf | Out-Null
+       if ($LASTEXITCODE -ne 0) { throw "pnputil could not add the WinUSB driver ($LASTEXITCODE)" }
+     }
+   }
++  # A missing receipt only costs an extra check and repair on the next run.
++  try {
++    [Microsoft.Win32.Registry]::SetValue($receiptKey, 'DriverReceipt', (Get-QingDriverReceipt))
++  } catch { Write-Warning "Cannot record signed drivers: $($_.Exception.Message)" }
++}
+ }
+-
+ }
+ 'Network'
+ if ($lanShareOnly) {
+diff --git a/rust/crates/nekodrop-gpui/src/general.rs b/rust/crates/nekodrop-gpui/src/general.rs
+index f45d199976c415ff5960aec3a5066145cb7f2c2a..44e310d67edceabd2730c39145449607901b2520 100644
+--- a/rust/crates/nekodrop-gpui/src/general.rs
++++ b/rust/crates/nekodrop-gpui/src/general.rs
+@@ -137,7 +137,12 @@ impl Ui {
+         let mut root = div().relative().w_full();
+         let mut top = 0.;
+         if nekodrop_win_platform::uac::is_elevated() {
+-            let note = thai::wrap(cx, L::t("set.adminDrag"), 612., 12.);
++            let warning = match L::code() {
++                "zh" => "轻传正以管理员权限运行，无法拖入文件。请从托盘退出轻传，再从开始菜单打开。".to_owned(),
++                "zh-Hant" => "輕傳正以系統管理員權限執行，無法拖入檔案。請從系統匣結束輕傳，再從開始功能表開啟。".to_owned(),
++                _ => L::t("set.adminDrag"),
++            };
++            let note = thai::wrap(cx, warning, 612., 12.);
+             let admin = forms::height(cx, &note, 612.).max(18.) + 24.;
+             root = root
+                 .child(forms::sheet(top, admin))
+diff --git a/rust/crates/nekodrop-gpui/src/live.rs b/rust/crates/nekodrop-gpui/src/live.rs
+index 9f427a6b0e57e0b45ef8f04708c3af19f3423b5b..79cf76e7ceecf9d62ad8e7cd155a77ec554dc955 100644
+--- a/rust/crates/nekodrop-gpui/src/live.rs
++++ b/rust/crates/nekodrop-gpui/src/live.rs
+@@ -41,9 +41,9 @@ use nekodrop_core::modules::{Modules, load_enabled_modules};
+ use nekodrop_core::updater;
+ use std::path::Path;
+ 
+-// The QingDrop installer checks AppMutex and never terminates either app.
+-// Start this helper only after an explicit update click. It runs as the user,
+-// waits for our normal shutdown, verifies the locked bytes, then requests UAC.
++// One owner for the restart. Inno elevates its install phase itself, keeping
++// the original user for shell integration. Wait for the loader, not for all
++// its descendants (the optional FlClash watcher stays alive by design).
+ fn launch_update(path: &Path, sha: &str, delete_after: bool, show: bool) -> Result<(), String> {
+     use std::os::windows::process::CommandExt;
+     let system = std::env::var_os("SystemRoot").ok_or_else(|| "SystemRoot".to_owned())?;
+@@ -57,7 +57,9 @@ try {
+     $stream = [IO.File]::OpenRead($file)
+     try {
+         if ((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash -ine $env:QD_HASH) { throw 'SHA-256 mismatch' }
+-        $setup = Start-Process -FilePath $file -ArgumentList '/SILENT','/NORESTART' -Verb RunAs -Wait -PassThru
++        $setup = Start-Process -FilePath $file -ArgumentList '/SILENT','/NORESTART','/QDRELAUNCHBYCLIENT' -PassThru
++        $null = $setup.Handle
++        $setup.WaitForExit()
+     } finally { $stream.Dispose() }
+     if ($setup.ExitCode -ne 0) { throw ('Setup failed (' + $setup.ExitCode + ')') }
+     if ($env:QD_DELETE -eq '1') { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }
+@@ -66,6 +68,12 @@ try {
+     [void][System.Windows.Forms.MessageBox]::Show($_.Exception.Message, 'QingDrop')
+ }
+ if (Test-Path -LiteralPath $env:QD_APP) {
++    $user = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
++    if ($user.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
++        Add-Type -AssemblyName System.Windows.Forms
++        [void][System.Windows.Forms.MessageBox]::Show($env:QD_REOPEN, 'QingDrop')
++        exit 0
++    }
+     if ($env:QD_SHOW -eq '1') { Start-Process -FilePath $env:QD_APP }
+     else { Start-Process -FilePath $env:QD_APP -ArgumentList '--background' }
+ }
+@@ -77,6 +85,11 @@ if (Test-Path -LiteralPath $env:QD_APP) {
+         .env("QD_HASH", sha)
+         .env("QD_DELETE", if delete_after { "1" } else { "0" })
+         .env("QD_SHOW", if show { "1" } else { "0" })
++        .env("QD_REOPEN", if L::code() == "zh" {
++            "请从开始菜单重新打开轻传，以便从资源管理器拖入文件。"
++        } else {
++            "Please reopen QingDrop from the Start menu to allow drag and drop from File Explorer."
++        })
+         .env("QD_APP", std::env::current_exe().map_err(err)?)
+         .creation_flags(0x08000000)
+         .spawn().map_err(err)?;
+@@ -1427,8 +1440,8 @@ async fn run(
+                                         (L::f(key, &[&r.version]), Some(r))
+                                     }
+                                     (updater::CheckStatus::UpToDate, _) => {
+-                                        ((if L::code().starts_with("zh") { "轻传暂无可安装的更新" }
+-                                            else { "No QingDrop update available" }).to_owned(), None)
++                                        (if L::code().starts_with("zh") { "已是最新版".to_owned() }
++                                            else { L::t("update.none") }, None)
+                                     }
+                                     (updater::CheckStatus::RateLimited, _) => {
+                                         (L::t("update.rateLimited"), None)
+diff --git a/scripts/build-installer.ps1 b/scripts/build-installer.ps1
+index 747ff918373df11da5aba2cfe082ad5082b2fd71..6194d46a63a1ebe518c37352de2d64f475950592 100644
+--- a/scripts/build-installer.ps1
++++ b/scripts/build-installer.ps1
+@@ -131,6 +131,35 @@ $now = Get-Date
+ & $tools.StampInf -f "$stage\driver\nekodrop_winusb.inf" -d * -v "0.1.$(($now - [datetime]'2026-01-01').Days).$($now.Hour * 60 + $now.Minute)" | Out-Null
+ & $tools.Inf2Cat "/driver:$stage\driver" /os:10_X64 /uselocaltime | Out-Null
+ if ($LASTEXITCODE -ne 0) { throw "Inf2Cat failed ($LASTEXITCODE)" }
++# Upstream stamps both INF versions with the current minute. A client-only
++# rebuild must not require a new machine certificate. Track driver inputs
++# (including the original DriverVer), compiler, SDK, WDK and build options.
++$driverInputs = @(
++  Get-ChildItem "$repo\driver\regproxy","$repo\driver\winusb" -File | Where-Object { $_.Extension -ne '.md' } |
++    Sort-Object FullName | ForEach-Object { $_.FullName }
++  "$PSScriptRoot\toolchain.ps1"
++  $tools.Cl
++  (Join-Path (Split-Path $tools.Cl) 'link.exe')
++  (Join-Path (Split-Path $tools.Cl) 'c2.dll')
++  $tools.SignTool
++  $tools.StampInf
++  $tools.Inf2Cat
++)
++$recipe = [regex]::Match([IO.File]::ReadAllText($PSCommandPath), "(?ms)^'driver'\r?\n.*?^# Upstream stamps both INF versions")
++if (!$recipe.Success) { throw 'Review the driver packaging commands before enabling reuse' }
++$driverId = @('QingDrop-Driver-1', $recipe.Value.Replace("`r",''), $env:CL, $env:_CL_, $env:LINK, $env:_LINK_, $env:INCLUDE, $env:LIB)
++foreach ($lib in $env:LIB.Split(';')) {
++  $stub = Join-Path $lib 'WdfDriverStubUm.lib'
++  if (Test-Path -LiteralPath $stub -PathType Leaf) { $driverInputs += $stub }
++}
++foreach ($inputFile in $driverInputs) {
++  $driverId += (Get-FileHash -LiteralPath $inputFile -Algorithm SHA256 -ErrorAction Stop).Hash
++}
++$sha = [Security.Cryptography.SHA256]::Create()
++try {
++  $fingerprint = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes(($driverId -join '|'))))
++  [IO.File]::WriteAllText("$stage\driver\qingdrop-driver.id", $fingerprint)
++} finally { $sha.Dispose() }
+ 
+ 'Explorer context menu (Windows 11 first level)'
+ $shellBuild = "$repo\build\shellext"
