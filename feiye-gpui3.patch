@@ -1,5 +1,5 @@
 diff --git a/rust/crates/nekodrop-gpui/src/accessibility.rs b/rust/crates/nekodrop-gpui/src/accessibility.rs
-index 1e50f7c34cbdca88a4c52eafe097dfdfa0487305..3720ace227a8eff6c93aaa05c8597453c089e92e 100644
+index 1e50f7c34cbdca88a4c52eafe097dfdfa0487305..9f4a8deefe96f74b62364776cd60c581b61e87b1 100644
 --- a/rust/crates/nekodrop-gpui/src/accessibility.rs
 +++ b/rust/crates/nekodrop-gpui/src/accessibility.rs
 @@ -1,4 +1,5 @@
@@ -8,7 +8,18 @@ index 1e50f7c34cbdca88a4c52eafe097dfdfa0487305..3720ace227a8eff6c93aaa05c8597453
  use super::*;
  
  #[derive(Clone, Default)]
-@@ -37,6 +38,7 @@ impl Ui {
+@@ -16,6 +17,10 @@ pub(super) fn toggle(button: Stateful<Div>, label: String, on: bool) -> Stateful
+ }
+ 
+ impl Ui {
++    pub(super) fn workspace_focused(&self, w: &Window) -> bool {
++        self.keyboard.root.as_ref().is_some_and(|root|root.is_focused(w))
++    }
++
+     pub(super) fn keyboard_root(
+         &mut self,
+         w: &mut Window,
+@@ -37,6 +42,7 @@ impl Ui {
          // Incoming requests are inline, not modal. Focus Decline, never Accept.
          let next = if matches!(self.page, Main | Send)
              && self.nav.tab.is_none()
@@ -16,7 +27,7 @@ index 1e50f7c34cbdca88a4c52eafe097dfdfa0487305..3720ace227a8eff6c93aaa05c8597453
              && !self.links_ui.open()
          {
              self.state.devices.iter().find_map(|p| {
-@@ -66,7 +68,7 @@ impl Ui {
+@@ -66,7 +72,7 @@ impl Ui {
          self.body(w, cx)
              .id("nekodrop-window")
              .role(Role::Application)
@@ -25,7 +36,7 @@ index 1e50f7c34cbdca88a4c52eafe097dfdfa0487305..3720ace227a8eff6c93aaa05c8597453
              .track_focus(&root)
              .tab_stop(false)
              .on_key_down(cx.listener(|s, e: &KeyDownEvent, win, cx| {
-@@ -79,7 +81,6 @@ impl Ui {
+@@ -79,7 +85,6 @@ impl Ui {
                      "tab" => win.focus_next(cx),
                      "escape" if s.links_ui.open() => s.links_ui.close(),
                      "escape" if s.plugin_peer.is_some() => s.plugin_peer = None,
@@ -741,7 +752,7 @@ index 9b2dee49f957a411432ed8559b09c4e99efae374..962d082c587f4d2799155ccf39789564
              assert_eq!(preferences::KEYS[option(key).unwrap()], key);
          }
 diff --git a/rust/crates/nekodrop-gpui/src/cast_send.rs b/rust/crates/nekodrop-gpui/src/cast_send.rs
-index a78f9c2e19ff4a8efc5b6332b6cc31e681d3d63f..bf4b1aeef5158eabaaa59cfd9b41b834b692a39b 100644
+index a78f9c2e19ff4a8efc5b6332b6cc31e681d3d63f..009ae3cee0e57d2da255d87a640ecc01d7987a98 100644
 --- a/rust/crates/nekodrop-gpui/src/cast_send.rs
 +++ b/rust/crates/nekodrop-gpui/src/cast_send.rs
 @@ -1,6 +1,6 @@
@@ -799,7 +810,7 @@ index a78f9c2e19ff4a8efc5b6332b6cc31e681d3d63f..bf4b1aeef5158eabaaa59cfd9b41b834
 +            Arc::new(RenderImage::new(vec![::image::Frame::new(pixels)]))
 +        }).clone());
 +        return at(x,y,w,h).overflow_hidden().child(canvas(|_,_,_|(),move |bounds,_,win,_|{
-+            let _ = win.paint_image(bounds, Corners::default(), zone, 0, false);
++            let _ = win.paint_image(bounds, bounds, Corners::default(), zone, 0, false);
 +        }).size_full());
 +    }
 +    thread_local! {
@@ -868,7 +879,7 @@ index a78f9c2e19ff4a8efc5b6332b6cc31e681d3d63f..bf4b1aeef5158eabaaa59cfd9b41b834
 +#[cfg(test)]
 +mod pictures {
 +    use super::*;
-+    #[test]
++    #[::core::prelude::v1::test]
 +    fn model_beats_the_transport_and_default_phone_hint() {
 +        use Picture::*;
 +        for (protocol, model, expected) in [
@@ -886,7 +897,7 @@ index a78f9c2e19ff4a8efc5b6332b6cc31e681d3d63f..bf4b1aeef5158eabaaa59cfd9b41b834
 +        assert_eq!(picture(&json!({"ask":{"model":"iPad Pro"},"protocol":"localsend"})),Ipad);
 +        assert_eq!(picture(&json!({"protocol":"plugin:other"})),Unknown);
 +    }
-+    #[test]
++    #[::core::prelude::v1::test]
 +    fn every_device_thumbnail_has_the_same_canvas() {
 +        for (i, data) in ART.iter().enumerate() {
 +            if !matches!(i,3|4) {
@@ -1407,8 +1418,237 @@ index a78f9c2e19ff4a8efc5b6332b6cc31e681d3d63f..bf4b1aeef5158eabaaa59cfd9b41b834
          assert_eq!(file_label(r"C:\Users\me\Docs\Plan.pdf"),"Plan.pdf");
          assert_eq!(file_label("https://example.org/hello?test=2"),"example.org/hello");
      }
+diff --git a/rust/crates/nekodrop-gpui/src/controls.rs b/rust/crates/nekodrop-gpui/src/controls.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..830b491e1f46432e5a2e10548df20c975bde321d
+--- /dev/null
++++ b/rust/crates/nekodrop-gpui/src/controls.rs
+@@ -0,0 +1,223 @@
++// SPDX-License-Identifier: GPL-2.0-only
++// QingDrop 2026-12-28. Native high-DPI button and switch artwork.
++use super::*;
++use std::{cell::RefCell, collections::VecDeque, sync::Arc};
++use skin::{mix, raw};
++
++// Every edge, including the rim, is sampled in the same pass. Subpixel
++// coverage changes opacity, never the RGB of a partly covered outer pixel.
++#[derive(Clone, Copy, PartialEq, Eq)]
++struct Finish {
++    top: u32,
++    bottom: u32,
++    rim: u32,
++}
++#[derive(Clone, Copy, PartialEq, Eq)]
++struct Key {
++    width: u32,
++    height: u32,
++    radius: u32,
++    border: u32,
++    colors: Finish,
++}
++
++fn coverage(x: u32, y: u32, w: u32, h: u32, r: u32, inset: u32) -> u32 {
++    const N: u32 = 6;
++    let x = x.min(w - 1 - x);
++    let y = y.min(h - 1 - y);
++    if x < inset || y < inset { return 0; }
++    if x >= r || y >= r { return N * N; }
++    let dx = (r - x) as f32;
++    let dy = (r - y) as f32;
++    let rr = (r - inset) as f32;
++    if dx*dx + dy*dy <= rr*rr { return N*N; }
++    if (dx-1.)*(dx-1.) + (dy-1.)*(dy-1.) >= rr*rr { return 0; }
++    let mut n = 0;
++    for i in 0..N {
++        for j in 0..N {
++            let sx = dx - (i as f32 + 0.5) / N as f32;
++            let sy = dy - (j as f32 + 0.5) / N as f32;
++            if sx*sx + sy*sy <= rr*rr { n += 1; }
++        }
++    }
++    n
++}
++
++fn raster(k: Key) -> ::image::RgbaImage {
++    let Key {width:w, height:h, radius:r, border:ring, colors:c} = k;
++    let mut result = ::image::RgbaImage::new(w,h);
++    for y in 0..h {
++        let fill = mix(c.top, c.bottom, y as f32 / (h - 1).max(1) as f32);
++        for x in 0..w {
++            let a = coverage(x,y,w,h,r,0);
++            let color = if ring == 0 || a == 0 {
++                fill
++            } else {
++                let inner = coverage(x,y,w,h,r,ring);
++                if inner == a { fill } else if inner == 0 { c.rim }
++                else { mix(c.rim,fill,inner as f32 / a as f32) }
++            };
++            let [_,red,g,b] = color.to_be_bytes();
++            result.put_pixel(x,y,::image::Rgba([b,g,red,((a * 255 + 18)/36) as u8]));
++        }
++    }
++    result
++}
++
++// No PNG roundtrip on the UI thread. Bound this cache by byte size as
++// well as entries when a monitor changes scale or a theme changes color.
++fn backing(key: Key) -> Arc<RenderImage> {
++    type Cache = (VecDeque<(Key, Arc<RenderImage>)>, usize);
++    thread_local! { static PLATES: RefCell<Cache> = Default::default(); }
++    PLATES.with_borrow_mut(|(items, total)| {
++        if let Some(pos) = items.iter().position(|(k,_)| *k == key) {
++            let pair = items.remove(pos).unwrap();
++            let image = pair.1.clone();
++            items.push_front(pair);
++            return image;
++        }
++        let area = |k:Key| k.width as usize * k.height as usize;
++        let pixels = raster(key);
++        let result = Arc::new(RenderImage::new(vec![::image::Frame::new(pixels)]));
++        while *total + area(key) > 6*1024*1024 || items.len() >= 128 {
++            let Some((k,_)) = items.pop_back() else { break; };
++            *total -= area(k);
++        }
++        *total += area(key);
++        items.push_front((key,result.clone()));
++        result
++    })
++}
++
++fn layer(w:f32, h:f32, radius:f32, rim:f32, colors:Finish) -> Div {
++    at(0.,0.,w,h).child(canvas(|_,_,_|(),move |bounds,_,win,_|{
++        // Snap after all ancestor/scroll transforms, not in local DIP space.
++        let dpi = win.scale_factor().max(1.);
++        let snap = |v:Pixels| px((f32::from(v)*dpi).round()/dpi);
++        let width = (f32::from(bounds.size.width)*dpi).round().clamp(1.,4096.) as u32;
++        let height = (f32::from(bounds.size.height)*dpi).round().clamp(1.,1024.) as u32;
++        let radius = ((radius*dpi).round() as u32).min(width.min(height)/2);
++        let border = ((rim*dpi).round() as u32).min(radius);
++        let image = backing(Key{width,height,radius,border,colors});
++        let rect = Bounds::new(point(snap(bounds.origin.x),snap(bounds.origin.y)),
++            size(px(width as f32/dpi),px(height as f32/dpi)));
++        let _ = win.paint_image(rect, rect, Corners::default(), image, 0, false);
++    }).size_full())
++}
++
++fn face(d:Div, w:f32, h:f32, radius:f32, rim:f32, normal:Finish, hover:Option<Finish>) -> Div {
++    let d=d.rounded(px(radius)).bg(gpui::rgba(0));
++    let base=layer(w,h,radius,rim,normal);
++    let Some(over)=hover else {return d.child(base);};
++    d.group("qd-button-face")
++        .child(base.group_hover("qd-button-face", |s|s.opacity(0.)))
++        .child(layer(w,h,radius,rim,over).opacity(0.)
++            .group_hover("qd-button-face", |s|s.opacity(1.)))
++}
++
++fn finish(primary:bool, enabled:bool, hot:bool) -> Finish {
++    let main=raw(TEAL);
++    let dark=skin::style().dark;
++    let card=raw(CARD);
++    let edge=raw(0xd6d6d6);
++    if !enabled {
++        let base=if primary { mix(card,raw(TINT),0.82) } else { mix(card,raw(BG),0.55) };
++        return Finish{top:base,bottom:base,rim:mix(base,edge,0.28)};
++    }
++    if primary {
++        let ink = if hot { mix(main,if dark { 0xffffff } else { 0x000000 },0.10) } else { main };
++        Finish{
++            top:mix(ink,0xffffff,if dark{0.065}else{0.075}),
++            bottom:mix(ink,0x000000,0.035),
++            rim:mix(ink,if dark{0xffffff}else{0x000000},0.06),
++        }
++    } else {
++        let back = if hot { mix(card,raw(TINT),0.78) } else { card };
++        Finish{
++            top:mix(back,0xffffff,if dark {0.035} else {0.22}),
++            bottom:mix(back,raw(BG),0.14),
++            rim:mix(edge,main,if hot{0.64}else{0.05}),
++        }
++    }
++}
++
++pub(super) fn button_face(x:f32,y:f32,w:f32,h:f32,primary:bool,enabled:bool)->Div {
++    let configured=skin::button_radius();
++    let r=if (configured-7.5).abs()<0.01 {
++        if h<=30. {7.} else if h<=36. {8.} else {9.}
++    } else {configured}.min(h*0.5);
++    if parts::get(Part::Button).is_some() {
++        // Explicit theme shapes, pixel corners and user-defined outlines win.
++        return at(x,y,w,h).bg(rgb(if primary {TEAL} else {CARD}))
++            .border_1().border_color(rgb(if primary{TEAL}else{0xd6d6d6}))
++            .shape(Part::Button,r)
++            .when(enabled,|d|d.hover(move|s|s.bg(skin::button_fill(primary,false))))
++            .when(!enabled,|d|d.opacity(0.55));
++    }
++    let d=face(at(x,y,w,h),w,h,r,1.,finish(primary,enabled,false),
++        enabled.then(||finish(primary,true,true)));
++    if !enabled || !primary || h<32. {return d;}
++    d.shadow(vec![BoxShadow{
++        color:hsla(0.58,0.5,0.15,if skin::style().dark{0.13}else{0.11}),
++        offset:point(px(0.),px(1.5)), blur_radius:px(3.), spread_radius:px(0.),
++    }])
++}
++
++pub(super) fn with_icon(face:Div, name:&str, text:impl Into<SharedString>, size:f32, ink:u32)->Div {
++    let side=if size>=14.{17.}else{16.};
++    face.flex().items_center().justify_center().gap(px(8.)).px(px(5.))
++        .child(div().relative().size(px(side)).flex_none().child(desk::glyph(name,0.,0.,side,ink)))
++        .child(label(text,size,ink).font_weight(FontWeight::MEDIUM).min_w_0().truncate())
++}
++
++pub(super) fn track(x:f32,y:f32,on:bool)->Div {
++    let c=raw(if on{TEAL}else{PANEL});
++    let rim=if on { c } else { mix(raw(EDGE),raw(0xd6d6d6),0.55) };
++    let hot=mix(c,raw(INK),0.055);
++    face(at(x,y,42.,22.),42.,22.,11.,1.,Finish{top:c,bottom:c,rim},
++        Some(Finish{top:hot,bottom:hot,rim:mix(rim,raw(TEAL),0.35)}))
++}
++
++pub(super) fn thumb(x:f32,on:bool)->Div {
++    let c=raw(if on{ON_ACCENT}else{SUB});
++    at(x,4.,14.,14.).child(layer(14.,14.,7.,0.,Finish{top:c,bottom:c,rim:c}))
++}
++
++pub(super) fn segment(x:f32,y:f32,w:f32,h:f32,selected:bool)->Div {
++    let back = if selected {
++        mix(raw(CARD),raw(TINT),if skin::style().dark {0.72}else{0.08})
++    } else { mix(raw(skin::DIALOG),raw(BG),0.56) };
++    let rim=if selected { mix(raw(EDGE),raw(TEAL),0.22) }else{raw(EDGE)};
++    face(at(x,y,w,h),w,h,if selected{7.}else{10.},1.,
++        Finish{top:back,bottom:back,rim},None)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[::core::prelude::v1::test]
++    fn button_edges_have_mirrored_partial_coverage_at_windows_scales() {
++        for scale in [1_f32,1.25,1.5,1.75,2.,2.5,3.] {
++            let w=(80.*scale).round() as u32;
++            let h=(36.*scale).round() as u32;
++            let colors=Finish{top:0x123456,bottom:0x123456,rim:0x345678};
++            let image=raster(Key{width:w,height:h,radius:(8.*scale).round() as u32,border:scale.round() as u32,colors});
++            let alpha=|x,y|image.get_pixel(x,y)[3];
++            assert_eq!(alpha(0,0),0);
++            assert_eq!(image.get_pixel(w/2,h/2).0,[0x56,0x34,0x12,255]);
++            assert_eq!(image.get_pixel(w/2,0).0,[0x78,0x56,0x34,255]);
++            assert!(image.pixels().any(|p|p[3]>0 && p[3]<255));
++            for y in 0..h { for x in 0..w {
++                assert_eq!(alpha(x,y),alpha(w-1-x,h-1-y));
++            }}
++        }
++    }
++}
++
++pub(super) fn option(x:f32,y:f32,w:f32,h:f32,on:bool,enabled:bool)->Div {
++    let fill=raw(if on {TINT}else{PANEL});
++    let line=mix(raw(EDGE),raw(TEAL),if on {0.74}else{0.});
++    let hint=mix(fill,raw(TINT),0.35);
++    face(at(x,y,w,h),w,h,10.,1.,Finish{top:fill,bottom:fill,rim:line},
++        enabled.then_some(Finish{top:hint,bottom:hint,rim:mix(line,raw(TEAL),0.52)}))
++}
 diff --git a/rust/crates/nekodrop-gpui/src/desk.rs b/rust/crates/nekodrop-gpui/src/desk.rs
-index fcbeaff26965502f82993fe555cbb1cc582af144..3bdaf96c4d4b1d0707b3a05f0d252387fb2068ac 100644
+index fcbeaff26965502f82993fe555cbb1cc582af144..122424b7aad80615819c175c3b5d1b7a1c5a801f 100644
 --- a/rust/crates/nekodrop-gpui/src/desk.rs
 +++ b/rust/crates/nekodrop-gpui/src/desk.rs
 @@ -7,10 +7,9 @@ use serde_json::json;
@@ -1513,7 +1753,7 @@ index fcbeaff26965502f82993fe555cbb1cc582af144..3bdaf96c4d4b1d0707b3a05f0d252387
 +            let snap=|n:Pixels|px((f32::from(n)*scale).round()/scale);
 +            let side=px(pixels as f32/scale);
 +            let rect=Bounds::new(point(snap(b.origin.x),snap(b.origin.y)),size(side,side));
-+            let _=win.paint_image(rect,Corners::default(),render_symbol(self.index,pixels,self.color),0,false);
++            let _=win.paint_image(rect, rect,Corners::default(),render_symbol(self.index,pixels,self.color),0,false);
 +        }).size_full()
 +    }
 +}
@@ -1896,7 +2136,7 @@ index fcbeaff26965502f82993fe555cbb1cc582af144..3bdaf96c4d4b1d0707b3a05f0d252387
          if key=="escape" && self.desk.radar && !self.state.devices.iter().any(|v|v["confirmCancel"]==true) {
              self.desk_switch(false,false,w,cx);
              cx.stop_propagation();
-@@ -203,49 +562,20 @@ impl Ui {
+@@ -203,49 +562,21 @@ impl Ui {
          if key=="v" && e.keystroke.modifiers.control && self.desk.receive {
              self.desk_switch(false,false,w,cx);
          }
@@ -1907,7 +2147,9 @@ index fcbeaff26965502f82993fe555cbb1cc582af144..3bdaf96c4d4b1d0707b3a05f0d252387
 +        }
          if key=="escape" || (key=="v" && e.keystroke.modifiers.control) {
              self.radar_keys(e,w,cx);
-         } else if !self.desk.receive && !self.desk.radar {
+-        } else if !self.desk.receive && !self.desk.radar {
++        } else if !self.desk.receive && !self.desk.radar && self.workspace_focused(w) {
++            // A button reached via Tab owns Enter. Never submit a second transfer.
              self.cast_send_keys(e,w,cx);
          }
      }
@@ -1953,7 +2195,7 @@ index fcbeaff26965502f82993fe555cbb1cc582af144..3bdaf96c4d4b1d0707b3a05f0d252387
          let registered = nekodrop_core::modules::Modules::VIEWS;
          let views: Vec<usize> = if self.demo || self.live.is_none() {
              (0..registered.len()).collect()
-@@ -266,34 +596,34 @@ impl Ui {
+@@ -266,34 +597,34 @@ impl Ui {
                  }));
          }
          if len != 0 {
@@ -2000,7 +2242,7 @@ index fcbeaff26965502f82993fe555cbb1cc582af144..3bdaf96c4d4b1d0707b3a05f0d252387
                          if let Some(t)=s.state.update_tag.clone(){s.dispatch(live::Action::Skip(t))}
                          s.banner=false;
                      }));
-@@ -307,10 +637,10 @@ impl Ui {
+@@ -307,10 +638,10 @@ impl Ui {
              let busy=self.state.race["busy"].is_string();
              let mode=if busy{"正在校验"}else if self.state.race["dir"]==0{"发送 1 GB"}else{"等待接收 1 GB"};
              let mut row=card(y,48.).child(txt(16.,24.,240.,format!("竞速 · {name} · {mode}"),13.,INK))
@@ -2013,7 +2255,7 @@ index fcbeaff26965502f82993fe555cbb1cc582af144..3bdaf96c4d4b1d0707b3a05f0d252387
                      |s,_,cx|xiaomi_share::open(s,cx)));
              }
              d=d.child(row);
-@@ -319,56 +649,6 @@ impl Ui {
+@@ -319,56 +650,6 @@ impl Ui {
          (d,y)
      }
      pub(super) fn desk_home(&mut self,mut root:Div,width:f32,height:f32,w:&mut Window,cx:&mut Context<Self>)->Div{
@@ -2070,7 +2312,7 @@ index fcbeaff26965502f82993fe555cbb1cc582af144..3bdaf96c4d4b1d0707b3a05f0d252387
          let plugin_page = || settings_slot("set.tab.plugins").or_else(|| settings_slot("set.tab.general"));
          if self.nav.tab.is_some_and(|i|i>=apps::FIRST && self.state.apps.page(i).is_none()){
              self.navigate(plugin_page(),w,cx);
-@@ -380,46 +660,82 @@ impl Ui {
+@@ -380,46 +661,82 @@ impl Ui {
                  self.navigate(plugin_page(),w,cx);
              }
          }
@@ -2190,7 +2432,7 @@ index fcbeaff26965502f82993fe555cbb1cc582af144..3bdaf96c4d4b1d0707b3a05f0d252387
      }
  }
  
-@@ -480,8 +796,9 @@ mod tests{
+@@ -480,8 +797,9 @@ mod tests{
      }
      #[::core::prelude::v1::test]
      fn control_surface_has_space_for_the_primary_action(){
@@ -6936,7 +7178,7 @@ index ba1a178476d17b97628520d70715c6db8fa93aac..1a17f488a2ed7c03e08da60870b445d1
      }
      pub(super) fn stage(&mut self, width: f32, h: f32, win: &Window, cx: &mut Context<Self>) -> Div {
 diff --git a/rust/crates/nekodrop-gpui/src/shell.rs b/rust/crates/nekodrop-gpui/src/shell.rs
-index 47a7f5efdd0e80020ac0bfc00204d741d32546d3..0dc6a359308ea47eea01266cfa1b7aa74bf89eda 100644
+index 47a7f5efdd0e80020ac0bfc00204d741d32546d3..69ae4ca4609c7dd0ffb215abbaf60a803c45a319 100644
 --- a/rust/crates/nekodrop-gpui/src/shell.rs
 +++ b/rust/crates/nekodrop-gpui/src/shell.rs
 @@ -247,7 +247,7 @@ pub fn start(
@@ -6948,6 +7190,18 @@ index 47a7f5efdd0e80020ac0bfc00204d741d32546d3..0dc6a359308ea47eea01266cfa1b7aa7
  }
  
  // Windows that accept dropped files, so the floating pill is not needed there.
+@@ -462,9 +462,9 @@ async fn drive(
+             host.update(settings.clone(), with_panels(snapshot(&settings, &ui.state), &panels));
+         }
+         cx.update(|cx| {
+-                // QingDrop hosts the account editor in its own Main window.
++                // QingDrop hosts the account editor in the shared desktop window.
+                 let main = cx.windows().iter().filter_map(|h| h.downcast::<Ui>())
+-                    .find(|h| h.read(cx).is_ok_and(|u| u.page == Main && u.desk.control));
++                    .find(|h| h.read(cx).is_ok_and(|u| matches!(u.page, Main | Send) && u.desk.control));
+                 if toggle && open.is_none() && settings.finder_look {
+                     if crate::finder::is_open(cx) {
+                         crate::finder::close(cx);
 @@ -481,7 +481,7 @@ async fn drive(
                              .windows()
                              .iter()
