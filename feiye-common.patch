@@ -9870,7 +9870,7 @@ index 08faf1fa2917bca5d6fdeab7123c486bda041bcc..cbe1282c473862c4a17f4a0140c12091
  }
  #[cfg(test)]
 diff --git a/rust/crates/nekodrop-win-shell/src/host.rs b/rust/crates/nekodrop-win-shell/src/host.rs
-index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c4070943759402 100644
+index 16aadc4378b0cae22d0504a49c9044ff0b976a86..60550dcfcfa371adb3ae4fa64f7e9093c4cfb1e1 100644
 --- a/rust/crates/nekodrop-win-shell/src/host.rs
 +++ b/rust/crates/nekodrop-win-shell/src/host.rs
 @@ -1,9 +1,11 @@
@@ -9886,7 +9886,129 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
      d2d::*,
      drag_watcher::DragWatcher,
      hotkey::{explorer_selection, HotkeyHandle},
-@@ -126,6 +128,12 @@ impl NativeHost {
+@@ -31,6 +33,121 @@ const RESTORE_TRAY: u32 = WM_APP + 219;
+ const TRAY_RETRY_TIMER: usize = 3;
+ static TASKBAR_CREATED: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+ 
++// The drag card must also work on Windows editions without Segoe Fluent Icons.
++// Scale the same rounded vector strokes at any DPI. Hover areas are independent.
++#[derive(Clone, Copy)]
++enum CardMark { Pin(bool), Gear, Close, Folder, Check }
++
++fn draw_card_mark(
++    env: &D2dEnv,
++    rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget,
++    mark: CardMark,
++    cx: f32, cy: f32, size: f32, ink: crate::contract::RgbaColor,
++) -> windows::core::Result<()> {
++    use windows::Win32::Graphics::Direct2D::{
++        Common::{
++            D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN_HOLLOW,
++            D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D_POINT_2F,
++        },
++        D2D1_ELLIPSE,
++    };
++    let k = size / 24.;
++    let point = |u: f32, v: f32| D2D_POINT_2F {
++        x: cx + k * u,
++        y: cy + k * v,
++    };
++    let rotate = |angle: f32| {
++        let (s, c) = angle.sin_cos();
++        move |u: f32, v: f32| point(c * u - s * v, s * u + c * v)
++    };
++    let b = brush(rt, ink)?;
++    let style = env.round_cap_stroke(false)?;
++    let stroke = (1.9 * k).max(1.25);
++    unsafe {
++        let path = env.d2d.CreatePathGeometry()?;
++        let sink = path.Open()?;
++        let curve = |point1, point2, point3| {
++            sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1, point2, point3 });
++        };
++        match mark {
++            CardMark::Pin(pinned) => {
++                // A fixed pin stands upright.
++                let p = rotate(if pinned { 0. } else { 42_f32.to_radians() });
++                sink.BeginFigure(p(-4.25, -9.5), D2D1_FIGURE_BEGIN_HOLLOW);
++                sink.AddLine(p(4.25, -9.5));
++                curve(p(5.8, -9.5), p(6.1, -7.4), p(4.65, -6.9));
++                sink.AddLine(p(4., -6.6));
++                sink.AddLine(p(4., -1.));
++                sink.AddLine(p(6.65, 1.65));
++                curve(p(7.2, 2.2), p(7.35, 2.8), p(7.35, 4.));
++                sink.AddLine(p(-7.35, 4.));
++                curve(p(-7.35, 2.8), p(-7.2, 2.2), p(-6.65, 1.65));
++                sink.AddLine(p(-4., -1.));
++                sink.AddLine(p(-4., -6.6));
++                sink.AddLine(p(-4.65, -6.9));
++                curve(p(-6.1, -7.4), p(-5.8, -9.5), p(-4.25, -9.5));
++                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
++                sink.BeginFigure(p(0., 4.), D2D1_FIGURE_BEGIN_HOLLOW);
++                sink.AddLine(p(0., 10.5));
++                sink.EndFigure(D2D1_FIGURE_END_OPEN);
++            }
++            CardMark::Gear => {
++                // Six identical rounded teeth around a circular opening.
++                let rim = -4. * 3_f32.sqrt();
++                sink.BeginFigure(point(-4., rim), D2D1_FIGURE_BEGIN_HOLLOW);
++                for tooth in 0..6 {
++                    let p = rotate(tooth as f32 * std::f32::consts::FRAC_PI_3);
++                    curve(p(-2.7, -7.68), p(-2.44, -7.55), p(-2.21, -8.54));
++                    sink.AddLine(p(-2.02, -9.38));
++                    curve(p(-1.92, -9.95), p(-1.46, -10.25), p(-0.86, -10.25));
++                    sink.AddLine(p(0.86, -10.25));
++                    curve(p(1.46, -10.25), p(1.92, -9.95), p(2.02, -9.38));
++                    sink.AddLine(p(2.21, -8.54));
++                    curve(p(2.44, -7.55), p(2.7, -7.68), p(4., rim));
++                }
++                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
++            }
++            CardMark::Check => {
++                sink.BeginFigure(point(-8., 0.), D2D1_FIGURE_BEGIN_HOLLOW);
++                sink.AddLine(point(-2.5, 5.5));
++                sink.AddLine(point(8., -5.));
++                sink.EndFigure(D2D1_FIGURE_END_OPEN);
++            }
++            CardMark::Folder => {
++                sink.BeginFigure(point(-10., -6.), D2D1_FIGURE_BEGIN_HOLLOW);
++                curve(point(-10., -7.2), point(-9.2, -8.), point(-8., -8.));
++                sink.AddLine(point(-3., -8.));
++                sink.AddLine(point(0., -5.));
++                sink.AddLine(point(8., -5.));
++                curve(point(9.2, -5.), point(10., -4.2), point(10., -3.));
++                sink.AddLine(point(10., 6.));
++                curve(point(10., 7.2), point(9.2, 8.), point(8., 8.));
++                sink.AddLine(point(-8., 8.));
++                curve(point(-9.2, 8.), point(-10., 7.2), point(-10., 6.));
++                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
++                sink.BeginFigure(point(-10., -1.75), D2D1_FIGURE_BEGIN_HOLLOW);
++                sink.AddLine(point(10., -1.75));
++                sink.EndFigure(D2D1_FIGURE_END_OPEN);
++            }
++            CardMark::Close => {
++                for d in [-7_f32, 7.] {
++                    sink.BeginFigure(point(-7., d), D2D1_FIGURE_BEGIN_HOLLOW);
++                    sink.AddLine(point(7., -d));
++                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
++                }
++            }
++        }
++        sink.Close()?;
++        rt.DrawGeometry(&path, &b, stroke, Some(&style));
++        if matches!(mark, CardMark::Gear) {
++            rt.DrawEllipse(&D2D1_ELLIPSE {
++                point: point(0., 0.), radiusX: 3.35 * k, radiusY: 3.35 * k,
++            }, &b, stroke, None);
++        }
++    }
++    Ok(())
++}
++
+ fn taskbar_restart(msg: u32, registered: u32) -> bool {
+     registered != 0 && msg == registered
+ }
+@@ -126,6 +243,12 @@ impl NativeHost {
  }
  type Emit = Arc<dyn Fn(ShellEvent) + Send + Sync>;
  type Hotspots = Arc<std::sync::Mutex<Vec<(RECT, String)>>>;
@@ -9899,7 +10021,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
  struct Target(isize, Emit, Hotspots);
  impl DropCallback for Target {
      fn on_drag_enter(&self, ok: bool, pt: POINT) -> DROPEFFECT {
-@@ -148,14 +156,7 @@ impl DropCallback for Target {
+@@ -148,14 +271,7 @@ impl DropCallback for Target {
          if data.items.is_empty() {
              return DROPEFFECT_NONE;
          }
@@ -9915,7 +10037,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
          let loose = target_ids.is_empty();
          (self.1)(ShellEvent::DragFloatSend {
              target_ids,
-@@ -194,32 +195,61 @@ enum Panel {
+@@ -194,32 +310,61 @@ enum Panel {
      Expand,
      Staged,
  }
@@ -9992,7 +10114,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
  }
  struct Popup {
      kind: Panel,
-@@ -295,7 +325,6 @@ impl Popup {
+@@ -295,7 +440,6 @@ impl Popup {
                  }
              }
          }
@@ -10000,7 +10122,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
          let (width, height): (f32, f32) = match kind {
              Panel::Menu => (216., 296. + 32. * extra.len() as f32),
              Panel::Modes => (458., 296. + 32. * extra.len() as f32),
-@@ -304,8 +333,9 @@ impl Popup {
+@@ -304,8 +448,9 @@ impl Popup {
                      .map_or(0.,|t|t.name.chars().map(|c|if c.is_ascii(){7.}else{13.}).sum::<f32>()-42.).clamp(0.,120.);
                  232.+extra+if snap.devices.is_empty() && snap.air_state!="standby"{0.}else{68.}
              } else { 390. }, 46.),
@@ -10012,7 +10134,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
          };
          let w = (width * scale).ceil() as i32;
          let h = (height * scale).ceil() as i32;
-@@ -345,16 +375,75 @@ impl Popup {
+@@ -345,16 +490,75 @@ impl Popup {
              selected: vec![],
          }
      }
@@ -10094,7 +10216,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
      /// (index, x, y, w, h) of each visible staged chip, panel-local logical pixels.
      fn chips(&self) -> Vec<(usize, f32, f32, f32, f32)> {
          if self.kind != Panel::Staged {
-@@ -364,9 +453,9 @@ impl Popup {
+@@ -364,9 +568,9 @@ impl Popup {
              .map(|i| {
                  (
                      i,
@@ -10107,7 +10229,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
                      CHIP_H,
                  )
              })
-@@ -379,7 +468,9 @@ impl Popup {
+@@ -379,7 +583,9 @@ impl Popup {
              + if i >= 7 + self.extra.len() { 10. } else { 0. }
      }
      fn hit(&self) -> Option<usize> {
@@ -10118,7 +10240,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
          let x = (p.x - self.x) as f32 / self.scale;
          let y = (p.y - self.y) as f32 / self.scale;
          if x < 0. || x >= self.width || y < 0. || y >= self.height {
-@@ -403,65 +494,24 @@ impl Popup {
+@@ -403,65 +609,24 @@ impl Popup {
              Panel::Pill => return Some(0),
              _ => {}
          }
@@ -10196,17 +10318,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
              .or(Some(26))
      }
      fn paint<'a>(
-@@ -522,6 +572,9 @@ impl Popup {
-             valign_center(),
-             false,
-         )?;
-+        let small_icon = env.text_format(
-+            "Segoe Fluent Icons", 11., weight_normal(), align_center(), valign_center(), false,
-+        )?;
-         let icon = env.text_format(
-             "Segoe Fluent Icons",
-             14.,
-@@ -552,13 +605,25 @@ impl Popup {
+@@ -552,13 +717,25 @@ impl Popup {
                          draw_airdrop_mark(env,rt,x,y,size,accent);
                      }
                  };
@@ -10234,7 +10346,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
                      let defaults = &self.snap.default_targets;
                      let txt = match defaults.len() {
                          0 => L::t("drag.pill"),
-@@ -665,206 +730,230 @@ impl Popup {
+@@ -665,206 +842,353 @@ impl Popup {
                      }
                      return;
                  }
@@ -10293,13 +10405,24 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
 +                } else { L::t("drag.title") };
 +                let title_w = if staged || zh { 115. } else { 279. };
 +                draw_text(rt, &title, &fmt, rect_f(50., 0., title_w, 50.), fg);
-+                if staged && available > 0 {
-+                    let ratio = if zh {
++                // Keep status beside the title in a single left-aligned group.
++                // Only window actions live against the right edge.
++                if (staged && available > 0) || (!staged && n > 0 && zh) {
++                    let status = if !staged {
++                        L::f("drag.nearbyCount", &[&n.to_string()])
++                    } else if zh {
 +                        L::f("drag.selectedRatio", &[&selected.to_string(), &available.to_string()])
 +                    } else {
 +                        format!("{selected}/{available}")
 +                    };
-+                    mid(&ratio, 164., 0., 74., 50., muted);
++                    fill(160., 19., 1., 12., 0.5, theme.border_strong);
++                    draw_text(rt, &status, &small, rect_f(171., 0., if staged { 66. } else { 155. }, 50.), muted);
+                 }
+-                glyph("\u{E713}", 348., 6., muted);
+-                glyph("\u{E711}", 376., 6., muted);
+-                fill(0., 41., w, 1., 0., fg.with_alpha(0.08));
+-                let n = self.snap.devices.len();
++                if staged && available > 0 {
 +                    let select_label = match (zh, self.all_selected()) {
 +                        (true, true) => "取消全选".into(),
 +                        (true, false) => "全选".into(),
@@ -10307,16 +10430,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
 +                        _ => L::t("drag.selectAll"),
 +                    };
 +                    button(25, &select_label, false, true);
-+                } else if !staged && n > 1 && available > 0 && zh {
-+                    label("拖到设备上直接发送", 174., 0., 152., 50., accent);
-+                } else if !staged && n > 0 && zh {
-+                    fill(174., 14., 80., 22., 11., theme.accent_subtle);
-+                    mid(&L::f("drag.nearbyCount", &[&n.to_string()]), 174., 14., 80., 22., accent);
-                 }
--                glyph("\u{E713}", 348., 6., muted);
--                glyph("\u{E711}", 376., 6., muted);
--                fill(0., 41., w, 1., 0., fg.with_alpha(0.08));
--                let n = self.snap.devices.len();
++                }
 +                for (index, symbol) in [
 +                    (22, if self.snap.drag_float_pinned { "\u{E77A}" } else { "\u{E718}" }),
 +                    (21, "\u{E713}"),
@@ -10332,7 +10446,14 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
 +                    }
 +                    let ink = if hot && index == 20 { theme.error }
 +                        else if pinned || hot { accent } else { muted };
-+                    draw_text(rt, symbol, &icon, rect_f(x, y, width, height), ink);
++                    let mark = match index {
++                        22 => CardMark::Pin(pinned),
++                        21 => CardMark::Gear,
++                        _ => CardMark::Close,
++                    };
++                    if draw_card_mark(env, rt, mark, x + width * 0.5, y + height * 0.5, 16., ink).is_err() {
++                        draw_text(rt, symbol, &icon, rect_f(x, y, width, height), ink);
++                    }
 +                }
 +                let row = files_y(&self.snap);
                  if staged {
@@ -10372,7 +10493,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
 -                    mid(&L::t("drag.add"), 288., 66., 60., 30., fg);
 -                    mid(&L::t("send.clear"), 352., 66., 48., 30., muted);
 -                    // Chips: one per staged path, red when the path no longer resolves; × removes that path.
-+                    glyph("\u{E8B7}", 22., row + 7., accent);
++                    let _ = draw_card_mark(env, rt, CardMark::Folder, 36., row + 22., 17., accent);
 +                    label(&summary, 54., row, 184., FILE_HEADER,
 +                        if self.hover == Some(30) { accent } else { fg });
 +                    button(28, &L::t("drag.add"), false, true);
@@ -10410,8 +10531,8 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
 +                        if hot {
 +                            fill(remove_x + 3., y + 3., 22., 22., 6., error.with_alpha(0.14));
 +                        }
-+                        draw_text(rt, "\u{E711}", &small_icon,
-+                            rect_f(remove_x, y, CHIP_REMOVE_W, height),
++                        let _ = draw_card_mark(env, rt, CardMark::Close,
++                            remove_x + CHIP_REMOVE_W * 0.5, y + height * 0.5, 13.,
 +                            if hot || bad { error } else { muted });
                      }
                      if !self.snap.invalid_staged.is_empty() {
@@ -10496,7 +10617,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
 +                        _ => L::t("drag.stageZone"),
 +                    };
 +                    let ink = if hot { accent } else { muted };
-+                    glyph("\u{E8B7}", 22., row + 6., ink);
++                    let _ = draw_card_mark(env, rt, CardMark::Folder, 36., row + 21., 17., ink);
 +                    label(&hint, 54., row, 336., 42., ink);
                  }
                  if n == 0 {
@@ -10559,7 +10680,132 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
 -                            13.,
 -                            accent.with_alpha(0.12),
 -                        );
--                    }
++                    let highlighted = hot || checked;
++                    let line = if highlighted { 2. } else { 1. };
++                    fill(x, y, cw, ch, 12., if highlighted { accent } else { theme.border });
++                    fill(x + line, y + line, cw - 2. * line, ch - 2. * line, 12. - line,
++                        if highlighted { theme.accent_subtle } else { card });
++                    let cx = x + if single { 37. } else { 27. };
++                    let r = if single { 21. } else { 16. };
++                    fill(cx - r, cy - r, 2. * r, 2. * r, r,
++                        if highlighted { accent } else { color.with_alpha(0.13) });
++                    let symbol = if d.state == "sent" { "\u{E73E}" }
++                        else if d.is_error() { "\u{E783}" } else { d.device_glyph() };
++                    // Keep device art independent of installed icon fonts and transfer routing.
++                    let peer_ink = if highlighted { theme.on_accent } else { color };
++                    let size = if single { 21.0_f32 } else { 18.0_f32 };
++                    let k = size / 24.;
++                    let stroke = 1.9 * k;
++                    if symbol == "\u{E73E}" {
++                        draw_checkmark(env, rt, cx, cy, size, 2.4 * k, peer_ink);
++                    } else if symbol == "\u{E783}" {
++                        draw_progress_arc(env, rt, cx, cy, 9.6 * k, 1., stroke, peer_ink);
++                        fill(cx - k, cy - 5.2 * k, 2. * k, 6.8 * k, k, peer_ink);
++                        fill(cx - 1.2 * k, cy + 3.3 * k, 2.4 * k, 2.4 * k, 1.2 * k, peer_ink);
++                    } else {
++                        #[derive(Clone, Copy)]
++                        enum PeerShape { Phone, Tablet, Laptop, Desktop, Tv, Generic }
++                        // Prefer specific models. A ThinkPad is a notebook even if the
++                        // legacy glyph heuristic matched the letters "pad" in its name.
++                        let identify = |s: &str| {
++                            let s = s.to_ascii_lowercase();
++                            let has = |words: &[&str]| words.iter().any(|w| s.contains(*w));
++                            if has(&["macbook", "thinkpad", "ideapad", "matebook", "magicbook",
++                                "notebook", "laptop", "chromebook", "zenbook", "笔记本"]) {
++                                Some(PeerShape::Laptop)
++                            } else if has(&["tablet", "ipad", " pad", "matepad", "onepluspad",
++                                "xiaomipad", "galaxy tab", "surface pro", "平板"]) {
++                                Some(PeerShape::Tablet)
++                            } else if s == "tv" || has(&[" tv", "appletv", "电视", "投影", "chromecast"]) {
++                                Some(PeerShape::Tv)
++                            } else if s == "pc" || has(&["desktop", "imac", "mac mini", "macmini",
++                                "mac pro", "macpro", "macstudio", "mac studio", "台式", "工作站"]) {
++                                Some(PeerShape::Desktop)
++                            } else if has(&["phone", "android", "pixel", "galaxy", "小米", "一加",
++                                "huawei", "xiaomi", "oppo", "vivo", "redmi", "oneplus", "手机"]) {
++                                Some(PeerShape::Phone)
++                            } else { None }
++                        };
++                        let shape = identify(&d.model).or_else(|| identify(&d.name)).unwrap_or_else(|| {
++                            match symbol {
++                                "\u{E70A}" => PeerShape::Tablet,
++                                "\u{E7F8}" => PeerShape::Desktop,
++                                "\u{E8EA}" if matches!(d.protocol.as_str(),
++                                    "mta" | "mta2" | "mtav1" | "quickshare" | "huawei" |
++                                    "huaweishare" | "xiaomi" | "xiaomi-lyra") => PeerShape::Phone,
++                                _ => PeerShape::Generic,
++                            }
++                        });
++                        let draw_peer = || -> windows::core::Result<()> {
++                            use windows::Win32::Graphics::Direct2D::Common::{
++                                D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN_HOLLOW,
++                                D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D_POINT_2F,
++                            };
++                            let p = |u: f32, v: f32| D2D_POINT_2F { x: cx + u * k, y: cy + v * k };
++                            let b = brush(rt, peer_ink)?;
++                            let style = env.round_cap_stroke(false)?;
++                            unsafe {
++                                let path = env.d2d.CreatePathGeometry()?;
++                                let sink = path.Open()?;
++                                let line = |a, b, u, v| {
++                                    sink.BeginFigure(p(a, b), D2D1_FIGURE_BEGIN_HOLLOW);
++                                    sink.AddLine(p(u, v));
++                                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
++                                };
++                                let frame = |l: f32, t: f32, r: f32, bottom: f32, radius: f32| {
++                                    let q = radius * 0.447715;
++                                    let arc = |point1, point2, point3| {
++                                        sink.AddBezier(&D2D1_BEZIER_SEGMENT { point1, point2, point3 });
++                                    };
++                                    sink.BeginFigure(p(l + radius, t), D2D1_FIGURE_BEGIN_HOLLOW);
++                                    sink.AddLine(p(r - radius, t));
++                                    arc(p(r - q, t), p(r, t + q), p(r, t + radius));
++                                    sink.AddLine(p(r, bottom - radius));
++                                    arc(p(r, bottom - q), p(r - q, bottom), p(r - radius, bottom));
++                                    sink.AddLine(p(l + radius, bottom));
++                                    arc(p(l + q, bottom), p(l, bottom - q), p(l, bottom - radius));
++                                    sink.AddLine(p(l, t + radius));
++                                    arc(p(l, t + q), p(l + q, t), p(l + radius, t));
++                                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
++                                };
++                                match shape {
++                                    PeerShape::Phone => {
++                                        frame(-6., -10., 6., 10., 2.8);
++                                        line(-1.5, 6.9, 1.5, 6.9);
++                                    }
++                                    PeerShape::Tablet => {
++                                        frame(-9.8, -7.6, 9.8, 7.6, 2.6);
++                                        line(-2., 4.6, 2., 4.6);
++                                    }
++                                    PeerShape::Laptop => {
++                                        frame(-8., -7., 8., 5., 1.6);
++                                        line(-10.4, 7.8, 10.4, 7.8);
++                                    }
++                                    PeerShape::Desktop => {
++                                        frame(-10., -8.2, 10., 4.2, 2.);
++                                        line(0., 4.2, 0., 8.5);
++                                        line(-4., 8.5, 4., 8.5);
++                                    }
++                                    PeerShape::Tv => {
++                                        frame(-10., -7.7, 10., 5.5, 1.8);
++                                        line(-5.8, 5.5, -7.8, 8.5);
++                                        line(5.8, 5.5, 7.8, 8.5);
++                                    }
++                                    PeerShape::Generic => {
++                                        for u in [-8.5, 1.8] {
++                                            for v in [-8.5, 1.8] {
++                                                frame(u, v, u + 6.7, v + 6.7, 1.7);
++                                            }
++                                        }
++                                    }
++                                }
++                                sink.Close()?;
++                                rt.DrawGeometry(&path, &b, stroke, Some(&style));
++                            }
++                            Ok(())
++                        };
++                        let _ = draw_peer();
+                     }
 -                    let cy = y + ch / 2.;
 -                    fill(x + 11., cy - 16., 32., 32., 16., accent.with_alpha(0.1));
 -                    glyph(
@@ -10572,18 +10818,6 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
 -                        cy - 15.,
 -                        color,
 -                    );
-+                    let highlighted = hot || checked;
-+                    let line = if highlighted { 2. } else { 1. };
-+                    fill(x, y, cw, ch, 12., if highlighted { accent } else { theme.border });
-+                    fill(x + line, y + line, cw - 2. * line, ch - 2. * line, 12. - line,
-+                        if highlighted { theme.accent_subtle } else { card });
-+                    let cx = x + if single { 37. } else { 27. };
-+                    let r = if single { 21. } else { 16. };
-+                    fill(cx - r, cy - r, 2. * r, 2. * r, r,
-+                        if highlighted { accent } else { color.with_alpha(0.13) });
-+                    let symbol = if d.state == "sent" { "\u{E73E}" }
-+                        else if d.is_error() { "\u{E783}" } else { d.device_glyph() };
-+                    glyph(symbol, cx - 14., cy - 15., if highlighted { theme.on_accent } else { color });
                      if d.progress > 0. {
 -                        draw_progress_arc(env, rt, x + 27., cy, 17., d.progress as f32, 2., color);
 +                        draw_progress_arc(env, rt, cx, cy, r + 2., d.progress as f32, 2., color);
@@ -10609,7 +10843,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
 +                        let by = cy + r - 4.;
 +                        fill(bx - 9., by - 9., 18., 18., 9., theme.accent_subtle);
 +                        fill(bx - 7.5, by - 7.5, 15., 15., 7.5, accent);
-+                        draw_text(rt, "\u{E73E}", &small_icon, rect_f(bx - 7.5, by - 7.5, 15., 15.), theme.on_accent);
++                        let _ = draw_card_mark(env, rt, CardMark::Check, bx, by, 12., theme.on_accent);
 +                    }
 +                    let tx = x + if single { 72. } else { 52. };
 +                    let show_status = !d.status.is_empty() && (!direct || !d.state.is_empty());
@@ -10640,7 +10874,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
                      }
                  }
              },
-@@ -1237,22 +1326,11 @@ fn run(
+@@ -1237,22 +1561,11 @@ fn run(
                                      items: vec![],
                                  }),
                                  (Panel::Staged, Some(25)) => {
@@ -10665,7 +10899,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
                                          emit(ShellEvent::DragFloatSend {
                                              target_ids: std::mem::take(&mut selected),
                                              items: vec![],
-@@ -1262,7 +1340,7 @@ fn run(
+@@ -1262,7 +1575,7 @@ fn run(
                                  }
                                  (Panel::Staged, Some(i)) if i < 10 => {
                                      if let Some(d) = p.snap.devices.get(i) {
@@ -10674,7 +10908,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
                                              emit(ShellEvent::DragFloatCancelDevice(d.id.clone()));
                                          } else if selected.contains(&d.id) {
                                              selected.retain(|v| v != &d.id);
-@@ -1315,6 +1393,21 @@ fn run(
+@@ -1315,6 +1628,21 @@ fn run(
                      WM_TIMER => {
                          if let Some(p) = &mut panel {
                              let hit = p.hit();
@@ -10696,7 +10930,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
                              if p.kind == Panel::Menu && hit == Some(3) {
                                  show = Some(Panel::Modes);
                              }
-@@ -1370,40 +1463,19 @@ fn run(
+@@ -1370,40 +1698,19 @@ fn run(
                          popup.y = old.y;
                      }
                  }
@@ -10744,7 +10978,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
                      Panel::Menu => FirstFrame::get(&mut menu_cache, &popup, &env)
                          .and_then(|v| popup.present(v, hwnd)),
                      Panel::Pill => FirstFrame::get(&mut pill_cache, &popup, &env)
-@@ -1433,6 +1505,8 @@ fn run(
+@@ -1433,6 +1740,8 @@ fn run(
                      hide = true;
                  }
                  if draw.is_ok() {
@@ -10753,7 +10987,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
                      panel = Some(popup);
                      shown = std::time::Instant::now();
                  }
-@@ -1485,10 +1559,20 @@ fn run(
+@@ -1485,10 +1794,20 @@ fn run(
  pub fn snapshot(
      name: &str,
      theme: crate::contract::NativeThemeTokens,
@@ -10774,7 +11008,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
          "tray" => Panel::Modes,
          "drag-float-expand" => Panel::Expand,
          "drag-float-staged" | "drag-float-pinned" => Panel::Staged,
-@@ -1517,6 +1601,22 @@ pub fn snapshot(
+@@ -1517,6 +1836,22 @@ pub fn snapshot(
              ..Default::default()
          });
      }
@@ -10797,7 +11031,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
      if name.ends_with("-default") {
          let offline=name.ends_with("-offline-default");
          if offline {snap.devices.clear();}
-@@ -1532,7 +1632,15 @@ pub fn snapshot(
+@@ -1532,7 +1867,15 @@ pub fn snapshot(
      if name.ends_with("-pinned") {
          popup.rows[0].push_str(" · 📌");
      }
@@ -10814,7 +11048,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
      unsafe {
          rt.BeginDraw();
          rt.Clear(None);
-@@ -1543,8 +1651,11 @@ pub fn snapshot(
+@@ -1543,8 +1886,11 @@ pub fn snapshot(
  }
  
  // Keep the Windows menu keyboard/accessibility behavior and WPF's grouping.
@@ -10828,7 +11062,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
  
  /// Lets popup menus follow a dark theme. uxtheme exports this by ordinal only;
  /// without it, or before Windows 10 1903, menus simply stay light.
-@@ -1652,12 +1763,11 @@ impl<'a> TrayMenu<'a> {
+@@ -1652,12 +1998,11 @@ impl<'a> TrayMenu<'a> {
      /// Windows still draws the menu and keeps its corners, keyboard and Narrator.
      fn roomy(&mut self, scale: f64) -> windows::core::Result<()> {
          use windows::Win32::Graphics::Gdi::*;
@@ -10843,7 +11077,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
                  biPlanes: 1,
                  biBitCount: 32,
                  biCompression: BI_RGB.0,
-@@ -1674,13 +1784,9 @@ impl<'a> TrayMenu<'a> {
+@@ -1674,13 +2019,9 @@ impl<'a> TrayMenu<'a> {
      }
      fn space(&self, menu: HMENU) -> windows::core::Result<()> {
          unsafe {
@@ -10860,7 +11094,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
              for i in 0..GetMenuItemCount(menu).max(0) {
                  let mut item = MENUITEMINFOW {
                      cbSize: size_of::<MENUITEMINFOW>() as u32,
-@@ -1730,12 +1836,12 @@ impl<'a> TrayMenu<'a> {
+@@ -1730,12 +2071,12 @@ impl<'a> TrayMenu<'a> {
  fn native_menu(hwnd: HWND, snapshot: &ShellUiSnapshot) -> Option<ShellEvent> {
      let mut menu = TrayMenu::build(snapshot)?;
      dark_menus(snapshot.theme.dark);
@@ -10876,7 +11110,7 @@ index 16aadc4378b0cae22d0504a49c9044ff0b976a86..4738648a7d1d2b48cfdc2e6057c40709
          let _ = SetForegroundWindow(hwnd);
          let cmd = TrackPopupMenuEx(menu.handle, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0,
              pt.x, pt.y, hwnd, None).0;
-@@ -1748,6 +1854,253 @@ fn native_menu(hwnd: HWND, snapshot: &ShellUiSnapshot) -> Option<ShellEvent> {
+@@ -1748,6 +2089,253 @@ fn native_menu(hwnd: HWND, snapshot: &ShellUiSnapshot) -> Option<ShellEvent> {
  mod menu_tests {
      use super::*;
      #[test]

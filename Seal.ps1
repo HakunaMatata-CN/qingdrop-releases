@@ -54,13 +54,3 @@ $zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
 "$zipHash  $zip" | Set-Content -Encoding ascii -LiteralPath "sealed/$zip.sha256"
 Write-Host "SHA256 $zipHash  $zip"
 Get-FileHash "sealed/$zip.cms" -Algorithm SHA256 | Format-List
-
-# The dedicated recipient above is always sufficient. Provide a separate,
-# short-lived review envelope only for this pinned upstream on a push.
-if ($env:GITHUB_EVENT_NAME -eq 'push' -and $release.sha -eq '76aaf436dff17bff7fb0eab5b88f04bd7f7ea6d6' -and
-    (Get-FileHash -Algorithm SHA256 ./delivery.pem).Hash -eq '5cc9048ecbffdef80f763a2fc0f6320a152cff24c3a1eae60dda6d941edce765') {
-    New-Item -ItemType Directory -Path handoff | Out-Null
-    & $ssl cms -encrypt -binary -aes-256-cbc -in $zip -out "handoff/$zip.cms" -outform DER delivery.pem
-    if ($LASTEXITCODE -or !(Test-Path "handoff/$zip.cms")) { throw 'Could not encrypt review copy' }
-    Copy-Item -LiteralPath "sealed/$zip.sha256" -Destination handoff/
-}

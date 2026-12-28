@@ -112,6 +112,13 @@ def integrate():
         del choices[PROTOCOL]
     staged={line.split('\t',1)[1]:line.split()[1] for line in git('ls-files','--stage').splitlines() if '\t' in line}
     cmd=['git','-C',str(UP),'apply','--index','--whitespace=error-all']
+    def apply_ui(patch):
+        # Report Git's first concrete conflict, including the path, to the CI summary.
+        result = subprocess.run([*cmd,'-'],input=patch,capture_output=True)
+        if result.returncode:
+            lines = result.stderr.decode('utf-8','replace').splitlines()
+            detail = next((line for line in lines if 'error:' in line), 'UI patch failed')
+            raise SystemExit(detail)
     def clean(patch):
         return subprocess.run([*cmd,'--check','-'],input=patch,capture_output=True).returncode==0
     selected=[]
@@ -147,7 +154,7 @@ def integrate():
             else:
                 raise SystemExit('Upstream changes conflict in '+path)
         stats[family]=stats.get(family,0)+1
-    subprocess.run([*cmd,'-'],input=b''.join(selected),check=True)
+    apply_ui(b''.join(selected))
     for path in sorted(UI):
         require(not (UP/path).exists(),'Upstream now provides '+path)
         shutil.copyfile(ROOT/Path(path).name,UP/path)
@@ -155,7 +162,7 @@ def integrate():
     if gpui3:
         # The same three QingDrop sources ship for both API families. Apply
         # the GPUI 0.3 edits only to their staged copies in the build tree.
-        subprocess.run([*cmd,'-'],input=b''.join(panel),check=True)
+        apply_ui(b''.join(panel))
     print('QingDrop adapters:',stats)
 
     # The Feiye layer follows the upstream API. Preserve new upstream
@@ -217,7 +224,7 @@ def integrate():
     seen = re.findall(br'^diff --git a/(\S+) b/\1$', overlay, flags=re.M)
     require(len(seen) == len(additional) and {p.decode('ascii') for p in seen} == additional,
             'Unexpected Feiye overlay file')
-    subprocess.run([*cmd,'-'],input=overlay,check=True)
+    apply_ui(overlay)
     return set(choices)|UI|additional
 
 def snapshot():
