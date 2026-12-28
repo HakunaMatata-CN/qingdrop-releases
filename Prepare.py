@@ -280,7 +280,12 @@ def integrate():
     files = [b'installer/install.ps1',b'rust/crates/nekodrop-gpui/src/wireless.rs']
     require(re.findall(br'^diff --git a/(\S+) b/\1$',handoff,flags=re.M)==files,'Review service repair targets')
     subprocess.run([*cmd,'-'],input=handoff,check=True)
-    return set(choices)|UI|design|fixes|review
+    # Trial 8: verify and bundle the matching firmware before ISCC.
+    handoff = (ROOT/'review8.patch').read_bytes().replace(b'\r\n',b'\n')
+    files = [b'scripts/build-installer.ps1']
+    require(re.findall(br'^diff --git a/(\S+) b/\1$',handoff,flags=re.M)==files,'Review firmware staging target')
+    subprocess.run([*cmd,'-'],input=handoff,check=True)
+    return set(choices)|UI|design|fixes|review|{'scripts/build-installer.ps1'}
 
 def snapshot():
     with zipfile.ZipFile('source.zip','w',zipfile.ZIP_DEFLATED) as z:

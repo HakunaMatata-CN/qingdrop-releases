@@ -144,9 +144,9 @@ function Invoke-WizardFixture {
         }
         $text = [IO.File]::ReadAllText($log)
         foreach ($line in ($text -split "`n")) {
-            if ($line -match 'QingDrop heading|QingDrop font') { Write-Host $line }
+            if ($line -match 'QingDrop heading|QingDrop font|QingDrop setup progress') { Write-Host $line }
         }
-        foreach ($marker in 'QingDrop directory page OK','QingDrop native tasks OK','QingDrop native finish OK') {
+        foreach ($marker in 'QingDrop directory page OK','QingDrop setup progress checks OK','QingDrop native tasks OK','QingDrop native finish OK') {
             if (!$text.Contains($marker)) { throw "Missing wizard check: $marker" }
         }
     } catch {
@@ -176,7 +176,7 @@ function Assert-Desktop([switch]$Platform) {
     foreach ($file in 'tap-windows.exe','driver\test.txt','shell\test.txt') {
         Assert-File "$desktop\repair\$file" "fixture $file"
     }
-    foreach ($file in 'nekodrop-engine.exe','driver\test.txt','radio\test.txt','awdl\test.txt') {
+    foreach ($file in 'nekodrop-engine.exe','driver\test.txt','radio\test.txt','radio\firmware\iwlwifi-so-a0-gf-a0-68.ucode','awdl\test.txt') {
         Assert-File "$desktop\$file" "fixture $file"
     }
 }
@@ -194,7 +194,7 @@ try {
     $stageCreated = $true
     foreach ($file in @(
         'install.ps1','uninstall.ps1','nekodrop.exe','nekodrop-engine.exe','nekodrop-mcp.exe','nekodrop-shell.dll',
-        'shell\test.txt','driver\test.txt','radio\test.txt','awdl\test.txt','tap-windows.exe','setup-tap.ps1',
+        'shell\test.txt','driver\test.txt','radio\test.txt','radio\firmware\iwlwifi-so-a0-gf-a0-68.ucode','awdl\test.txt','tap-windows.exe','setup-tap.ps1',
         'restore.ps1','restore.cmd','report.ps1','report.cmd','appleid-plus-trust.ps1','ordinary.txt'
     )) {
         $path = Join-Path $stage $file
@@ -312,6 +312,14 @@ try {
     Invoke-Fixture 'desktop-alone'
     Assert-Desktop -Platform
     Assert-Image $desktopImage
+    # Simulate failed download after binding has changed (Trial 7).
+    New-ItemProperty -LiteralPath $owner -Name RecoveryPending -Value $desktop -PropertyType String -Force | Out-Null
+    [IO.File]::WriteAllText("$desktop\radio\firmware\iwlwifi-so-a0-gf-a0-68.ucode",'truncated')
+    Invoke-Fixture 'retry-after-firmware-failure'
+    Assert-Desktop -Platform
+    Assert-Image $desktopImage
+    if ((Get-Item -LiteralPath $owner).GetValue('RecoveryPending')) { throw 'Remaining repair marker after successful upgrade' }
+    Write-Host 'PASS upgrade replaces incomplete firmware and clears completed repair'
     Invoke-Fixture 'remove-sole-client' -Uninstall
     Assert-Absent $registration
     Assert-Absent $service

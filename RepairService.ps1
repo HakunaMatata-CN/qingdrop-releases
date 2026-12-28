@@ -165,7 +165,7 @@ function Get-CurrentAction {
             return 'Block'
         }
         if (!(Test-Removed $old)) { return 'FilesRemain' }
-        $tasks = @(Get-ScheduledTask -TaskPath '\' -ErrorAction Stop | Where-Object { $_.TaskName -eq 'NekoDrop-WiFi-Recovery' })
+        $tasks = @(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskPath -eq '\' -and $_.TaskName -eq 'NekoDrop-WiFi-Recovery' })
         if (@($tasks | Where-Object { $_.State -in 'Running','Queued' }).Count) { return 'Pending' }
         $script:retired = $scm
         return 'Recover'
@@ -262,6 +262,7 @@ function Invoke-Repair {
             }
             if ($action -eq 'Recover') {
                 $prior = $script:retired.PathName
+                Write-Host 'QINGDROP:ADAPTER'
                 & "$PSHOME\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$target\repair\install.ps1" -Target $target -RepairService -CheckAdapter | Out-Host
                 if ($LASTEXITCODE -ne 0) {
                     if ($LASTEXITCODE -eq 11) { return 11 }
@@ -272,6 +273,7 @@ function Invoke-Repair {
                 # touch an existing NekoDrop installation, driver or active task.
                 $expected = '"{0}\nekodrop-engine.exe" service' -f $target
                 [Microsoft.Win32.Registry]::SetValue("HKEY_LOCAL_MACHINE\$pendingKey",'RecoveryPending',$target)
+                Write-Host 'QINGDROP:BIND'
                 $changed = Invoke-CimMethod -InputObject $script:retired -MethodName Change -Arguments @{ PathName=$expected } -ErrorAction Stop
                 if ($changed.ReturnValue -ne 0) { return 24 }
                 if ((Get-CurrentAction) -ne 'Start') { return 15 }

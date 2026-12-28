@@ -173,7 +173,8 @@ const
   CompareKey = 'SOFTWARE\QingDropCompare';
 #endif
 var
-  Primary, Failed, Syncing: Boolean;
+  Primary, Failed, Syncing, RepairIncomplete: Boolean;
+  ServiceStage: String;
   Steps: array[0..3] of TNewStaticText;
   Rules: array[0..2] of TBitmapImage;
   McpChoice, DesktopChoice, LaunchChoice: TNewCheckBox;
@@ -364,6 +365,15 @@ var Known: String;
 begin
   if WizardSilent then Exit;
   QingSteps(CurPageID);
+  if (CurPageID = wpFinished) and (Failed or RepairIncomplete) then begin
+    if Failed then begin
+      WizardForm.FinishedHeadingLabel.Caption := '安装未完成';
+      WizardForm.FinishedLabel.Caption := '请按刚才的提示处理后重新运行安装程序。';
+    end else begin
+      WizardForm.FinishedHeadingLabel.Caption := 'AirDrop 暂不可用';
+      WizardForm.FinishedLabel.Caption := '轻传已安装。可在「Wi-Fi」中检查服务。';
+    end;
+  end;
   if CurPageID = wpSelectDir then begin
     if RegQueryStringValue(Hive, OwnerKey, 'Path', Known) then begin
       WizardForm.DirEdit.Text := Known;
@@ -707,28 +717,131 @@ begin
   if Failed then Result := 1 else Result := 0;
 end;
 
+{ Only allow known milestones into the wizard. Console lines can contain
+  user-specific paths, remote URLs and arbitrary diagnostic content. }
+procedure ServiceProgress(const Title, Hint: String);
+begin
+  ServiceStage := Title;
+  WizardForm.StatusLabel.Caption := '正在' + Title + '…';
+  WizardForm.FilenameLabel.Caption := Hint;
+  WizardForm.StatusLabel.Repaint;
+  WizardForm.FilenameLabel.Repaint;
+  Log('QingDrop setup stage: ' + Title);
+end;
+
+procedure ServiceOutput(const S: String; const Error, FirstLine: Boolean);
+var Line: String;
+begin
+  if Error then begin
+    Log('QingDrop could not read further setup output');
+    Exit;
+  end;
+  Line := Trim(S);
+  if Line = 'QINGDROP:ADAPTER' then
+    ServiceProgress('检查无线网卡', '')
+  else if Line = 'QINGDROP:BIND' then
+    ServiceProgress('更新 AirDrop 服务路径', '')
+  else if Line = 'stop an earlier QingDrop service' then
+    ServiceProgress('检查 AirDrop 服务状态', '')
+  else if Pos('fetch Wi-Fi firmware matching this PC', Line) = 1 then
+    ServiceProgress('准备无线网卡固件', '正在校验安装包内的固件。')
+  else if Pos('configure one-shot Wi-Fi recovery', Line) = 1 then
+    ServiceProgress('配置 Wi-Fi 恢复任务', '')
+  else if Pos('configure ', Line) = 1 then
+    ServiceProgress('配置传输组件', '')
+  else if Pos('sign the driver packages', Line) = 1 then
+    ServiceProgress('签署网络驱动', '')
+  else if Pos('add the driver packages to the store', Line) = 1 then
+    ServiceProgress('安装网络驱动', '')
+  else if Pos('nekodrop''s own TAP adapter', Line) = 1 then
+    ServiceProgress('配置虚拟网卡', 'Wi-Fi 可能短暂断开。')
+  else if Pos('firewall: AirDrop', Line) = 1 then
+    ServiceProgress('配置防火墙规则', '')
+  else if Pos('leave AirDrop stopped for LAN sharing', Line) = 1 then
+    ServiceProgress('配置局域网传输', '')
+  else if Pos('install NekoDropService (LocalSystem)', Line) = 1 then
+    ServiceProgress('启动 AirDrop 服务', '')
+  else if Line = 'QingDrop platform is installed.' then
+    ServiceProgress('确认服务状态', '');
+end;
+
+function ServiceIssue: String;
+begin
+  Result := '未能完成「' + ServiceStage + '」。';
+  if ServiceStage = '准备无线网卡固件' then
+    Result := Result + '请检查安装包完整性和可用磁盘空间。'
+  else if ServiceStage = '配置防火墙规则' then
+    Result := Result + '请检查 Windows 防火墙服务是否正常。'
+  else if (ServiceStage = '签署网络驱动') or (ServiceStage = '安装网络驱动') then
+    Result := Result + '请检查 Windows 是否提示驱动不兼容。';
+  if Primary then
+    Result := Result + #13#10 + '请重新运行轻传安装程序以重试。'
+  else
+    Result := Result + #13#10 + '可在轻传的「Wi-Fi」页面重试。';
+end;
+
+#ifndef Fixture
+function RunPlatform(const Script, Options, InitialStage: String): Integer;
+var Code: Integer;
+begin
+  Result := 1;
+  ServiceProgress(InitialStage, '');
+  WizardForm.ProgressGauge.Style := npbstMarquee;
+  try
+    try
+      if ExecAndLogOutput(PowerShellPath,
+          '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + Script + '" ' + Options,
+          '', SW_HIDE, ewWaitUntilTerminated, Code, @ServiceOutput) then
+        Result := Code;
+    except
+      Log('QingDrop setup output error: ' + GetExceptionMessage);
+    end;
+  finally
+    WizardForm.ProgressGauge.Style := npbstNormal;
+    WizardForm.FilenameLabel.Caption := '';
+    if Result <> 0 then WizardForm.StatusLabel.Caption := '系统组件配置未完成';
+  end;
+end;
+#else
+procedure CheckServiceProgress;
+begin
+  ServiceOutput('  fetch Wi-Fi firmware matching this PC (SHA-256 verified)', False, True);
+  ServiceOutput('unrecognized diagnostic line', False, False);
+  if (ServiceStage <> '准备无线网卡固件') or (Pos('安装包', ServiceIssue) = 0) or
+      (WizardForm.FilenameLabel.Caption = '') then RaiseException('Missing firmware status');
+  ServiceOutput('  install NekoDropService (LocalSystem) and start it if enabled', False, False);
+  if (ServiceStage <> '启动 AirDrop 服务') or (WizardForm.FilenameLabel.Caption <> '') then
+    RaiseException('Incorrect service status');
+  ServiceOutput('  configure one-shot Wi-Fi recovery after an interrupted handoff', False, False);
+  if ServiceStage <> '配置 Wi-Fi 恢复任务' then RaiseException('Missing recovery task status');
+  Log('QingDrop setup progress checks OK');
+end;
+#endif
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var Args, Watcher: String; Data: AnsiString; I, Code: Integer;
 begin
   if CurStep <> ssPostInstall then Exit;
   if Primary then begin
 #ifdef Fixture
+    if ExpandConstant('{param:QINGTEST|no}') = 'yes' then CheckServiceProgress;
     if not RegWriteStringValue(Hive, ServiceKey, 'ImagePath', ServiceImage(ExpandConstant('{app}'))) then RaiseException('fixture service');
     SetSharedDefaults;
 #else
-    WizardForm.StatusLabel.Caption := CustomMessage('Installing');
-    WizardForm.ProgressGauge.Style := npbstMarquee;
-    try
-      Failed := not PlatformScript(ExpandConstant('{tmp}\nekodrop-stage\install.ps1'), '-Modules auto');
-    finally
-      WizardForm.ProgressGauge.Style := npbstNormal;
-    end;
+    Code := RunPlatform(ExpandConstant('{tmp}\nekodrop-stage\install.ps1'),
+      '-Target "' + ExpandConstant('{app}') + '" -Modules auto', '检查无线网卡');
+    Failed := Code <> 0;
     if Failed then begin
-      SuppressibleMsgBox('轻传的 AirDrop 系统组件安装未完成。请查看 ' +
-        ExpandConstant('{commonappdata}\QingDropDesktop\install.log'), mbError, MB_OK, IDOK);
+      SuppressibleMsgBox('轻传安装未完成' + #13#10#13#10 + ServiceIssue, mbError, MB_OK, IDOK);
       Exit;
     end;
 #endif
+    { A previously interrupted recovery may have already rebound the service.
+      Forget the pending repair only after this installation succeeds. }
+    if ServiceIsOurs and (not RegKeyExists(Hive, HostKey)) and
+       RegQueryStringValue(Hive, OwnerKey, 'RecoveryPending', Args) and
+       (CompareText(Args, ExpandConstant('{app}')) = 0) then
+      RegDeleteValue(Hive, OwnerKey, 'RecoveryPending');
   end else begin
     SetSharedDefaults;
     { Service still registered after the old app was uninstalled. Only the
@@ -738,19 +851,18 @@ begin
 #ifdef Fixture
       Log('QingDrop inspect remaining registration');
 #else
-      WizardForm.StatusLabel.Caption := '正在检查旧版 AirDrop 服务…';
-      Code := 1;
-      if not Exec(PowerShellPath, '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
-          ExpandConstant('{app}\RepairService.ps1') + '" -AfterSetup',
-          '', SW_HIDE, ewWaitUntilTerminated, Code) then Code := 1;
+      Code := RunPlatform(ExpandConstant('{app}\RepairService.ps1'), '-AfterSetup',
+        '检查旧版 AirDrop 服务');
       Log('QingDrop service recovery returned ' + IntToStr(Code));
       if Code <> 0 then begin
+        RepairIncomplete := True;
         case Code of
           11: Args := '没有找到支持 AirDrop 的无线网卡。其他传输方式仍可使用。';
           13: Args := '服务已被禁用，已保留 Windows 中的设置。';
           15, 18, 21, 23: Args := '旧服务正在运行或尚未移除。请重启电脑，再到轻传的 Wi-Fi 页面修复。';
           22: Args := '旧目录中仍有程序或卸载文件。请完成旧版卸载后再修复。';
-          25: Args := '安装未完成，请查看 ' + ExpandConstant('{commonappdata}\QingDropDesktop\install.log');
+          24: Args := 'Windows 未能更新服务路径。请重启电脑后在轻传的「Wi-Fi」页面重试。';
+          25: Args := ServiceIssue;
         else
           Args := '已保留原配置。请打开轻传，在 Wi-Fi 页面查看详情并修复。';
         end;
