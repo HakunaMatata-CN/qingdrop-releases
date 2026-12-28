@@ -687,9 +687,7 @@ index ea3a3f491533f09d6a684650619d9570ad1386da..29dd3c18dce70fc2bb39854438300e17
  }
  pub fn example() -> Value {
      json!({"radio":"on","mode":"concurrent","wifi":"connected","ssid":"Office-5G","networks":[
-@@ -276,6 +385,9 @@ impl Form {
-         self.expanded = name;
-     }
+@@ -278,4 +387,7 @@ impl Form {
      pub fn refresh(&mut self, old: &live::Snapshot, new: &live::Snapshot, cx: &mut App) {
 +        if !needs_service(&new.wifi) && new.wifi["lanOnly"] != true && self.repair != Repair::Busy {
 +            self.repair = Repair::Idle;
@@ -785,9 +783,7 @@ index ea3a3f491533f09d6a684650619d9570ad1386da..29dd3c18dce70fc2bb39854438300e17
          let dedicated = wifi["mode"] == "dedicated";
          if !retained && (wifi["mode"] != "concurrent" || cannot) {
              let note = if dedicated {
-@@ -832,6 +987,25 @@ fn localize_wifi_error(raw: &str) -> String {
- mod tests {
-     use super::{example, join, json, title};
+@@ -834,4 +989,23 @@ fn localize_wifi_error(raw: &str) -> String {
  
 +    #[test]
 +    fn service_repair_only_for_offline_snapshots() {

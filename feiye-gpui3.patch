@@ -8380,7 +8380,7 @@ index b41c565d742741b4b722d5ce4f6c97e361b9d10c..73da038ad2a11e33011e751531857961
                  935,
                  cx,
                  |s, _, cx| {
-@@ -673,126 +661,87 @@ fn localize_wifi_error(raw: &str) -> String {
+@@ -673,73 +661,50 @@ fn localize_wifi_error(raw: &str) -> String
                  },
              ))
              .child(if !scan && wifi["radio"] == "on" {
@@ -8482,8 +8482,8 @@ index b41c565d742741b4b722d5ce4f6c97e361b9d10c..73da038ad2a11e33011e751531857961
 -                -78.. => "\u{e873}",
 -                _ => "\u{e872}",
 -            };
--
-             let expanded = self.wlan.expanded.as_ref() == Some(&name) && n["connected"] != true;
+ 
+@@ -747,51 +712,36 @@ fn localize_wifi_error(raw: &str) -> String
              let open = matches!(sec, "open" | "owe");
              let saved = n["saved"] == true;
 -            let mut row = panel(
@@ -8565,7 +8565,6 @@ index b41c565d742741b4b722d5ce4f6c97e361b9d10c..73da038ad2a11e33011e751531857961
 +                    10000 + i, cx,
                      move |s, _, cx| {
                          s.wlan.error.clear();
-                         if saved || open {
 @@ -806,43 +755,31 @@ fn localize_wifi_error(raw: &str) -> String {
                  ));
                  if expanded {
@@ -8720,9 +8719,7 @@ index b41c565d742741b4b722d5ce4f6c97e361b9d10c..73da038ad2a11e33011e751531857961
      }
  }
  
-@@ -920,6 +832,24 @@ fn localize_wifi_error(raw: &str) -> String {
- mod tests {
-     use super::{example, join, json, title};
+@@ -922,4 +834,22 @@ fn localize_wifi_error(raw: &str) -> String {
  
 +    #[test]
 +    fn known_actions_do_not_share_a_hit_area() {
