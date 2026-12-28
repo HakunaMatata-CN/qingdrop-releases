@@ -1420,10 +1420,10 @@ index a78f9c2e19ff4a8efc5b6332b6cc31e681d3d63f..009ae3cee0e57d2da255d87a640ecc01
      }
 diff --git a/rust/crates/nekodrop-gpui/src/controls.rs b/rust/crates/nekodrop-gpui/src/controls.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..830b491e1f46432e5a2e10548df20c975bde321d
+index 0000000000000000000000000000000000000000..b59347c453990873580af0a43a70aafbd9bbc07c
 --- /dev/null
 +++ b/rust/crates/nekodrop-gpui/src/controls.rs
-@@ -0,0 +1,223 @@
+@@ -0,0 +1,224 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +// QingDrop 2026-12-28. Native high-DPI button and switch artwork.
 +use super::*;
@@ -1584,6 +1584,7 @@ index 0000000000000000000000000000000000000000..830b491e1f46432e5a2e10548df20c97
 +        enabled.then(||finish(primary,true,true)));
 +    if !enabled || !primary || h<32. {return d;}
 +    d.shadow(vec![BoxShadow{
++        inset:false,
 +        color:hsla(0.58,0.5,0.15,if skin::style().dark{0.13}else{0.11}),
 +        offset:point(px(0.),px(1.5)), blur_radius:px(3.), spread_radius:px(0.),
 +    }])
