@@ -175,10 +175,10 @@ index 53c24bcda082cf8697144923818d755ddac39022..3639aacdd776011c21d4029baf8ff976
      }
  }
 diff --git a/rust/crates/nekodrop-gpui/src/client.rs b/rust/crates/nekodrop-gpui/src/client.rs
-index 43b228e8b0cab256f35a31cfa77fa2d9d7e75fee..702582230c2de4ed58a3dfa398a4550c1fa95023 100644
+index 43b228e8b0cab256f35a31cfa77fa2d9d7e75fee..eae24a1a4ba277f5732cdf2a324002ade355b903 100644
 --- a/rust/crates/nekodrop-gpui/src/client.rs
 +++ b/rust/crates/nekodrop-gpui/src/client.rs
-@@ -343,21 +343,42 @@ impl Ui {
+@@ -343,21 +343,43 @@ impl Ui {
          if message.is_empty() {
              return root;
          }
@@ -186,8 +186,8 @@ index 43b228e8b0cab256f35a31cfa77fa2d9d7e75fee..702582230c2de4ed58a3dfa398a4550c
 -            (height - 41. - 36.).max(6.)
 +        // The Wi-Fi pane owns service recovery. Other views use a small
 +        // shortcut instead of painting a second alert across the title bar.
-+        let service = message == &L::t("status.noService") || message == &L::t("lan.noAir");
-+        if service && (self.page == Wifi || self.nav.tab == Some(navigation::WIFI)) {
++        let service = self.service_shortcut();
++        if !service && (message == &L::t("status.noService") || message == &L::t("lan.noAir")) {
 +            return root;
 +        }
 +        let rail = if width >= 942. { 212. } else if width >= 917. { 181. } else { 64. };
@@ -225,7 +225,8 @@ index 43b228e8b0cab256f35a31cfa77fa2d9d7e75fee..702582230c2de4ed58a3dfa398a4550c
 +        let close = div().relative().size(px(30.)).mr(px(5.)).flex_shrink_0()
 +            .rounded(px(7.)).hover(|st|st.bg(rgb(TINT)))
 +            .child(desk::glyph("close",8.,8.,14.,SUB));
-+        root.child(div().absolute().left(px(left)).bottom(px(74_f32.min(height / 4.)))
++        let offset = if service { 14. } else if self.nav.tab.is_some() { 82. } else { 128. };
++        root.child(div().absolute().left(px(left)).bottom(px(f32::min(offset, height / 4.)))
 +            .w(px(panel)).rounded(px(11.)).bg(background).border_1().border_color(edge)
 +            .flex().items_center().shadow_sm().occlude()
 +            .child(desk::glyph("about",11.,12.,16.,INK))
@@ -235,10 +236,31 @@ index 43b228e8b0cab256f35a31cfa77fa2d9d7e75fee..702582230c2de4ed58a3dfa398a4550c
  }
  
 diff --git a/rust/crates/nekodrop-gpui/src/desk.rs b/rust/crates/nekodrop-gpui/src/desk.rs
-index 688e6b8e1ba5febba5fd641d16c2e339ecc380de..f297b11c54d03abc897bed94e61faabf5e6aa8d8 100644
+index 688e6b8e1ba5febba5fd641d16c2e339ecc380de..eba6a8c6f8816667f76a6128f66d5554699e8ac6 100644
 --- a/rust/crates/nekodrop-gpui/src/desk.rs
 +++ b/rust/crates/nekodrop-gpui/src/desk.rs
-@@ -664,10 +664,23 @@ impl Ui {
+@@ -632,6 +632,11 @@ impl Ui {
+         }
+         (d,y)
+     }
++    pub(super) fn service_shortcut(&self) -> bool {
++        let message = if self.state.error.is_empty() { &self.state.link_notice } else { &self.state.error };
++        !message.is_empty() && (message == &L::t("status.noService") || message == &L::t("lan.noAir"))
++            && self.page != Wifi && self.nav.tab != Some(navigation::WIFI)
++    }
+     pub(super) fn desk_home(&mut self,mut root:Div,width:f32,height:f32,w:&mut Window,cx:&mut Context<Self>)->Div{
+         let plugin_page = || settings_slot("set.tab.plugins").or_else(|| settings_slot("set.tab.general"));
+         if self.nav.tab.is_some_and(|i|i>=apps::FIRST && self.state.apps.page(i).is_none()){
+@@ -659,15 +664,31 @@ impl Ui {
+         let mut tabs=settings_tabs(&self.state,navigation::desk_items(),&order,show_mcp);
+         tabs.sort_by_key(|t|order.iter().position(|&n|n==t.0+1).unwrap_or(usize::MAX));
+         let rail=if width>=942.{212.}else if width>=917.{181.}else{64.};
+-        let h=(height-BODY_INSET).max(1.);
++        // A persistent recovery shortcut gets its own row below the page.
++        // Preserve the effective hit areas of Network, Send and Save.
++        let dock=if self.service_shortcut() { 56. } else { 0. };
++        let h=(height-BODY_INSET-dock).max(1.);
+         let area=(width-rail).max(1.);
          let x=rail+((area-WIDTH)*0.5).max(0.).floor();
          let view=self.current_view();
          let title=view.label(tabs.iter().find(|t|self.nav.tab==Some(t.0)).map(|t|t.2.as_str()).unwrap_or(""));
