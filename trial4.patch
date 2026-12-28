@@ -2907,11 +2907,11 @@ index f4cb36b569e13d12ca8046f415fc58d6fd96e708..e2188d0f8a078e656b72cfba8f4f623f
                  phone["protocolLabel"]=json!("AirDrop");
              }
 diff --git a/rust/crates/nekodrop-win-shell/src/host.rs b/rust/crates/nekodrop-win-shell/src/host.rs
-index 12647af5fc88781263e4ba0389813055de96a4b7..d5b01dddfedde859fabb9aca3eb0061ed9db2c31 100644
+index 12647af5fc88781263e4ba0389813055de96a4b7..4738648a7d1d2b48cfdc2e6057c4070943759402 100644
 --- a/rust/crates/nekodrop-win-shell/src/host.rs
 +++ b/rust/crates/nekodrop-win-shell/src/host.rs
 @@ -1,10 +1,11 @@
-+// QingDrop: device-first native file drop panel, 2026-12-28.
++// QingDrop: fixed device grid, staging area and native controls, 2026-12-28.
  // QingDrop: consistent native tray menu spacing, 2026-12-28. See GPUI.md.
  // QingDrop: Windows control panel and transfer shortcuts, 2026-12-27. See GPUI.md.
  // QingDrop, modified 2026-12-27 for separate Windows registration and startup. See GPUI.md.
@@ -2952,7 +2952,7 @@ index 12647af5fc88781263e4ba0389813055de96a4b7..d5b01dddfedde859fabb9aca3eb0061e
          let loose = target_ids.is_empty();
          (self.1)(ShellEvent::DragFloatSend {
              target_ids,
-@@ -195,6 +195,15 @@ enum Panel {
+@@ -195,32 +195,61 @@ enum Panel {
      Expand,
      Staged,
  }
@@ -2967,9 +2967,18 @@ index 12647af5fc88781263e4ba0389813055de96a4b7..d5b01dddfedde859fabb9aca3eb0061e
 +}
  // Staged-panel chip grid (WPF StagedChipsList): up to 6 chips, two per row, each with a ×.
  const CHIP_MAX: usize = 6;
- const CHIP_W: f32 = 190.;
-@@ -205,6 +214,10 @@ const BANNER_H: f32 = 30.;
- const BANNER_STEP: f32 = 34.;
+-const CHIP_W: f32 = 190.;
+-const CHIP_H: f32 = 22.;
+-const CHIP_STEP: f32 = 26.;
+-const CHIP_REMOVE_W: f32 = 24.;
+-const BANNER_H: f32 = 30.;
+-const BANNER_STEP: f32 = 34.;
++const CHIP_W: f32 = 179.;
++const CHIP_H: f32 = 28.;
++const CHIP_STEP: f32 = 34.;
++const CHIP_REMOVE_W: f32 = 28.;
++const FILE_HEADER: f32 = 44.;
++const BANNER_H: f32 = 36.;
  const CHIP_HIT_BASE: usize = 40;
  const STRIP_INVALID_HIT: usize = 31;
 +const STAGE_ZONE_HIT: usize = 32;
@@ -2979,10 +2988,32 @@ index 12647af5fc88781263e4ba0389813055de96a4b7..d5b01dddfedde859fabb9aca3eb0061e
  fn chip_count(snap: &ShellUiSnapshot) -> usize {
      snap.staged.len().min(CHIP_MAX)
  }
-@@ -222,6 +235,19 @@ fn staged_pick_y(snap: &ShellUiSnapshot) -> f32 {
- fn staged_devices_y(snap: &ShellUiSnapshot) -> f32 {
-     staged_pick_y(snap) + 35.
+-fn staged_chips_bottom(snap: &ShellUiSnapshot) -> f32 {
+-    let rows = chip_count(snap).div_ceil(2) as f32;
+-    114. + if rows > 0. { rows * CHIP_STEP + 2. } else { 0. }
++// The same grid precedes both the drop strip and the file picker. Changing
++// the file count must never exchange a device's drop target for a file button.
++fn files_y(snap: &ShellUiSnapshot) -> f32 {
++    let rows = snap.devices.len().min(10).div_ceil(2).max(1) as f32;
++    DEVICE_TOP + rows * DEVICE_STEP
  }
+ fn staged_banner_y(snap: &ShellUiSnapshot) -> f32 {
+-    staged_chips_bottom(snap)
++    let rows = chip_count(snap).div_ceil(2) as f32;
++    files_y(snap) + FILE_HEADER + rows * CHIP_STEP + 2.
++}
++fn files_bottom(snap: &ShellUiSnapshot) -> f32 {
++    staged_banner_y(snap) + if snap.invalid_staged.is_empty() { 2. } else { BANNER_H + 10. }
+ }
+-fn staged_pick_y(snap: &ShellUiSnapshot) -> f32 {
+-    staged_chips_bottom(snap)
+-        + if snap.invalid_staged.is_empty() { 0. } else { BANNER_STEP }
++type FloatRect = (f32, f32, f32, f32);
++fn contains_point((left, top, width, height): FloatRect, x: f32, y: f32) -> bool {
++    x >= left && y >= top && x < left + width && y < top + height
+ }
+-fn staged_devices_y(snap: &ShellUiSnapshot) -> f32 {
+-    staged_pick_y(snap) + 35.
 +// Select the nearest native PNG frame from the same ICO as the main panel.
 +fn brand_frame(pixels: u32) -> Option<&'static [u8]> {
 +    let data: &'static [u8] = include_bytes!("../../../../app/assets/nekodrop.ico");
@@ -2995,37 +3026,77 @@ index 12647af5fc88781263e4ba0389813055de96a4b7..d5b01dddfedde859fabb9aca3eb0061e
 +        png.starts_with(b"\x89PNG\r\n\x1a\n").then_some((side, png))
 +    }).min_by_key(|&(side, _)| (side.abs_diff(pixels), side < pixels))
 +        .map(|(_, png)| png)
-+}
+ }
  struct Popup {
      kind: Panel,
-     extra: Vec<(String, String, bool)>,
-@@ -305,8 +331,9 @@ impl Popup {
+@@ -296,7 +325,6 @@ impl Popup {
+                 }
+             }
+         }
+-        let n = snap.devices.len().min(10).div_ceil(2).max(1) as f32;
+         let (width, height): (f32, f32) = match kind {
+             Panel::Menu => (216., 296. + 32. * extra.len() as f32),
+             Panel::Modes => (458., 296. + 32. * extra.len() as f32),
+@@ -305,8 +333,9 @@ impl Popup {
                      .map_or(0.,|t|t.name.chars().map(|c|if c.is_ascii(){7.}else{13.}).sum::<f32>()-42.).clamp(0.,120.);
                  232.+extra+if snap.devices.is_empty() && snap.air_state!="standby"{0.}else{68.}
              } else { 390. }, 46.),
 -            Panel::Expand => (414., 242. + 60. * n),
 -            Panel::Staged => (414., staged_devices_y(snap) + 76. * n + 63.),
 +            // A direct transfer keeps the same card in place to show progress and errors.
-+            Panel::Staged if !snap.staged.is_empty() => (414., staged_devices_y(snap) + 76. * n + 63.),
-+            Panel::Expand | Panel::Staged => (414., DEVICE_TOP + DEVICE_STEP * n + DROP_FOOTER),
++            Panel::Staged if !snap.staged.is_empty() => (414., files_bottom(snap) + 12. + 36. + 14.),
++            Panel::Expand | Panel::Staged => (414., files_y(snap) + DROP_FOOTER),
          };
          let w = (width * scale).ceil() as i32;
          let h = (height * scale).ceil() as i32;
-@@ -346,16 +373,42 @@ impl Popup {
+@@ -346,16 +375,75 @@ impl Popup {
              selected: vec![],
          }
      }
+-    fn cell(&self, i: usize) -> (f32, f32, f32, f32) {
 +    fn picking(&self) -> bool {
 +        self.kind == Panel::Staged && !self.snap.staged.is_empty()
 +    }
++    fn available(&self) -> usize {
++        self.snap.devices.iter().take(10).filter(|d| !d.is_busy()).count()
++    }
++    fn all_selected(&self) -> bool {
++        !self.selected.is_empty() && self.selected.len() == self.available()
++    }
++    fn toggle_all(&self) -> Vec<String> {
++        if self.all_selected() {
++            return Vec::new();
++        }
++        self.snap.devices.iter().take(10).filter(|d| !d.is_busy())
++            .map(|d| d.id.clone()).collect()
++    }
++    fn can_send(&self) -> bool {
++        self.picking() && !self.selected.is_empty() && self.snap.invalid_staged.is_empty()
++    }
++    // Native control boxes are also used by hit_at. Margins never count as presses.
++    fn action_rect(&self, id: usize) -> Option<FloatRect> {
+         let staged = self.kind == Panel::Staged;
++        let row = files_y(&self.snap);
++        let foot = self.height - 50.;
++        Some(match id {
++            20 => (374., 12., 26., 26.),
++            21 => (344., 12., 26., 26.),
++            22 if staged => (314., 12., 26., 26.),
++            25 if staged && self.available() > 0 => (240., 11., 68., 28.),
++            STAGE_ZONE_HIT if !staged => (14., row, 386., 42.),
++            24 if staged => (14., foot, 176., 36.),
++            23 if self.picking() => (200., foot, 200., 36.),
++            28 if self.picking() => (253., row + 8., 68., 28.),
++            28 if staged => (200., foot, 200., 36.),
++            29 if self.picking() => (327., row + 8., 63., 28.),
++            30 if self.picking() => (24., row + 8., 220., 28.),
++            STRIP_INVALID_HIT if self.picking() && !self.snap.invalid_staged.is_empty() =>
++                (274., staged_banner_y(&self.snap) + 4., 112., 28.),
++            _ => return None,
++        })
++    }
 +    // Painting, pointer feedback and OLE share card bounds, including fractional DPI.
-     fn cell(&self, i: usize) -> (f32, f32, f32, f32) {
--        let staged = self.kind == Panel::Staged;
-+        let (top, step, height) = if self.picking() {
-+            (staged_devices_y(&self.snap), 76., 68.)
-+        } else {
-+            (DEVICE_TOP, DEVICE_STEP, 76.)
-+        };
++    fn cell(&self, i: usize) -> FloatRect {
          (
 -            14. + (i % 2) as f32 * 196.,
 -            if staged { staged_devices_y(&self.snap) } else { 79. }
@@ -3033,9 +3104,9 @@ index 12647af5fc88781263e4ba0389813055de96a4b7..d5b01dddfedde859fabb9aca3eb0061e
 -            190.,
 -            if staged { 68. } else { 52. },
 +            14. + (i % 2) as f32 * 198.,
-+            top + (i / 2) as f32 * step,
++            DEVICE_TOP + (i / 2) as f32 * DEVICE_STEP,
 +            if self.snap.devices.len() == 1 { 386. } else { 188. },
-+            height,
++            76.,
          )
      }
 +    fn hotspots(&self) -> Vec<(RECT, String)> {
@@ -3060,7 +3131,20 @@ index 12647af5fc88781263e4ba0389813055de96a4b7..d5b01dddfedde859fabb9aca3eb0061e
      /// (index, x, y, w, h) of each visible staged chip, panel-local logical pixels.
      fn chips(&self) -> Vec<(usize, f32, f32, f32, f32)> {
          if self.kind != Panel::Staged {
-@@ -380,7 +433,9 @@ impl Popup {
+@@ -365,9 +453,9 @@ impl Popup {
+             .map(|i| {
+                 (
+                     i,
+-                    14. + (i % 2) as f32 * 196.,
+-                    114. + (i / 2) as f32 * CHIP_STEP,
+-                    CHIP_W,
++                    24. + (i % 2) as f32 * (CHIP_W + 8.),
++                    files_y(&self.snap) + FILE_HEADER + (i / 2) as f32 * CHIP_STEP,
++                    if self.snap.staged.len() == 1 { 366. } else { CHIP_W },
+                     CHIP_H,
+                 )
+             })
+@@ -380,7 +468,9 @@ impl Popup {
              + if i >= 7 + self.extra.len() { 10. } else { 0. }
      }
      fn hit(&self) -> Option<usize> {
@@ -3071,24 +3155,95 @@ index 12647af5fc88781263e4ba0389813055de96a4b7..d5b01dddfedde859fabb9aca3eb0061e
          let x = (p.x - self.x) as f32 / self.scale;
          let y = (p.y - self.y) as f32 / self.scale;
          if x < 0. || x >= self.width || y < 0. || y >= self.height {
-@@ -415,6 +470,16 @@ impl Popup {
-                 27
-             });
+@@ -404,65 +494,24 @@ impl Popup {
+             Panel::Pill => return Some(0),
+             _ => {}
          }
-+        if !self.picking() && y >= self.height - DROP_FOOTER {
-+            if self.kind == Panel::Expand {
-+                return Some(if x >= 14. && x < 400. && y < self.height - 14. {
-+                    STAGE_ZONE_HIT
-+                } else {
-+                    26
-+                });
+-        if y < 42. {
+-            return Some(if x > 376. {
+-                20
+-            } else if x > 348. {
+-                21
+-            } else if x > 318. {
+-                22
+-            } else {
+-                27
+-            });
++        for id in [20, 21, 22, 25, STAGE_ZONE_HIT, 24, 23, 28, 29, 30, STRIP_INVALID_HIT] {
++            if self.action_rect(id).is_some_and(|r| contains_point(r, x, y)) {
++                return Some(if id == 23 && !self.can_send() { 26 } else { id });
 +            }
-+            return Some(if x >= 288. { 28 } else if x >= 148. { 25 } else { 24 });
-+        }
-         if y > self.height - 52. {
-             return Some(if x > 221. { 23 } else { 24 });
          }
-@@ -553,13 +618,25 @@ impl Popup {
+-        if y > self.height - 52. {
+-            return Some(if x > 221. { 23 } else { 24 });
++        if y < DEVICE_TOP {
++            return Some(27);
+         }
+-        if self.kind == Panel::Staged {
+-            // Summary card row: add / clear on the right, the card body itself sends with defaults.
+-            if y <= 110. {
+-                return Some(if x >= 352. {
+-                    29
+-                } else if x >= 288. {
+-                    28
+-                } else {
+-                    30
+-                });
+-            }
+-            // Staged chips: the right-hand × removes that one path, the rest keeps the panel open.
+-            for (i, cx, cy, cw, ch) in self.chips() {
+-                if x >= cx && x < cx + cw && y >= cy && y < cy + ch {
+-                    return Some(if x >= cx + cw - CHIP_REMOVE_W {
+-                        CHIP_HIT_BASE + i
+-                    } else {
+-                        27
+-                    });
++        if self.picking() && y >= files_y(&self.snap) {
++            for (i, left, top, width, height) in self.chips() {
++                if contains_point((left + width - CHIP_REMOVE_W, top, CHIP_REMOVE_W, height), x, y) {
++                    return Some(CHIP_HIT_BASE + i);
+                 }
+             }
+-            if !self.snap.invalid_staged.is_empty() {
+-                let by = staged_banner_y(&self.snap);
+-                if y >= by && y < by + BANNER_H {
+-                    return Some(if x >= 298. && x < 400. {
+-                        STRIP_INVALID_HIT
+-                    } else {
+-                        27
+-                    });
+-                }
+-            }
+-            if y < staged_devices_y(&self.snap) {
+-                let py = staged_pick_y(&self.snap);
+-                return Some(if y > py && x >= 275. {
+-                    25
+-                } else {
+-                    26
+-                });
+-            }
++            return Some(26);
+         }
+         (0..self.snap.devices.len().min(10))
+-            .find(|&i| {
+-                let (a, b, w, h) = self.cell(i);
+-                x >= a && x < a + w && y >= b && y < b + h
+-            })
++            .find(|&i| contains_point(self.cell(i), x, y))
+             .or(Some(26))
+     }
+     fn paint<'a>(
+@@ -523,6 +572,9 @@ impl Popup {
+             valign_center(),
+             false,
+         )?;
++        let small_icon = env.text_format(
++            "Segoe Fluent Icons", 11., weight_normal(), align_center(), valign_center(), false,
++        )?;
+         let icon = env.text_format(
+             "Segoe Fluent Icons",
+             14.,
+@@ -553,13 +605,25 @@ impl Popup {
                          draw_airdrop_mark(env,rt,x,y,size,accent);
                      }
                  };
@@ -3116,11 +3271,15 @@ index 12647af5fc88781263e4ba0389813055de96a4b7..d5b01dddfedde859fabb9aca3eb0061e
                      let defaults = &self.snap.default_targets;
                      let txt = match defaults.len() {
                          0 => L::t("drag.pill"),
-@@ -666,28 +743,34 @@ impl Popup {
+@@ -666,206 +730,230 @@ impl Popup {
                      }
                      return;
                  }
--                let staged = self.kind == Panel::Staged;
++                let n = self.snap.devices.len();
++                let radius = theme.popup_radius.clamp(0., 18.);
++                fill(0., 0., w, h, radius, theme.border);
++                fill(1., 1., w - 2., h - 2., (radius - 1.).max(0.), bg);
+                 let staged = self.kind == Panel::Staged;
 -                fill(0., 0., w, h, theme.popup_radius, theme.float_card_bg);
 -                mark(24.,21.,15.);
 -                draw_text(rt, &L::t("drag.title"), &fmt, rect_f(41., 0., 264., 42.), fg);
@@ -3135,74 +3294,211 @@ index 12647af5fc88781263e4ba0389813055de96a4b7..d5b01dddfedde859fabb9aca3eb0061e
 -                        6.,
 -                        muted,
 -                    );
--                }
++                let picking = self.picking();
++                let zh = L::code() == "zh";
++                let selected = self.selected.len();
++                let available = self.available();
++                // Keep the same centrelines for glyphs, text, and their hover fills.
++                let button = |id: usize, text: &str, primary: bool, enabled: bool| {
++                    let Some((x, y, width, height)) = self.action_rect(id) else { return };
++                    let hot = enabled && self.hover == Some(id);
++                    let radius = if height > 30. { 9. } else { 7. };
++                    let ink = if !enabled { muted } else if primary { theme.on_accent }
++                        else if id == 29 || id == STRIP_INVALID_HIT { theme.error }
++                        else if id == 24 && !hot { fg } else { accent };
++                    if primary && enabled {
++                        fill(x, y, width, height, radius, accent);
++                        if hot {
++                            fill(x, y, width, height, radius, theme.on_accent.with_alpha(0.08));
++                        }
++                    } else if id == 24 {
++                        fill(x, y, width, height, radius, if hot { accent } else { theme.border });
++                        fill(x + 1., y + 1., width - 2., height - 2., radius - 1.,
++                            if hot { theme.accent_subtle } else { card });
++                    } else {
++                        let color = if !enabled { theme.card_hover }
++                            else if id == 29 || id == STRIP_INVALID_HIT {
++                                theme.error.with_alpha(if hot { 0.2 } else { 0.08 })
++                            } else if hot { accent.with_alpha(0.23) } else { theme.accent_subtle };
++                        fill(x, y, width, height, radius, color);
++                    }
++                    mid(text, x + 3., y, width - 6., height, ink);
++                };
++                brand(16., 13., 24.);
++                let title = if staged && !L::code().starts_with("zh") {
++                    "QingDrop".to_owned()
++                } else { L::t("drag.title") };
++                let title_w = if staged || zh { 115. } else { 279. };
++                draw_text(rt, &title, &fmt, rect_f(50., 0., title_w, 50.), fg);
++                if staged && available > 0 {
++                    let ratio = if zh {
++                        L::f("drag.selectedRatio", &[&selected.to_string(), &available.to_string()])
++                    } else {
++                        format!("{selected}/{available}")
++                    };
++                    mid(&ratio, 164., 0., 74., 50., muted);
++                    let select_label = match (zh, self.all_selected()) {
++                        (true, true) => "取消全选".into(),
++                        (true, false) => "全选".into(),
++                        (_, true) => L::t("drag.unselectAll"),
++                        _ => L::t("drag.selectAll"),
++                    };
++                    button(25, &select_label, false, true);
++                } else if !staged && n > 1 && available > 0 && zh {
++                    label("拖到设备上直接发送", 174., 0., 152., 50., accent);
++                } else if !staged && n > 0 && zh {
++                    fill(174., 14., 80., 22., 11., theme.accent_subtle);
++                    mid(&L::f("drag.nearbyCount", &[&n.to_string()]), 174., 14., 80., 22., accent);
+                 }
 -                glyph("\u{E713}", 348., 6., muted);
 -                glyph("\u{E711}", 376., 6., muted);
 -                fill(0., 41., w, 1., 0., fg.with_alpha(0.08));
-                 let n = self.snap.devices.len();
--                if staged {
--                    fill(14., 54., 386., 54., 14., card);
-+                let radius = theme.popup_radius.clamp(0., 18.);
-+                fill(0., 0., w, h, radius, theme.border);
-+                fill(1., 1., w - 2., h - 2., (radius - 1.).max(0.), bg);
-+                brand(16., 12., 24.);
-+                draw_text(rt, &L::t("drag.title"), &fmt, rect_f(50., 0., 260., 48.), fg);
-+                if n > 1 && self.kind == Panel::Expand && L::code() == "zh" {
-+                    label("拖到设备上直接发送", 174., 0., 142., 48., accent);
-+                } else if n > 0 && L::code() == "zh" {
-+                    fill(174., 13., 80., 22., 11., theme.accent_subtle);
-+                    mid(&L::f("drag.nearbyCount", &[&n.to_string()]), 174., 13., 80., 22., accent);
-+                }
-+                for (index, x, symbol) in [
-+                    (22, 320., if self.snap.drag_float_pinned { "\u{E77A}" } else { "\u{E718}" }),
-+                    (21, 348., "\u{E713}"),
-+                    (20, 376., "\u{E711}"),
+-                let n = self.snap.devices.len();
++                for (index, symbol) in [
++                    (22, if self.snap.drag_float_pinned { "\u{E77A}" } else { "\u{E718}" }),
++                    (21, "\u{E713}"),
++                    (20, "\u{E711}"),
 +                ] {
-+                    if index == 22 && self.kind != Panel::Staged {
-+                        continue;
-+                    }
++                    let Some((x, y, width, height)) = self.action_rect(index) else { continue };
 +                    let hot = self.hover == Some(index);
-+                    if hot {
-+                        fill(x + 1., 11., 26., 26., 7., theme.card_hover);
++                    let pinned = index == 22 && self.snap.drag_float_pinned;
++                    if hot || pinned {
++                        let surface = if index == 20 { theme.error_bg }
++                            else if pinned { theme.accent_subtle } else { theme.card_hover };
++                        fill(x, y, width, height, 7., surface);
 +                    }
-+                    glyph(symbol, x, 9., if hot { fg } else { muted });
++                    let ink = if hot && index == 20 { theme.error }
++                        else if pinned || hot { accent } else { muted };
++                    draw_text(rt, symbol, &icon, rect_f(x, y, width, height), ink);
 +                }
-+                if self.picking() {
-+                    fill(14., 54., 386., 54., 12., theme.float_card_bg);
-                     glyph("\u{E8A5}", 26., 65., accent);
-                     let file = self
-                         .snap
-@@ -696,11 +779,7 @@ impl Popup {
-                         .and_then(|p| std::path::Path::new(p).file_name())
-                         .unwrap_or_default()
-                         .to_string_lossy();
++                let row = files_y(&self.snap);
+                 if staged {
+-                    fill(14., 54., 386., 54., 14., card);
+-                    glyph("\u{E8A5}", 26., 65., accent);
+-                    let file = self
+-                        .snap
+-                        .staged
+-                        .first()
+-                        .and_then(|p| std::path::Path::new(p).file_name())
+-                        .unwrap_or_default()
+-                        .to_string_lossy();
 -                    let summary = if self.snap.staged.is_empty() {
 -                        L::t("drag.appendHint")
 -                    } else {
 -                        format!("{}  ·  {}", file, self.snap.staged.len())
--                    };
-+                    let summary = format!("{}  ·  {}", file, self.snap.staged.len());
-                     label(
-                         &summary,
-                         64.,
-@@ -770,102 +849,111 @@ impl Popup {
-                         accent,
-                     );
-                     label(&L::t("send.more"), 16., h - 53., 186., 52., accent);
++                    button(24, &L::t("send.more"), false, true);
++                    if !picking { button(28, &L::t("drag.add"), false, true); }
++                }
++                if picking {
++                    fill(14., row, 386., files_bottom(&self.snap) - row, 12., theme.float_card_bg);
++                    let count = self.snap.staged.len();
++                    let summary = match L::code() {
++                        "zh" => format!("已暂存 {count} 项"),
++                        "zh-Hant" => format!("已暫存 {count} 項"),
++                        _ => format!("{} · {count}", L::t("drag.showChips")),
+                     };
+-                    label(
+-                        &summary,
+-                        64.,
+-                        57.,
+-                        211.,
+-                        44.,
+-                        fg,
+-                    );
+-                    fill(288., 68., 60., 26., 6., fg.with_alpha(0.06));
+-                    mid(&L::t("drag.add"), 288., 66., 60., 30., fg);
+-                    mid(&L::t("send.clear"), 352., 66., 48., 30., muted);
+-                    // Chips: one per staged path, red when the path no longer resolves; × removes that path.
++                    glyph("\u{E8B7}", 22., row + 7., accent);
++                    label(&summary, 54., row, 184., FILE_HEADER,
++                        if self.hover == Some(30) { accent } else { fg });
++                    button(28, &L::t("drag.add"), false, true);
++                    button(29, &L::t("send.clear"), false, true);
+                     let error = theme.error;
+-                    for (i, cx, cy, cw, ch) in self.chips() {
++                    for (i, x, y, width, height) in self.chips() {
+                         let path = &self.snap.staged[i];
+                         let bad = self.snap.invalid_staged.contains(path);
+-                        fill(cx, cy, cw, ch, 6., if bad { theme.error_bg } else { theme.card_hover });
++                        let hot = self.hover == Some(CHIP_HIT_BASE + i);
++                        let remove_x = x + width - CHIP_REMOVE_W;
++                        fill(x, y, width, height, 7., if bad { theme.error_bg } else { bg });
+                         let name = std::path::Path::new(path)
+                             .file_name()
+                             .map(|v| v.to_string_lossy().into_owned())
+                             .unwrap_or_else(|| path.clone());
+-                        draw_text(
+-                            rt,
+-                            &name,
+-                            &small,
+-                            rect_f(cx + 8., cy, cw - 10. - CHIP_REMOVE_W, ch),
+-                            if bad { error } else { fg },
+-                        );
+-                        draw_text(
+-                            rt,
+-                            "\u{E711}",
+-                            &icon,
+-                            rect_f(cx + cw - CHIP_REMOVE_W, cy, CHIP_REMOVE_W - 4., ch),
+-                            if bad { error } else { muted },
+-                        );
++                        draw_text(rt, &name, &small,
++                            rect_f(x + 9., y, width - 10. - CHIP_REMOVE_W, height),
++                            if bad { error } else { fg });
++                        if hot {
++                            fill(remove_x + 3., y + 3., 22., 22., 6., error.with_alpha(0.14));
++                        }
++                        draw_text(rt, "\u{E711}", &small_icon,
++                            rect_f(remove_x, y, CHIP_REMOVE_W, height),
++                            if hot || bad { error } else { muted });
+                     }
+                     if !self.snap.invalid_staged.is_empty() {
+                         let by = staged_banner_y(&self.snap);
+-                        fill(14., by, 386., BANNER_H, 8., theme.error_bg);
+-                        label(&L::t("drag.fixFilesFirst"), 24., by, 250., BANNER_H, error);
+-                        fill(298., by + 3., 94., BANNER_H - 6., 6., fg.with_alpha(0.06));
+-                        mid(&L::t("drag.removeInvalid"), 298., by, 94., BANNER_H, error);
++                        fill(24., by, 366., BANNER_H, 8., theme.error_bg);
++                        draw_text(rt, &L::t("drag.fixFilesFirst"), &small,
++                            rect_f(34., by, 234., BANNER_H), error);
++                        button(STRIP_INVALID_HIT, &L::t("drag.removeInvalid"), false, true);
+                     }
+-                    let py = staged_pick_y(&self.snap);
+-                    label(&L::t("drag.pickDevices"), 14., py, 170., 34., fg);
+-                    label(
+-                        &L::f(
+-                            "drag.selectedRatio",
+-                            &[&self.selected.len().to_string(), &n.to_string()],
+-                        ),
+-                        170.,
+-                        py,
+-                        125.,
+-                        34.,
+-                        accent,
+-                    );
+-                    label(
+-                        &L::t(if self.selected.is_empty() {
+-                            "drag.selectAll"
+-                        } else {
+-                            "drag.unselectAll"
+-                        }),
+-                        303.,
+-                        py,
+-                        98.,
+-                        34.,
+-                        accent,
+-                    );
+-                    label(&L::t("send.more"), 16., h - 53., 186., 52., accent);
 -                    let ready = !self.snap.staged.is_empty() && !self.selected.is_empty();
 -                    fill(226., h - 41., 172., 30., 6., if ready { accent } else { muted });
-+                    let ready = !self.selected.is_empty();
-+                    fill(226., h - 43., 172., 34., 9., if ready { accent } else { theme.card_hover });
-                     mid(
-                         &L::f("drag.sendMany", &[&self.selected.len().to_string()]),
-                         226.,
-                         h - 41.,
-                         172.,
-                         30.,
+-                    mid(
+-                        &L::f("drag.sendMany", &[&self.selected.len().to_string()]),
+-                        226.,
+-                        h - 41.,
+-                        172.,
+-                        30.,
 -                        RgbaColor::rgb(255, 255, 255),
-+                        if ready { theme.on_accent } else { muted },
-                     );
-                 } else {
+-                    );
+-                } else {
 -                    label(&L::t("drag.directHint"), 14., 43., 286., 36., muted);
 -                    label(
 -                        &L::f("drag.nearbyCount", &[&n.to_string()]),
@@ -3219,28 +3515,26 @@ index 12647af5fc88781263e4ba0389813055de96a4b7..d5b01dddfedde859fabb9aca3eb0061e
 -                    mid(&L::t("drag.stageSub"), 18., h - 80., 378., 22., muted);
 -                    label(&L::t("drag.disableHint"), 16., h - 36., 310., 36., muted);
 -                    label(&L::t("drag.goSettings"), 330., h - 36., 74., 36., accent);
-+                    let y = h - DROP_FOOTER;
-+                    if self.kind == Panel::Expand {
-+                        let hot = self.hover == Some(STAGE_ZONE_HIT);
-+                        fill(14., y, 386., 42., 10., if hot { theme.accent_subtle } else { card });
-+                        let hint = match (L::code(), hot) {
-+                            ("zh", true) => "松手暂存，稍后选择设备".into(),
-+                            ("zh", false) => "拖到这里暂存，可发送给多台设备".into(),
-+                            (_, true) => L::t("drag.stageZoneHot"),
-+                            _ => L::t("drag.stageZone"),
-+                        };
-+                        let ink = if hot { accent } else { muted };
-+                        glyph("\u{E8B7}", 22., y + 6., ink);
-+                        label(&hint, 56., y, 336., 42., ink);
++                    let send = if selected == 0 {
++                        L::t("drag.pickDevices")
++                    } else if zh {
++                        format!("发送到 {selected} 台设备")
 +                    } else {
-+                        label(&L::t("send.more"), 18., y, 126., 42., accent);
-+                        if n > 0 {
-+                            mid(&L::t(if self.selected.is_empty() { "drag.selectAll" } else { "drag.unselectAll" }),
-+                                148., y, 140., 42., accent);
-+                        }
-+                        fill(288., y + 4., 112., 34., 9., theme.accent_subtle);
-+                        mid(&L::t("drag.add"), 288., y, 112., 42., accent);
-+                    }
++                        L::f("drag.sendMany", &[&selected.to_string()])
++                    };
++                    button(23, &send, true, self.can_send());
++                } else if !staged {
++                    let hot = self.hover == Some(STAGE_ZONE_HIT);
++                    fill(14., row, 386., 42., 10., if hot { theme.accent_subtle } else { card });
++                    let hint = match (zh, hot) {
++                        (true, true) => "松手暂存，稍后选择设备".into(),
++                        (true, false) => "拖到这里暂存，可发送给多台设备".into(),
++                        (_, true) => L::t("drag.stageZoneHot"),
++                        _ => L::t("drag.stageZone"),
++                    };
++                    let ink = if hot { accent } else { muted };
++                    glyph("\u{E8B7}", 22., row + 6., ink);
++                    label(&hint, 54., row, 336., 42., ink);
                  }
                  if n == 0 {
 -                    mid(
@@ -3324,7 +3618,7 @@ index 12647af5fc88781263e4ba0389813055de96a4b7..d5b01dddfedde859fabb9aca3eb0061e
 +                    let r = if single { 21. } else { 16. };
 +                    fill(cx - r, cy - r, 2. * r, 2. * r, r,
 +                        if highlighted { accent } else { color.with_alpha(0.13) });
-+                    let symbol = if checked || d.state == "sent" { "\u{E73E}" }
++                    let symbol = if d.state == "sent" { "\u{E73E}" }
 +                        else if d.is_error() { "\u{E783}" } else { d.device_glyph() };
 +                    glyph(symbol, cx - 14., cy - 15., if highlighted { theme.on_accent } else { color });
                      if d.progress > 0. {
@@ -3347,10 +3641,17 @@ index 12647af5fc88781263e4ba0389813055de96a4b7..d5b01dddfedde859fabb9aca3eb0061e
 -                            rect_f(x + 51., y + 41., 128., 19.),
 -                            color,
 -                        );
++                    if checked {
++                        let bx = cx + r - 4.;
++                        let by = cy + r - 4.;
++                        fill(bx - 9., by - 9., 18., 18., 9., theme.accent_subtle);
++                        fill(bx - 7.5, by - 7.5, 15., 15., 7.5, accent);
++                        draw_text(rt, "\u{E73E}", &small_icon, rect_f(bx - 7.5, by - 7.5, 15., 15.), theme.on_accent);
++                    }
 +                    let tx = x + if single { 72. } else { 52. };
 +                    let show_status = !d.status.is_empty() && (!direct || !d.state.is_empty());
 +                    let ty = cy - if show_status { 31. } else { 22. };
-+                    let tw = x + cw - tx - if single && direct { 129. } else { 9. };
++                    let tw = x + cw - tx - if single && direct { 136. } else { 9. };
 +                    draw_text(rt, &d.name, &fmt, rect_f(tx, ty, tw, 23.), fg);
 +                    let hint = if hot && direct {
 +                        L::t("drag.dropNow")
@@ -3364,18 +3665,53 @@ index 12647af5fc88781263e4ba0389813055de96a4b7..d5b01dddfedde859fabb9aca3eb0061e
 +                        L::t("drag.directHint")
 +                    };
 +                    if single && direct {
-+                        fill(x + cw - 121., cy - 16., 107., 32., 9., if hot { accent } else { theme.accent_subtle });
-+                        mid(&hint, x + cw - 118., cy - 16., 101., 32., if hot { theme.on_accent } else { accent });
++                        let x_hint = x + cw - 126.;
++                        fill(x_hint, cy - 17., 112., 34., 9., if hot { accent } else { theme.accent_subtle });
++                        mid(&hint, x_hint + 4., cy - 17., 104., 34., if hot { theme.on_accent } else { accent });
 +                    }
 +                    let prompt = direct && !single && hot;
 +                    draw_text(rt, if prompt { &hint } else { &d.protocol_label }, &small,
 +                        rect_f(tx, ty + 23., tw, 20.), if prompt { accent } else { muted });
 +                    if show_status {
-+                        draw_text(rt, &d.status, &small, rect_f(tx, ty + 42., cw - (tx - x) - 9., 19.), color);
++                        draw_text(rt, &d.status, &small, rect_f(tx, ty + 42., tw, 19.), color);
                      }
                  }
              },
-@@ -1316,6 +1404,21 @@ fn run(
+@@ -1238,22 +1326,11 @@ fn run(
+                                     items: vec![],
+                                 }),
+                                 (Panel::Staged, Some(25)) => {
+-                                    if selected.is_empty() {
+-                                        selected.extend(
+-                                            p.snap
+-                                                .devices
+-                                                .iter()
+-                                                .take(10)
+-                                                .filter(|d| !d.busy)
+-                                                .map(|d| d.id.clone()),
+-                                        );
+-                                    } else {
+-                                        selected.clear();
+-                                    }
++                                    selected = p.toggle_all();
+                                     show = Some(Panel::Staged);
+                                 }
+                                 (Panel::Staged, Some(23)) => {
+-                                    if !selected.is_empty() && !p.snap.staged.is_empty() {
++                                    if p.can_send() {
+                                         emit(ShellEvent::DragFloatSend {
+                                             target_ids: std::mem::take(&mut selected),
+                                             items: vec![],
+@@ -1263,7 +1340,7 @@ fn run(
+                                 }
+                                 (Panel::Staged, Some(i)) if i < 10 => {
+                                     if let Some(d) = p.snap.devices.get(i) {
+-                                        if d.busy {
++                                        if d.is_busy() {
+                                             emit(ShellEvent::DragFloatCancelDevice(d.id.clone()));
+                                         } else if selected.contains(&d.id) {
+                                             selected.retain(|v| v != &d.id);
+@@ -1316,6 +1393,21 @@ fn run(
                      WM_TIMER => {
                          if let Some(p) = &mut panel {
                              let hit = p.hit();
@@ -3397,9 +3733,12 @@ index 12647af5fc88781263e4ba0389813055de96a4b7..d5b01dddfedde859fabb9aca3eb0061e
                              if p.kind == Panel::Menu && hit == Some(3) {
                                  show = Some(Panel::Modes);
                              }
-@@ -1373,38 +1476,17 @@ fn run(
+@@ -1371,40 +1463,19 @@ fn run(
+                         popup.y = old.y;
+                     }
                  }
-                 selected.retain(|id| snapshot.devices.iter().take(10).any(|d| d.id == *id && !d.busy));
+-                selected.retain(|id| snapshot.devices.iter().take(10).any(|d| d.id == *id && !d.busy));
++                selected.retain(|id| snapshot.devices.iter().take(10).any(|d| d.id == *id && !d.is_busy()));
                  popup.selected = selected.clone();
 -                let mut targets = zones.lock().unwrap();
 -                targets.clear();
@@ -3442,7 +3781,7 @@ index 12647af5fc88781263e4ba0389813055de96a4b7..d5b01dddfedde859fabb9aca3eb0061e
                      Panel::Menu => FirstFrame::get(&mut menu_cache, &popup, &env)
                          .and_then(|v| popup.present(v, hwnd)),
                      Panel::Pill => FirstFrame::get(&mut pill_cache, &popup, &env)
-@@ -1434,6 +1516,8 @@ fn run(
+@@ -1434,6 +1505,8 @@ fn run(
                      hide = true;
                  }
                  if draw.is_ok() {
@@ -3451,7 +3790,7 @@ index 12647af5fc88781263e4ba0389813055de96a4b7..d5b01dddfedde859fabb9aca3eb0061e
                      panel = Some(popup);
                      shown = std::time::Instant::now();
                  }
-@@ -1486,10 +1570,20 @@ fn run(
+@@ -1486,10 +1559,20 @@ fn run(
  pub fn snapshot(
      name: &str,
      theme: crate::contract::NativeThemeTokens,
@@ -3472,7 +3811,7 @@ index 12647af5fc88781263e4ba0389813055de96a4b7..d5b01dddfedde859fabb9aca3eb0061e
          "tray" => Panel::Modes,
          "drag-float-expand" => Panel::Expand,
          "drag-float-staged" | "drag-float-pinned" => Panel::Staged,
-@@ -1518,6 +1612,22 @@ pub fn snapshot(
+@@ -1518,6 +1601,22 @@ pub fn snapshot(
              ..Default::default()
          });
      }
@@ -3495,7 +3834,7 @@ index 12647af5fc88781263e4ba0389813055de96a4b7..d5b01dddfedde859fabb9aca3eb0061e
      if name.ends_with("-default") {
          let offline=name.ends_with("-offline-default");
          if offline {snap.devices.clear();}
-@@ -1533,7 +1643,15 @@ pub fn snapshot(
+@@ -1533,7 +1632,15 @@ pub fn snapshot(
      if name.ends_with("-pinned") {
          popup.rows[0].push_str(" · 📌");
      }
@@ -3512,7 +3851,7 @@ index 12647af5fc88781263e4ba0389813055de96a4b7..d5b01dddfedde859fabb9aca3eb0061e
      unsafe {
          rt.BeginDraw();
          rt.Clear(None);
-@@ -1746,6 +1864,136 @@ fn native_menu(hwnd: HWND, snapshot: &ShellUiSnapshot) -> Option<ShellEvent> {
+@@ -1746,6 +1853,212 @@ fn native_menu(hwnd: HWND, snapshot: &ShellUiSnapshot) -> Option<ShellEvent> {
  #[cfg(test)]
  mod menu_tests {
      use super::*;
@@ -3596,8 +3935,84 @@ index 12647af5fc88781263e4ba0389813055de96a4b7..d5b01dddfedde859fabb9aca3eb0061e
 +        snap.invalid_staged.push("a.txt".into());
 +        let picker = popup(Panel::Staged, &snap);
 +        assert!(picker.picking());
-+        assert!(picker.cell(0).1 > staged_banner_y(&snap) + BANNER_H);
++        assert_eq!(picker.cell(0), direct.cell(0));
++        assert!(picker.cell(0).1 + picker.cell(0).3 < files_y(&snap));
++        assert!(staged_banner_y(&snap) + BANNER_H < picker.height - 50.);
 +        assert_eq!(picker.chips().len(), 1);
++    }
++
++    #[test]
++    fn staging_keeps_grid_positions_and_actions_clear_of_drop_targets() {
++        let mut snap = ShellUiSnapshot::default();
++        for count in 0..=10 {
++            let make = |kind, s: &ShellUiSnapshot| Popup::new(HWND::default(), kind, &Settings::default(), s);
++            let direct = make(Panel::Expand, &snap);
++            for total in [1, 2, 5, 6, 9] {
++                snap.staged = (0..total).map(|i| format!("photo-{i}.jpg")).collect();
++                snap.invalid_staged = vec![snap.staged[0].clone()];
++                let mut panel = make(Panel::Staged, &snap);
++                panel.x = -800;
++                panel.y = 30;
++                for i in 0..count {
++                    let (_, top, _, height) = panel.cell(i);
++                    assert_eq!(panel.cell(i), direct.cell(i));
++                    assert!(top + height + 10. <= files_y(&snap));
++                }
++                assert_eq!(files_y(&snap), direct.height - DROP_FOOTER);
++                assert_eq!(files_bottom(&snap) + 12., panel.height - 50.);
++                assert_eq!(panel.chips().len(), total.min(CHIP_MAX));
++                for scale in [1., 1.25, 1.5, 1.75, 2.] {
++                    panel.scale = scale;
++                    let point = |x: f32, y: f32| POINT {
++                        x: panel.x + (scale * x).ceil() as i32,
++                        y: panel.y + (scale * y).ceil() as i32,
++                    };
++                    let zones = panel.hotspots();
++                    for id in [20, 21, 22, 23, 24, 25, 28, 29, 30, STRIP_INVALID_HIT] {
++                        if id == 25 && count == 0 { continue; }
++                        let (x, y, width, height) = panel.action_rect(id).unwrap();
++                        assert!(x >= 14. && x + width <= panel.width - 14.);
++                        assert!(y + height <= panel.height - 14.);
++                        let pt = point(x + width * 0.5, y + height * 0.5);
++                        assert_eq!(panel.hit_at(pt), Some(if id == 23 { 26 } else { id }));
++                        assert!(targets_at(&zones, pt).is_empty());
++                    }
++                    for (i, x, y, width, height) in panel.chips() {
++                        assert!(y >= files_y(&snap) + FILE_HEADER);
++                        assert!(y + height < staged_banner_y(&snap));
++                        let remove = point(x + width - 14., y + height / 2.);
++                        assert_eq!(panel.hit_at(remove), Some(CHIP_HIT_BASE + i));
++                        assert_eq!(panel.hit_at(point(x + 12., y + 12.)), Some(26));
++                        assert!(targets_at(&zones, remove).is_empty());
++                    }
++                    // Gap between Add and Clear, and gap between footer actions.
++                    assert_eq!(panel.hit_at(point(324., files_y(&snap) + 22.)), Some(26));
++                    assert_eq!(panel.hit_at(point(195., panel.height - 30.)), Some(26));
++                }
++            }
++            snap.devices.push(crate::contract::ShellPeerCard { id: count.to_string(), ..Default::default() });
++        }
++    }
++
++    #[test]
++    fn partial_selection_fills_before_clearing_and_excludes_busy_peers() {
++        let mut snap = ShellUiSnapshot::default();
++        snap.staged.push("photo.jpg".into());
++        for i in 0..4 {
++            snap.devices.push(crate::contract::ShellPeerCard {
++                id: i.to_string(), busy: i == 1, ..Default::default()
++            });
++        }
++        let mut p = Popup::new(HWND::default(), Panel::Staged, &Settings::default(), &snap);
++        assert!(!p.can_send());
++        p.selected.push("2".into());
++        assert!(p.can_send() && !p.all_selected());
++        p.selected = p.toggle_all();
++        assert_eq!(p.selected, vec!["0".to_owned(), "2".to_owned(), "3".to_owned()]);
++        assert!(p.all_selected());
++        p.snap.invalid_staged.push("photo.jpg".into());
++        assert!(!p.can_send());
++        assert!(p.toggle_all().is_empty());
 +    }
 +
 +    // Optional/diagnostic only: WIC uses a software render target. No live
