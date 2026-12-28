@@ -1,0 +1,211 @@
+diff --git a/rust/crates/nekodrop-gpui/src/general.rs b/rust/crates/nekodrop-gpui/src/general.rs
+index 4614558a5c89ef3ace7b21d63ce5ebdfbdc5248f..8ef4f28682419761b982687783e7abe6bd425643 100644
+--- a/rust/crates/nekodrop-gpui/src/general.rs
++++ b/rust/crates/nekodrop-gpui/src/general.rs
+@@ -517,7 +517,8 @@ impl Ui {
+         ), L::t("set.startup"), startup));
+         let y = group.row_icon(cx, L::t("set.hotkey"), hint, 44., false, "keyboard");
+         self.draft_row("Hotkey", *top + y);
+-        self.draft_row("HotkeyKeys", *top + y);
++        let chord_center = if hotkey && g.focus.is_some() { group.height + 14. } else { y };
++        self.draft_row("HotkeyKeys", *top + chord_center);
+         group.child(accessibility::toggle(click(
+             pages::toggle(forms::RIGHT - 38., y - 10., hotkey, self.still),
+             89601,
+diff --git a/rust/crates/nekodrop-gpui/src/network.rs b/rust/crates/nekodrop-gpui/src/network.rs
+index 543101eed1066366512c02e79152f86319972d86..15754fcd06ac091174459a860563262d803206ae 100644
+--- a/rust/crates/nekodrop-gpui/src/network.rs
++++ b/rust/crates/nekodrop-gpui/src/network.rs
+@@ -253,7 +253,7 @@ impl ModeTile {
+     }
+ }
+ 
+-fn mode_grid(frame: &Value, selected: usize, cx: &mut Context<Ui>) -> forms::Group {
++fn mode_grid(ui: &Ui, frame: &Value, selected: usize, cx: &mut Context<Ui>) -> forms::Group {
+     let mut group = forms::Group::new().title(L::t("set.network"));
+     let mut tiles = Vec::with_capacity(MODES.len());
+     let mut height = 80_f32;
+@@ -262,6 +262,8 @@ fn mode_grid(frame: &Value, selected: usize, cx: &mut Context<Ui>) -> forms::Gro
+         height = height.max(forms::grid(36. + tile.title_height + tile.hint_height));
+         tiles.push(tile);
+     }
++    let (x, y) = mode_origin(selected, height);
++    ui.prefs.save_feedback.mark("mode", x + 24., group.height + y + 50.);
+     let mut grid = div();
+     for (i, tile) in tiles.into_iter().enumerate() {
+         grid = grid.child(tile.draw(i, height, i == selected, cx));
+@@ -295,8 +297,7 @@ impl Ui {
+         let selected = n.mode.unwrap_or_else(|| selected_mode(frame));
+         let mut top = 0.;
+         let mut d = div().relative().w_full();
+-        self.draft_row("mode", 78.);
+-        let mut modes = mode_grid(frame, selected, cx);
++        let mut modes = mode_grid(self, frame, selected, cx);
+         // The radio can remain operational even while receiving is paused.
+         // Report the live state here, independently of unsaved mode choices.
+         let status = if frame["lanOnly"] == true { "LAN".to_owned() }
+diff --git a/rust/crates/nekodrop-gpui/src/pages.rs b/rust/crates/nekodrop-gpui/src/pages.rs
+index cdfe35be49b9c49718a5922c3ff834cd4965ee61..d6255b673638bee49b3be335d4dbaaa1e197148b 100644
+--- a/rust/crates/nekodrop-gpui/src/pages.rs
++++ b/rust/crates/nekodrop-gpui/src/pages.rs
+@@ -805,7 +805,7 @@ impl Ui {
+                 }
+             }));
+         }
+-        self.prefs.save_feedback.rows.borrow_mut().clear();
++        self.begin_draft_rows(cx);
+         let (cards,anchors)=if self.tab==0 {self.general_page(win, cx)}else{(self.section(win, cx),[0.;3])};
+         let cards = self.paint_draft_flash(cards, viewport, win);
+         let root=d;
+diff --git a/rust/crates/nekodrop-gpui/src/preferences.rs b/rust/crates/nekodrop-gpui/src/preferences.rs
+index 566d973e95e445b614310898c3ab60502238083d..62d8e478c76853f038f3f2478276d72e7fbc1d68 100644
+--- a/rust/crates/nekodrop-gpui/src/preferences.rs
++++ b/rust/crates/nekodrop-gpui/src/preferences.rs
+@@ -182,10 +182,10 @@ fn draft_target_tracks_only_remaining_changes() {
+ // on focus loss, so wait for those replies as well as the main save request.
+ #[derive(Clone, Default)]
+ pub(super) struct SaveFeedback {
+-    flash: Option<Instant>,
++    flash: std::cell::Cell<Option<Instant>>,
+     jump: std::cell::Cell<bool>,
+-    pub(super) rows: std::cell::RefCell<Vec<f32>>,
+-    keys: Vec<String>,
++    rows: std::cell::RefCell<Vec<(f32, f32)>>,
++    keys: std::cell::RefCell<Vec<String>>,
+     draft_tab: Option<usize>,
+     immediate_in_flight: bool,
+     save_after_switch: bool,
+@@ -195,17 +195,51 @@ pub(super) struct SaveFeedback {
+ }
+ impl SaveFeedback {
+     pub fn clear(&mut self) {
+-        self.flash = None;
+-        self.keys.clear();
++        self.flash.set(None);
++        self.keys.get_mut().clear();
++        self.rows.get_mut().clear();
+         self.jump.set(false);
+         self.queued = None;
+         self.shown = None;
+     }
++    pub(super) fn mark(&self, key: &str, x: f32, y: f32) {
++        if !self.keys.borrow().iter().any(|k| k == key) { return; }
++        let mut rows = self.rows.borrow_mut();
++        if !rows.contains(&(x, y)) { rows.push((x, y)); }
++    }
+     fn ready(&mut self) -> Option<String> {
+         if self.field_writes != 0 { return None; }
+         self.queued.take()
+     }
+ }
++// A single eased halo, then a steady dot matching the unsaved notice.
++const DRAFT_END: f32 = 1.12;
++fn draft_halo(seconds: f32, still: bool) -> f32 {
++    if still || seconds >= DRAFT_END { return 0.; }
++    let t = ((seconds - 0.1) / 0.2).clamp(0., 1.)
++        .min((DRAFT_END - seconds) / (DRAFT_END - 0.3));
++    0.24 * t * t * (3. - 2. * t)
++}
++
++#[cfg(test)]
++#[::core::prelude::v1::test]
++fn return_markers_do_not_stack_or_pulse_repeatedly() {
++    let mut f = SaveFeedback::default();
++    f.keys.get_mut().extend([String::from("RelayOn"), String::from("RelayRules")]);
++    f.mark("RelayOn", 30., 64.);
++    f.mark("RelayRules", 30., 64.);
++    f.mark("Hotkey", 30., 108.);
++    assert_eq!(f.rows.borrow().as_slice(), &[(30., 64.)]);
++    f.clear();
++    f.mark("RelayOn", 30., 64.);
++    assert!(f.rows.borrow().is_empty());
++    assert_eq!(draft_halo(0., false), 0.);
++    assert!(draft_halo(0.3, false) > draft_halo(0.6, false));
++    assert!(draft_halo(0.6, false) > 0.);
++    assert_eq!(draft_halo(DRAFT_END, false), 0.);
++    assert_eq!(draft_halo(0.3, true), 0.);
++}
++
+ pub(super) const SAVE_HOLD_MS: u64 = 1900;
+ pub(super) const SAVE_END_MS: u64 = SAVE_HOLD_MS + 200;
+ 
+@@ -467,45 +501,55 @@ impl Ui {
+             self.prefs.advanced_headers = true;
+         }
+         let feedback = &mut self.prefs.save_feedback;
+-        feedback.flash = Some(Instant::now());
+         feedback.jump.set(true);
+-        feedback.keys = keys;
++        *feedback.keys.get_mut() = keys;
+     }
+ 
+-    // Capture actual row positions after wrapping and conditional sections.
+-    pub(super) fn draft_row(&self, key: &str, center: f32) {
++    pub(super) fn begin_draft_rows(&self, cx: &App) {
+         let feedback = &self.prefs.save_feedback;
+-        if feedback.flash.is_some_and(|start| start.elapsed().as_secs_f32() < 1.5)
+-            && feedback.keys.iter().any(|k| k == key)
+-        {
+-            feedback.rows.borrow_mut().push(center);
+-        }
++        feedback.rows.borrow_mut().clear();
++        if feedback.keys.borrow().is_empty() { return; }
++        // A reverted field must lose its dot even if the page stays open.
++        let pending = self.pending_keys(cx);
++        feedback.keys.borrow_mut().retain(|key| pending.contains(key));
++    }
++
++    // The sheet starts at x=20. Keep the marker inside its empty gutter,
++    // clear of text, icons, focus outlines and the controls themselves.
++    pub(super) fn draft_row(&self, key: &str, center: f32) {
++        self.prefs.save_feedback.mark(key, 30., center);
+     }
+ 
+     pub(super) fn paint_draft_flash(&self, mut cards: Div, viewport: f32, win: &mut Window) -> Div {
+         let feedback = &self.prefs.save_feedback;
+-        let Some(stamp) = feedback.flash else { return cards };
+-        let t = stamp.elapsed().as_secs_f32() / 1.5;
+-        if t >= 1. { return cards; }
+         let rows = feedback.rows.borrow();
+-        let Some(first) = rows.iter().copied().min_by(f32::total_cmp) else { return cards };
++        let Some(first) = rows.iter().map(|&(_, y)| y).min_by(f32::total_cmp) else { return cards };
++        let entering = feedback.flash.get().is_none();
++        let stamp = feedback.flash.get().unwrap_or_else(Instant::now);
++        if entering { feedback.flash.set(Some(stamp)); }
+         // The scroll range is only available after the first layout.
+         let max = f32::from(self.scroll.max_offset().y);
+         if feedback.jump.get() && max > 0. {
+-            self.scroll.set_offset(point(px(0.), px(-(first - viewport * 0.35).clamp(0., max))));
++            if first + 40. > viewport {
++                self.scroll.set_offset(point(px(0.), px(-(first - viewport * 0.35).clamp(0., max))));
++            }
++            feedback.jump.set(false);
++        } else if entering {
++            win.request_animation_frame();
++        } else {
+             feedback.jump.set(false);
+         }
+-        let alpha = if self.still { 0.9 } else {
+-            // One soft pulse, independent of the panel transition.
+-            ((1. - t) * 2.).min(1.) * (0.6 + 0.4 * (t * 6.).min(std::f32::consts::PI).sin())
+-        };
+-        for &y in rows.iter() {
+-            cards = cards.child(at(24., (y - 21.).max(0.), 688., 42.)
+-                    .rounded(px(8.)).bg(rgb(TEAL)).opacity(alpha * 0.10))
+-                .child(at(26., (y - 15.).max(0.), 4., 30.)
+-                    .rounded(px(2.)).bg(rgb(TEAL)).opacity(alpha));
++        let elapsed = stamp.elapsed().as_secs_f32();
++        let halo = draft_halo(elapsed, self.still);
++        let color = desk::tone(0xb26708, 0xf0b963);
++        for &(x, y) in rows.iter() {
++            let y = y.round();
++            if halo > 0. {
++                cards = cards.child(at(x - 8., y - 8., 16., 16.).rounded_full().bg(color).opacity(halo));
++            }
++            cards = cards.child(at(x - 3., y - 3., 6., 6.).rounded_full().bg(color));
+         }
+-        win.request_animation_frame();
++        if !self.still && elapsed < DRAFT_END { win.request_animation_frame(); }
+         cards
+     }
+ 

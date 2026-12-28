@@ -6,12 +6,16 @@
 param()
 $ErrorActionPreference = 'Stop'
 $release = Get-Content "$PSScriptRoot/resolved.json" -Raw | ConvertFrom-Json
-$version = $release.version
+$version = $release.product
+if ($version -cnotmatch '^\d+\.\d+\.\d+$' -or
+    $release.version -cnotmatch ('^' + [regex]::Escape($version) + '(?:\.[1-9]\d{0,4})?$')) {
+    throw 'Installer tag does not match product version'
+}
 $upstream = $release.sha
 $root = Join-Path $PSScriptRoot 'U'
 $out = Join-Path $PSScriptRoot 'out'
 $theme = 'app/client/Themes/qingdrop.nekotheme'
-$name = "QingDrop_Windows_$version.exe"
+$name = "QingDrop_Windows_$($release.version).exe"
 $setup = "build/nekodrop-$version-setup.exe"
 $ci = $env:GITHUB_ACTIONS -eq 'true' -and $env:GITHUB_RUN_ID
 if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell 7 on Windows x64.' }

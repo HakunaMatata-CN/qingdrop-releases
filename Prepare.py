@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 UP = ROOT / 'U'
 import os, zipfile
-from Resolve import VERSION, SHA, UPSTREAM
+from Resolve import VERSION, SHA, UPSTREAM, distribution, product, UI_NOTES
 TARGETS = {
     'app/shellext/shell.cpp',
     'installer/install.ps1',
@@ -102,7 +102,9 @@ def adapters():
     require(all(len(choices[path])==1 for path in UI),'Duplicate panel adapter')
     return choices
 
-def integrate():
+def integrate(revision=0):
+    require(type(revision) is int and 0 <= revision <= 65535, 'Unexpected distribution revision')
+    floor = f'Some({revision})'.encode('ascii') if revision else b'None'
     choices=adapters()
     panel=[choices.pop(path)[0][2] for path in sorted(UI)]
     # GPUI 0.3 moved window creation to gpui_platform and changed the focus,
@@ -274,7 +276,8 @@ def integrate():
     handoff = (ROOT/'review9.patch').read_bytes().replace(b'\r\n',b'\n')
     files = [b'rust/crates/nekodrop-core/src/updater.rs', b'rust/crates/nekodrop-gpui/src/about.rs', b'rust/crates/nekodrop-gpui/src/identity.rs', b'rust/crates/nekodrop-gpui/src/live.rs', b'rust/crates/nekodrop-gpui/src/live/upstream.rs', b'rust/crates/nekodrop-gpui/src/nearby.rs', b'rust/crates/nekodrop-gpui/src/preferences.rs', b'rust/crates/nekodrop-gpui/src/radar.rs', b'rust/crates/nekodrop-gpui/src/shop.rs']
     require(re.findall(br'^diff --git a/(\S+) b/\1$',handoff,flags=re.M)==files,'Review desktop update targets')
-    apply_ui(handoff)
+    require(handoff.count(b'@REVISION@') == 1, 'Review installed version marker')
+    apply_ui(handoff.replace(b'@REVISION@', floor))
     # Reuse verified Windows drivers; keep desktop startup at user privilege.
     maintenance = (ROOT/'maintenance.patch').read_bytes().replace(b'\r\n', b'\n')
     paths = [b'installer/install.ps1', b'rust/crates/nekodrop-gpui/src/general.rs',
@@ -282,7 +285,32 @@ def integrate():
     require(re.findall(br'^diff --git a/(\S+) b/\1$', maintenance, flags=re.M) == paths,
             'Review Windows maintenance targets')
     apply_ui(maintenance)
-    return set(choices)|UI|additional|fixes|review|{f.decode() for f in files+paths}
+    # Release-specific numbers stay out of the Windows product metadata.
+    gp = 'rust/crates/nekodrop-gpui/src/'
+    updater = 'rust/crates/nekodrop-core/src/updater.rs'
+    host = 'rust/crates/nekodrop-win-shell/src/host.rs'
+    def checked(name, targets):
+        data = (ROOT/name).read_bytes().replace(b'\r\n', b'\n')
+        found = re.findall(br'^diff --git a/(\S+) b/\1$', data, flags=re.M)
+        require([p.decode('ascii') for p in found] == targets, 'Review targets in '+name)
+        return data
+    extras = [updater,gp+'about.rs']
+    patch = checked('revision.patch',extras)
+    zh = '轻传维护更新\n' + '\n'.join('- ' + s for s in UI_NOTES)
+    en = ('QingDrop maintenance\n- Improved Apple sign-in feedback and spacing.\n'
+          '- Refined tray menu selection, unsaved settings indicators and update messages.\n'
+          '- Reuse verified network drivers and preserve standard user privileges after installation.')
+    for key, value in [(b'@REVISION@', floor), (b'@REVISION_ZH@',zh), (b'@REVISION_EN@',en)]:
+        require(patch.count(key) == 1, 'Review revision marker')
+        if isinstance(value, str):
+            value = json.dumps(value if revision else '',ensure_ascii=False).encode('utf-8')
+        patch = patch.replace(key,value)
+    apply_ui(patch)
+    detail = [gp+'identity.rs',host]+[gp+s+'.rs' for s in ('about','desk','live','radar')]
+    apply_ui(checked('interface.patch',detail))
+    settings = [gp+s+'.rs' for s in ('general','network','pages','preferences')]
+    apply_ui(checked('highlight-gpui3.patch' if gpui3 else 'highlight-gpui2.patch',settings))
+    return set(choices)|UI|additional|fixes|review|{f.decode() for f in files+paths}|set(extras+detail+settings)
 
 def snapshot():
     with zipfile.ZipFile('source.zip','w',zipfile.ZIP_DEFLATED) as z:
@@ -296,6 +324,10 @@ def snapshot():
 
 def main(task,version,sha):
     require(task in ('Build','Test') and VERSION.fullmatch(version) and SHA.fullmatch(sha),'Incorrect build parameters')
+    delivery = version
+    version = product(delivery)
+    require(distribution(version) == delivery,'Wrong UI revision for this checkout')
+    revision = int(delivery.split('.')[3]) if delivery != version else 0
     require(git('rev-parse','HEAD')==sha, 'Checkout the resolved release first')
     require(not git('status','--porcelain'), 'Upstream source must be clean')
     for file,expected in [('installer/nekodrop.iss',f'#define AppVersion "{version}"'),
@@ -304,7 +336,7 @@ def main(task,version,sha):
     theme=json.loads((ROOT/'qingdrop.nekotheme').read_bytes())
     require(theme['id']=='qingdrop','Incorrect theme')
     theme['version']=version
-    targets=integrate()
+    targets=integrate(revision)
     for source,dest in ASSETS.items():
         if source.endswith('.nekotheme'):
             (UP/dest).write_bytes((json.dumps(theme,ensure_ascii=False,indent=2)+'\n').encode())
@@ -328,7 +360,8 @@ def main(task,version,sha):
     require(not git('diff','--name-only'),'Unstaged changes')
     src=(UP/'rust/crates/nekodrop-core/src/updater.rs').read_text(encoding='utf-8').split('#[cfg(test)]')[0]
     require('zheznanohana/nekodrop/releases' not in src and 'HakunaMatata-CN/qingdrop-releases/releases' in src,'Update feed mismatch')
-    record=dict(version=version,sha=sha,repository=UPSTREAM,variant=task,tag='v'+version,
+    record=dict(version=delivery, product=version, upstream_tag='v'+version,
+                sha=sha,repository=UPSTREAM,variant=task,tag='v'+delivery,
                 overlay=os.environ.get('GITHUB_SHA','local'),tree=git('write-tree'))
     Path('resolved.json').write_text(json.dumps(record,indent=2)+'\n',encoding='utf-8')
     print(git('diff','--cached','--stat'))

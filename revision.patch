@@ -1,0 +1,44 @@
+diff --git a/rust/crates/nekodrop-core/src/updater.rs b/rust/crates/nekodrop-core/src/updater.rs
+index feae1acf89cc3a112cf06c8011d0bcf06173155a..3567c00d4a90fc6b6bbd48c3ef3263d5c019a55c 100644
+--- a/rust/crates/nekodrop-core/src/updater.rs
++++ b/rust/crates/nekodrop-core/src/updater.rs
+@@ -1212,4 +1212,24 @@ mod tests {
+     }
+ 
++    #[test]
++    fn installed_ui_revision_is_the_comparison_floor() {
++        let product = crate::APP_VERSION;
++        let current = installed_floor(product);
++        if !product.contains('-') {
++            let original = NumericVersion::parse(product).unwrap();
++            let revision: Option<u32> = @REVISION@;
++            assert_eq!(current.revision, revision);
++            assert_eq!(current.key().0, original.major);
++            assert_eq!(current.key().1, original.minor);
++            assert_eq!(current.key().2, original.build);
++            assert!(current >= original);
++            if let Some(n) = revision {
++                assert!(current > original);
++                assert_eq!(current, NumericVersion::parse(&format!("{product}.{n}")).unwrap());
++                assert!(current < NumericVersion::parse(&format!("{product}.{}",n+1)).unwrap());
++            }
++        }
++    }
++
+     #[test]
+     fn parse_releases_filters_channel_and_requires_digest() {
+diff --git a/rust/crates/nekodrop-gpui/src/about.rs b/rust/crates/nekodrop-gpui/src/about.rs
+index 43f5f9bd21638265458de8436c1a3eb306e29124..510d591cc6590936ac31c60e318736e3768a653a 100644
+--- a/rust/crates/nekodrop-gpui/src/about.rs
++++ b/rust/crates/nekodrop-gpui/src/about.rs
+@@ -336,5 +336,9 @@ impl Ui {
+                 let v = nekodrop_core::APP_VERSION;
+                 let changes = version_log(include_str!("../../../../CHANGELOG.md"),v);
+-                (format!("{}  ·  NekoDrop {v}", desk::tr("当前版本更新说明","Current release notes")), changes.to_owned())
++                let note = if zh { @REVISION_ZH@ } else { @REVISION_EN@ };
++                let raw = if note.is_empty() { changes.to_owned() } else {
++                    format!("{note}\n\nNekoDrop {v}\n{}", readable_notes(changes, zh))
++                };
++                (format!("{}  ·  {v}", desk::tr("当前版本更新说明","Current release notes")), raw)
+             };
+             let text = readable_notes(&raw, zh);

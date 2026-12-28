@@ -6,9 +6,9 @@ index 43f3e8b2b6e00572f42c52259f5b887e37a6c575..feae1acf89cc3a112cf06c8011d0bcf0
  fn installed_floor(version: &str) -> NumericVersion {
      let (base, prerelease) = version.split_once('-').unwrap_or((version, ""));
      let mut v = NumericVersion::parse(base).expect("invalid product version");
-+    // A single in-place UI distribution refresh. Product and installer
-+    // versions stay upstream; older clients must see the fourth tag component.
-+    if version == "3.7.4" { v.revision = Some(1); }
++    // Only the installed product participates in QingDrop maintenance.
++    // Leave other upstream versions and their ordering untouched.
++    if version == crate::APP_VERSION { v.revision = @REVISION@; }
      if !prerelease.is_empty() {
          // Previous representable numeric version, including four-part tags.
          let (major,minor,patch,revision) = v.key();

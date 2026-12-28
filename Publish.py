@@ -31,7 +31,9 @@ def artifacts(version, sha, overlay):
                 and path.resolve() == Path.cwd() / path, 'Missing or unsafe release file')
     require(record.stat().st_size < 65536 and checksum.stat().st_size < 512, 'Unexpected metadata size')
     info = json.loads(record.read_bytes())
-    expected = dict(version=version, sha=sha, repository=R.UPSTREAM, tag='v'+version, overlay=overlay)
+    product = R.product(version)
+    require(version == R.distribution(product), 'Unexpected distribution revision')
+    expected = dict(version=version,product=product, sha=sha, repository=R.UPSTREAM, tag='v'+version, upstream_tag='v'+product, overlay=overlay)
     require(all(info.get(k) == v for k, v in expected.items())
             and info.get('variant') == 'Build' and R.SHA.fullmatch(info.get('tree', '')),
             'Build provenance mismatch')
@@ -52,16 +54,17 @@ def artifacts(version, sha, overlay):
                 and z.getinfo('resolved.json').file_size < 65536
                 and z.getinfo('LICENSE').file_size > 0
                 and json.loads(z.read('resolved.json')) == info, 'Source identity mismatch')
-        for path, line in [('U/installer/nekodrop.iss', f'#define AppVersion "{version}"'),
+        for path, line in [('U/installer/nekodrop.iss', f'#define AppVersion "{product}"'),
                            ('U/rust/crates/nekodrop-core/src/platform_hooks.rs',
-                            f'pub const APP_VERSION: &str = "{version}";')]:
+                            f'pub const APP_VERSION: &str = "{product}";')]:
             require(z.getinfo(path).file_size < 4 * 1024**2 and
                     line in z.read(path).decode('utf-8-sig').splitlines(), 'Wrong source version')
         require(z.testzip() is None, 'Corrupt source archive')
     return files, hashes
 
 def notes(row, sha, overlay, hashes):
-    tag = row['tag_name']
+    author = row['tag_name']
+    tag = 'v' + R.distribution(author[1:])
     exe = f'QingDrop_Windows_{tag[1:]}.exe'
     # Treat upstream Markdown as untrusted plain text. No remote images,
     # mentions, links, HTML or shell interpolation in the copied excerpts.
@@ -79,13 +82,15 @@ def notes(row, sha, overlay, hashes):
             break
     summary = ('以下更新摘自 zheznanohana 的 NekoDrop 发布说明。\n\n' + '\n'.join(changes)
                if changes else '本版同步 zheznanohana 发布的 NekoDrop，具体变化请查看作者的更新说明。')
+    if tag != author:
+        summary = '本次为轻传维护更新，沿用原有 NekoDrop 版本。\n\n' + '\n'.join('- ' + s for s in R.UI_NOTES)
     return f"""SHA-256: {hashes[exe]}
 
 轻传沿用轻系列收发面板和独立更新通道，支持拖放发送。
 
 {summary}
 
-[作者完整更新说明](https://github.com/{R.UPSTREAM}/releases/tag/{tag}) · [上游源码](https://github.com/{R.UPSTREAM}/tree/{sha})
+[作者完整更新说明](https://github.com/{R.UPSTREAM}/releases/tag/{author}) · [上游源码](https://github.com/{R.UPSTREAM}/tree/{sha})
 轻传是基于 NekoDrop 的非官方 Windows 界面版，遵循 GPL-2.0-only。安装包未签名，请核对上方 SHA-256。
 [下载对应完整源码及构建脚本](https://github.com/{R.OWNER}/releases/download/{tag}/source.zip)
 
@@ -186,8 +191,8 @@ def validate(version, sha, preview, overlay):
     if existing and R.public(existing) and (preview or not existing['prerelease']):
         return None, existing
     row = next((r for r in R.candidates(R.releases(R.UPSTREAM), rows)
-                if r['tag_name'] == 'v'+version and r['prerelease'] == preview), None)
-    require(row and R.resolve(version)['sha'] == sha, 'Upstream channel, commit or latest version changed')
+                if r['tag_name'] == 'v'+R.product(version) and r['prerelease'] == preview), None)
+    require(row and R.resolve(R.product(version)) == dict(version=version, sha=sha), 'Upstream channel, commit or latest version changed')
     return row, existing
 
 def publish(version, sha, channel):

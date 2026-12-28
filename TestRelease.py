@@ -40,6 +40,24 @@ class Selection(unittest.TestCase):
         rows[-1]['published_at'] = None
         self.assertEqual(self.pick(rows), [])
 
+    def test_maintenance_stays_in_its_channel(self):
+        base = [release('3.7.4'), release('3.8.4', True)]
+        local = [release('3.7.4.1'), release('3.8.4', True)]
+        self.assertEqual(self.pick(base,local), ['v3.7.4'])
+        local.append(release(R.distribution('3.7.4')))
+        self.assertEqual(self.pick(base,local), [])
+        self.assertEqual(self.pick(base+[release('3.7.5')],local), ['v3.7.5'])
+        self.assertEqual(self.pick(base+[release('3.8.4')],local), ['v3.8.4'])
+        self.assertEqual(self.pick(base+[release('3.8.5',True)],local), ['v3.8.5'])
+        self.assertEqual(R.distribution('3.7.5'),'3.7.5')
+        self.assertFalse(R.windows(release('3.7.4.3')))
+        for v in ['3.7.4.0','3.7.4.02','3.7.4.65536','3.7.4.2.1','3.7','3.7.4-test']:
+            self.assertRaises(ValueError,R.product,v)
+
+    def test_reject_retargeted_maintenance(self):
+        with patch.object(R,'api',return_value={'object':dict(type='commit',sha=HEAD)}):
+            self.assertRaises(ValueError,R.resolve,'3.7.4')
+
     def test_resolve_annotated_tag(self):
         with patch.object(R, 'api', side_effect=[{'object':dict(type='tag',sha=HEAD)},
                                                  {'object':dict(type='commit',sha=SHA)}]):
@@ -58,7 +76,7 @@ class Publication(unittest.TestCase):
         self.exe.parent.mkdir()
         self.make_files()
         for mock in [
-            patch.dict(os.environ, GH_TOKEN='test', GITHUB_REPOSITORY=R.OWNER,
+            patch.dict(os.environ, GITHUB_EVENT_NAME='schedule', GH_TOKEN='test', GITHUB_REPOSITORY=R.OWNER,
                        GITHUB_SHA=HEAD, GITHUB_REF='refs/heads/main'),
             patch.object(P.subprocess, 'check_output', return_value=HEAD+'\n'),
             patch.object(P, 'write', self.write), patch.object(P.time, 'sleep'), patch.object(R, 'api', self.api)]:
@@ -68,8 +86,8 @@ class Publication(unittest.TestCase):
     def make_files(self):
         self.exe.write_bytes(b'MZ'+bytes(58)+(64).to_bytes(4, 'little')+b'PE\0\0fixture')
         Path(str(self.exe)+'.sha256').write_text(P.digest(self.exe)+'  '+self.exe.name+'\r\n')
-        info = dict(version='3.7.2',sha=SHA,overlay=HEAD,tree='c'*40,repository=R.UPSTREAM,
-                    variant='Build',tag='v3.7.2')
+        info = dict(version=self.exe.stem.split('_')[-1],product='3.7.2',upstream_tag='v3.7.2',sha=SHA,overlay=HEAD,tree='c'*40,repository=R.UPSTREAM,
+                    variant='Build',tag='v'+self.exe.stem.split('_')[-1])
         Path('resolved.json').write_text(json.dumps(info))
         with zipfile.ZipFile('source.zip','w') as z:
             z.write('resolved.json')
@@ -128,6 +146,31 @@ class Publication(unittest.TestCase):
 
     def run_release(self, channel='true'):
         P.publish('3.7.2', SHA, channel)
+
+    def test_manual_maintenance_tracks_latest_stable_only(self):
+        self.upstream.extend([release('3.6.5'),release('3.7.1')])
+        with patch.dict(os.environ, GITHUB_EVENT_NAME='workflow_dispatch'):
+            self.assertEqual(R.select(),[dict(version='3.7.1',sha=SHA,preview=False)])
+            self.assertEqual(len(R.select(True)),2)
+            self.upstream.append(release('3.9.0'))
+            self.assertEqual(R.select(),[dict(version='3.9.0',sha=SHA,preview=False)])
+
+    def test_revision_delivery_and_unchanged_product(self):
+        with patch.dict(R.MAINTENANCE,{'3.7.2':(7,SHA)}):
+            self.upstream[0]['prerelease'] = False
+            self.exe = Path('out/QingDrop_Windows_3.7.2.7.exe')
+            self.make_files()
+            self.assertEqual(R.select(),[dict(version='3.7.2.7',sha=SHA,preview=False)])
+            P.publish('3.7.2.7',SHA,'false')
+            body = self.local[0]['body']
+            self.assertIn('/releases/download/v3.7.2.7/source.zip', body)
+            self.assertIn('/nekodrop/releases/tag/v3.7.2)', body)
+            self.assertIn('轻传维护更新', body)
+            self.assertNotIn('修复部分设备传输异常',body)
+            self.assertEqual(R.select(),[])
+            self.assertRaises(ValueError,P.publish,'3.7.2',SHA,'false')
+            with patch.dict(R.MAINTENANCE,{'3.7.2':(8,SHA)}):
+                self.assertEqual(R.select(),[dict(version='3.7.2.8',sha=SHA,preview=False)])
 
     def test_preview_and_promotion(self):
         self.assertEqual(R.select(),[dict(version='3.7.2',sha=SHA,preview=True)])

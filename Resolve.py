@@ -5,7 +5,41 @@ from urllib.request import Request, urlopen
 OWNER = 'HakunaMatata-CN/qingdrop-releases'
 UPSTREAM = 'zheznanohana/nekodrop'
 NUMBER = r'(?:0|[1-9][0-9]{0,4})'
-VERSION = re.compile(rf'{NUMBER}\.{NUMBER}\.{NUMBER}')
+PRODUCT = re.compile(rf'{NUMBER}\.{NUMBER}\.{NUMBER}')
+VERSION = re.compile(rf'{PRODUCT.pattern}(?:\.[1-9][0-9]{{0,4}})?')
+
+# Only an explicit UI refresh gets a new installer revision. This manifest
+# cannot pick an older release. Always select the newest eligible Windows
+# release in each channel first. A new upstream release starts at revision 0.
+MAINTENANCE = {
+    '3.7.4': (2, '1568720919816cc937c892ef412ea119bde37ee6'),
+}
+UI_NOTES = (
+    '调整 Apple 账号登录进度条和接收范围选项的间距，补充登录错误说明。',
+    '优化托盘菜单高亮，返回设置时用小圆点标出未保存的更改。',
+    '更新检查成功且没有新版本时显示“已是最新版本”。',
+    '安装时复用已核验的网络驱动，安装完成后优先以普通权限打开轻传。',
+)
+
+def product(version):
+    if not VERSION.fullmatch(version) or max(map(int, version.split('.'))) > 65535:
+        raise ValueError('Invalid QingDrop version')
+    return '.'.join(version.split('.')[:3])
+
+def distribution(version):
+    if product(version) != version:
+        raise ValueError('Expected a three-part product version')
+    if version not in MAINTENANCE:
+        return version
+    revision, _ = MAINTENANCE[version]
+    if type(revision) is not int or not 1 <= revision <= 65535:
+        raise ValueError('Invalid UI revision')
+    return f'{version}.{revision}'
+
+def delivery_number(row):
+    return tuple(map(int, distribution(row['tag_name'][1:]).split('.')))
+
+
 BASE = (3, 6, 5)
 SHA = re.compile('[0-9a-f]{40}')
 
@@ -17,14 +51,15 @@ def api(path):
         return json.load(f)
 
 def resolve(version):
-    if not VERSION.fullmatch(version):
-        raise ValueError('Unexpected tag')
+    delivery = distribution(version)
     ref = api(f'{UPSTREAM}/git/ref/tags/v{version}')['object']
     for _ in range(4):
         if not SHA.fullmatch(ref['sha']):
             break
         if ref['type'] == 'commit':
-            return {'version':version, 'sha':ref['sha']}
+            if version in MAINTENANCE and ref['sha'] != MAINTENANCE[version][1]:
+                raise ValueError('Upstream tag changed since UI review')
+            return {'version':delivery, 'sha':ref['sha']}
         if ref['type'] != 'tag':
             break
         ref = api(f"{UPSTREAM}/git/tags/{ref['sha']}")['object']
@@ -53,7 +88,7 @@ def public(row):
             and type(row.get('prerelease')) is bool and number(row) is not None)
 
 def windows(row):
-    if not public(row):
+    if not public(row) or not PRODUCT.fullmatch(row['tag_name'][1:]):
         return False
     name = f"nekodrop-{row['tag_name'][1:]}-setup.exe"
     return any(a.get('name') == name and a.get('state') == 'uploaded'
@@ -68,16 +103,20 @@ def candidates(upstream, local):
     preview = max((r for r in official if r['prerelease']), key=number, default=None)
     latest = max((number(r) for r in published if not r['prerelease']), default=())
     highest = max(map(number, published), default=())
-    if stable and number(stable) > latest:
+    if stable and delivery_number(stable) > latest:
         yield stable
-    if preview and number(preview) > max(highest, number(stable) if stable else ()):
+    if preview and delivery_number(preview) > max(highest, delivery_number(stable) if stable else ()):
         yield preview
 
 def select(scheduled=False):
     if os.environ.get('GITHUB_REPOSITORY', OWNER).lower() != OWNER.lower():
         raise ValueError('Unexpected release repository')
+    # Manual maintenance tracks the latest stable product. A separate
+    # scheduled run keeps both release channels and the compatibility probe.
+    stable_only = not scheduled and os.getenv('GITHUB_EVENT_NAME') == 'workflow_dispatch'
+    rows = candidates(releases(UPSTREAM), [] if os.getenv('TEST_ONLY') == 'true' else releases(OWNER))
     return [dict(resolve(r['tag_name'][1:]), preview=r['prerelease'])
-            for r in candidates(releases(UPSTREAM), [] if os.getenv('TEST_ONLY') == 'true' else releases(OWNER))]
+            for r in rows if not stable_only or not r['prerelease']]
 
 if __name__ == '__main__':
     matrix = select(os.environ.get('GITHUB_EVENT_NAME') == 'schedule')
