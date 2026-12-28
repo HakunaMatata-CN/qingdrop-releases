@@ -102,6 +102,9 @@ try {
         Assert-BuildFile 'build/ci-apple/appleid/appleid.exe'
         Assert-BuildFile 'build/ci-apple/appleid-plus/appleid-plus.exe'
     }
+    if ($ci -and $env:GITHUB_REF_NAME -eq 'feiye-win-374') {
+        & "$PSScriptRoot/DesktopCheck.ps1"
+    }
     # The normal local route builds the UI, both Apple helpers and all six
     # Rust binaries internally. -CiRust only consumes this run's own outputs.
     $started = [DateTime]::UtcNow

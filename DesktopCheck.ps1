@@ -19,6 +19,8 @@ foreach ($script in 'install.ps1','uninstall.ps1','restore.ps1','report.ps1') {
     & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $path -SelfTest
     if ($LASTEXITCODE) { throw "Installer self-test failed for $script" }
 }
+& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PSScriptRoot\RepairService.ps1" -SelfTest
+if ($LASTEXITCODE) { throw 'RepairService self-test failed' }
 $scriptText = [IO.File]::ReadAllText($source)
 $stage = Join-Path $PSScriptRoot 'U\build\stage'
 $id = [guid]::NewGuid().ToString('N')
@@ -29,7 +31,7 @@ $registration = "$mock\Host"
 $service = "$mock\Service"
 $owner = "$mock\Owner"
 $original = Join-Path $sandbox 'nekodrop'
-$defaultDesktop = Join-Path $sandbox 'QingDropDesktop'
+$defaultDesktop = Join-Path $sandbox 'QingDrop'
 $fixture = Join-Path $sandbox 'fixture.exe'
 $originalImage = '"{0}\nekodrop-engine.exe" service' -f $original
 foreach ($path in $mock,$sandbox,$stage) {
@@ -108,7 +110,7 @@ function Invoke-Fixture([string]$Case, [switch]$Uninstall, [string]$Directory, [
         throw "$Case returned $($result.ExitCode), expected $expected"
     }
     if ($Uninstall) {
-        foreach ($item in $owner,$uninstaller,"$desktop\nekodrop-gpui.exe","$desktop\qingdrop-engine.exe","$desktop\ordinary.txt") {
+        foreach ($item in $owner,$uninstaller,"$desktop\nekodrop-gpui.exe","$desktop\qingdrop-engine.exe","$desktop\ordinary.txt","$desktop\RepairService.ps1","$desktop\repair\install.ps1") {
             Assert-Absent $item
         }
     }
@@ -152,13 +154,15 @@ function Assert-Desktop([switch]$Platform) {
         Assert-Absent "$desktop\$file"
     }
     if ((Get-ItemPropertyValue -LiteralPath $owner -Name Path) -ine $desktop) { throw 'Incorrect desktop owner' }
-    if ($Platform) {
-        Assert-File "$desktop\nekodrop-engine.exe" 'fixture nekodrop-engine.exe'
-        Assert-File "$desktop\driver\test.txt" 'fixture driver\test.txt'
-    } else {
-        foreach ($file in 'nekodrop-engine.exe','driver\test.txt','radio\test.txt','awdl\test.txt','tap-windows.exe') {
-            Assert-Absent "$desktop\$file"
-        }
+    # A co-installed copy must still be able to recover after the original is removed.
+    Assert-File "$desktop\RepairService.ps1"
+    Assert-File "$desktop\repair\install.ps1" "throw 'Mock payload must not run'"
+    Assert-File "$desktop\uninstall.ps1" "throw 'Mock payload must not run'"
+    foreach ($file in 'tap-windows.exe','driver\test.txt','shell\test.txt') {
+        Assert-File "$desktop\repair\$file" "fixture $file"
+    }
+    foreach ($file in 'nekodrop-engine.exe','driver\test.txt','radio\test.txt','awdl\test.txt') {
+        Assert-File "$desktop\$file" "fixture $file"
     }
 }
 function Reset-Case {
@@ -201,7 +205,7 @@ try {
     Assert-File "$sandbox\compile-only.exe"
     Remove-Item -LiteralPath "$sandbox\compile-only.exe"
     foreach ($required in '#ifdef Fixture','AppId=QingDropTest-{#Fixture}','PrivilegesRequired=lowest',
-             'CreateUninstallRegKey=no','FixtureRoot + "\QingDropDesktop"','Hive = HKCU64;') {
+             'CreateUninstallRegKey=no','FixtureRoot + "\QingDrop"','Hive = HKCU64;') {
         if (!$scriptText.Contains($required)) { throw "Missing installer isolation marker: $required" }
     }
     Assert-Absent $fixture
@@ -260,6 +264,20 @@ try {
     Write-Host 'PASS original in LAN mode remains untouched'
     Reset-Case
 
+    Set-Original '3.6.8'
+    Invoke-Fixture 'paired-before-removal'
+    Assert-Original
+    foreach ($item in $registration,$service,$original) { Remove-Item -LiteralPath $item -Recurse -Force }
+    Assert-Desktop
+    Assert-Absent $service
+    Invoke-Fixture 'recover-after-original-removed'
+    Assert-Desktop -Platform
+    Assert-Image $desktopImage
+    Invoke-Fixture 'remove-recovered' -Uninstall
+    Assert-Absent $service
+    Write-Host 'PASS protected repair payload survives removal of original, own installation reclaims service'
+    Reset-Case
+
     Invoke-Fixture 'desktop-alone'
     Assert-Desktop -Platform
     Assert-Image $desktopImage
@@ -306,7 +324,7 @@ try {
     Invoke-Fixture 'reject-original' -Directory $original -Reject
     Assert-Original
     Assert-Absent $owner
-    Invoke-Fixture 'reject-original-child' -Directory "$original\QingDropDesktop" -Reject
+    Invoke-Fixture 'reject-original-child' -Directory "$original\QingDrop" -Reject
     Assert-Original
     Assert-Absent $owner
     $occupied = Join-Path $sandbox '其他 应用'

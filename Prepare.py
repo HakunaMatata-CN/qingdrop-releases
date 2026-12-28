@@ -234,7 +234,26 @@ def integrate():
         'rust/crates/nekodrop-gpui/src/radar.rs',
         'rust/crates/nekodrop-win-shell/src/host.rs'
     })
-    return set(choices)|UI|design
+    # Installer recovery, draft feedback, drag routing and native work-area sizing.
+    fixes={
+        'installer/install.ps1',
+        'rust/crates/nekodrop-gpui/src/about.rs',
+        'rust/crates/nekodrop-gpui/src/client.rs',
+        'rust/crates/nekodrop-gpui/src/desk.rs',
+        'rust/crates/nekodrop-gpui/src/main.rs',
+        'rust/crates/nekodrop-gpui/src/navigation.rs',
+        'rust/crates/nekodrop-gpui/src/pages.rs',
+        'rust/crates/nekodrop-gpui/src/preferences.rs',
+        'rust/crates/nekodrop-gpui/src/shell.rs',
+        'rust/crates/nekodrop-gpui/src/wireless.rs',
+        'rust/crates/nekodrop-win-shell/src/host.rs',
+    }
+    layers=('trial5.patch',)
+    fixes_patch=b''.join((ROOT/p).read_bytes().replace(b'\r\n',b'\n') for p in layers)
+    touched=re.findall(br'^diff --git a/(\S+) b/\1$',fixes_patch,flags=re.M)
+    require(len(touched)==len(fixes) and {n.decode('ascii') for n in touched}==fixes, 'Unexpected recovery targets')
+    subprocess.run([*cmd,'-'],input=fixes_patch,check=True)
+    return set(choices)|UI|design|fixes
 
 def snapshot():
     with zipfile.ZipFile('source.zip','w',zipfile.ZIP_DEFLATED) as z:
@@ -269,6 +288,7 @@ def main(task,version,sha):
     require('AppId={{6C1F2E7A-4B8E-4E57-9C61-5E2B1D0A9F31}' in setup,'Review new upstream installer identity')
     languages=setup[setup.index('[Languages]'):setup.index('[Tasks]')]
     languages=re.sub(r'(?m)^([^=]+(?:StartNow|Failed)=.*)$', lambda m:m[0].replace('nekodrop','QingDrop'),languages)
+    languages=languages.replace('zh.Mcp=AI 助手 (MCP)', 'zh.Mcp=启用 AI 助手（MCP）').replace('zh.StartNow=启动 QingDrop', 'zh.StartNow=打开轻传').replace('zh.Installing=正在安装驱动、TAP 网卡、防火墙规则和 nekodrop 服务（约需 1 分钟）…', 'zh.Installing=正在配置轻传服务和网络驱动，请稍候…')
     template=(ROOT/'Desktop.iss').read_text(encoding='utf-8')
     require(template.count('@VERSION@')==template.count('@LANGUAGES@')==1,'Review installer template')
     installer.write_bytes(template.replace('@VERSION@',version).replace('@LANGUAGES@',languages).encode())

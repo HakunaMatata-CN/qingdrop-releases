@@ -8,7 +8,7 @@ $guide = @"
 等文件传完后，从系统托盘退出当前程序，双击 $stem.exe 安装。首次安装可选择目录，更新时沿用已安装位置。
 轻传与 NekoDrop 可以按任意顺序安装，版本无需相同。切换前请从托盘退出当前应用。
 两边各自保留设置、历史和更新。AirDrop 使用同一套系统服务和驱动。
-如卸载原版后 AirDrop 不可用，请重新运行轻传安装程序修复系统组件。
+如卸载原版后 AirDrop 不可用，请打开「Wi-Fi」，点击「安装或启动服务」，然后确认 Windows 管理员授权。
 "@
 $exe = "out/$stem.exe"
 $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -35,7 +35,7 @@ if ($env:GITHUB_ACTIONS -eq 'true' -and !(Test-Path -LiteralPath './previews')) 
                 if (Test-Path -LiteralPath $path -PathType Leaf) { $inputs += $path }
             }
         }
-        foreach ($view in 'send','devices-mixed','devices-other','devices-more','saved-toast','radar-start','radar-end','receive','history','settings','about','near','empty','queue','wifi','active','store','dark','plugins','mcp','receive-dark','settings-dark','notes','targets','radar-long','saved','network','apple','sharing','hardware','notice','notice-light','modes-dark','modes-demand') {
+        foreach ($view in 'support','repair','repair-shortcut','send','devices-mixed','devices-other','devices-more','saved-toast','radar-start','radar-end','receive','history','settings','about','near','empty','queue','wifi','active','store','dark','plugins','mcp','receive-dark','settings-dark','notes','targets','radar-long','saved','network','apple','sharing','hardware','notice','notice-light','modes-dark','modes-demand') {
             $picture = "./previews/$view.png"
             if (Test-Path -LiteralPath $picture -PathType Leaf) { $inputs += $picture }
         }
