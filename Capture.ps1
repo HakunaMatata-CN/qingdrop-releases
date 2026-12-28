@@ -109,7 +109,37 @@ function Save-DemoFrame([Diagnostics.Process]$Process, [string]$Destination) {
 }
 
 $pages = [ordered]@{
-    'send' = ''
+    'notes' = '--settings --about-panel --notes-open --dark'
+    'targets' = '--settings --bottom-panel --dark'
+    'radar-long' = '--near-panel --one-peer --long-peer --dark'
+    'saved' = '--wifi --saved-panel --dark'
+    'network' = '--settings --network-panel'
+    'apple' = '--settings --apple-panel'
+    'sharing' = '--settings --sharing-panel'
+    'hardware' = '--settings --hardware-panel'
+    'notice' = '--empty --notice-panel --dark'
+    'notice-light' = '--empty --notice-panel'
+    'modes-dark' = '--settings --network-panel --dark'
+    'modes-demand' = '--settings --network-panel --demand-demo --dark'
+    'devices-mixed' = '--no-files --devices-mixed --dark'
+    'devices-other' = '--no-files --devices-other'
+    'devices-more' = '--no-files --devices-more --dark'
+    'saved-toast' = '--settings --saved-toast --dark'
+    'radar-start' = '--near-panel --long-peer --scroll-peer --dark'
+    'radar-end' = '--near-panel --long-peer --scroll-peer --scroll-end --dark'
+    'send' = '--no-files'
+    'empty' = '--empty'
+    'near' = '--near-panel'
+    'queue' = ''
+    'about' = '--settings --about-panel'
+    'wifi' = '--wifi'
+    'active' = '--receiving'
+    'store' = '--store'
+    'plugins' = '--modules'
+    'mcp' = '--mcp-page'
+    'receive-dark' = '--receive-panel --dark'
+    'settings-dark' = '--settings --dark'
+    'dark' = '--no-files --dark'
     'receive' = '--receive-panel'
     'history' = '--history'
     'settings' = '--settings'
@@ -129,7 +159,7 @@ try {
             $info.UseShellExecute = $false
             $info.ArgumentList.Add('--demo')
             $info.ArgumentList.Add('--locale=zh')
-            if ($pages[$view]) { $info.ArgumentList.Add($pages[$view]) }
+            if ($pages[$view]) { foreach ($arg in ($pages[$view] -split ' ')) { $info.ArgumentList.Add($arg) } }
             foreach ($key in 'TEMP','TMP','LOCALAPPDATA','APPDATA','USERPROFILE') {
                 $info.Environment[$key] = $sandbox
             }

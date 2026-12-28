@@ -80,6 +80,7 @@ def require(ok, message):
 UI = {'rust/crates/nekodrop-gpui/src/'+name+'.rs' for name in ('desk','cast_send','cast_receive')}
 PROTOCOL = 'rust/crates/nekodrop-contracts/src/service_protocol.rs'
 BASES = {
+    'tracking': '76aaf436dff17bff7fb0eab5b88f04bd7f7ea6d6',
     'current': '1568720919816cc937c892ef412ea119bde37ee6',
     'modern': '318bbf87fe67c62182056ea6a33b21ea57680ff3',
     'shared': '318bbf87fe67c62182056ea6a33b21ea57680ff3',
@@ -87,7 +88,7 @@ BASES = {
 }
 def adapters():
     choices={}
-    for family in ('shared','modern','legacy','bridge','current'):
+    for family in ('shared','modern','legacy','bridge','current','tracking'):
         contents=(ROOT/(family+'.patch')).read_bytes().replace(b'\r\n',b'\n')
         for part in re.split(br'(?=^diff --git )',contents,flags=re.M):
             if not part:
@@ -95,12 +96,18 @@ def adapters():
             header=re.match(br'diff --git a/(\S+) b/\1\nindex ([0-9a-f]{40})\.\.[0-9a-f]{40} 100644\n--- a/\1\n\+\+\+ b/\1\n',part)
             require(header,'Invalid patch header in '+family)
             name,base=(val.decode('ascii') for val in header.groups())
+            require(name not in UI or family=='tracking','Unexpected panel patch in '+family)
             choices.setdefault(name,[]).append((family,base,part))
-    require(set(choices)==(TARGETS-UI)|{PROTOCOL},'Unexpected patch targets')
+    require(set(choices)==TARGETS|{PROTOCOL},'Unexpected patch targets')
+    require(all(len(choices[path])==1 for path in UI),'Duplicate panel adapter')
     return choices
 
 def integrate():
     choices=adapters()
+    panel=[choices.pop(path)[0][2] for path in sorted(UI)]
+    # GPUI 0.3 moved window creation to gpui_platform and changed the focus,
+    # scroll and keyboard APIs. Select by the actual upstream interface.
+    gpui3='gpui_platform::application(' in (UP/'rust/crates/nekodrop-gpui/src/main.rs').read_text(encoding='utf-8')
     if 'fn clash_watcher_mutex(' not in (UP/PROTOCOL).read_text(encoding='utf-8'):
         del choices[PROTOCOL]
     staged={line.split('\t',1)[1]:line.split()[1] for line in git('ls-files','--stage').splitlines() if '\t' in line}
@@ -112,6 +119,9 @@ def integrate():
     stats={}
     for path,options in sorted(choices.items()):
         require(path in staged, 'Upstream removed '+path)
+        if any(kind=='tracking' for kind,_,_ in options):
+            options=[opt for opt in options if (opt[0]=='tracking')==gpui3]
+            require(options,'Missing GPUI adapter for '+path)
         choice=next((item for item in options if staged[path]==item[1]),None)
         if choice is None:
             choice=next((item for item in options if clean(item[2])),None)
@@ -142,8 +152,73 @@ def integrate():
         require(not (UP/path).exists(),'Upstream now provides '+path)
         shutil.copyfile(ROOT/Path(path).name,UP/path)
     git('add','--force','--',*UI)
+    if gpui3:
+        # The same three QingDrop sources ship for both API families. Apply
+        # the GPUI 0.3 edits only to their staged copies in the build tree.
+        subprocess.run([*cmd,'-'],input=b''.join(panel),check=True)
     print('QingDrop adapters:',stats)
-    return set(choices)|UI
+
+    # The Feiye layer follows the upstream API. Preserve new upstream
+    # controls and fail on overlapping edits rather than replacing files.
+    additional = {
+        'rust/crates/nekodrop-gpui/src/about.rs',
+        'rust/crates/nekodrop-gpui/src/apps.rs',
+        'rust/crates/nekodrop-gpui/src/cast_receive.rs',
+        'rust/crates/nekodrop-gpui/src/cast_send.rs',
+        'rust/crates/nekodrop-gpui/src/controls.rs',
+        'rust/crates/nekodrop-gpui/src/desk.rs',
+        'rust/crates/nekodrop-gpui/src/device_android.png',
+        'rust/crates/nekodrop-gpui/src/device_harmony.png',
+        'rust/crates/nekodrop-gpui/src/device_laptop.png',
+        'rust/crates/nekodrop-gpui/src/device_monitor.png',
+        'rust/crates/nekodrop-gpui/src/device_neutral.png',
+        'rust/crates/nekodrop-gpui/src/device_peer.png',
+        'rust/crates/nekodrop-gpui/src/device_tablet.png',
+        'rust/crates/nekodrop-gpui/src/device_tv.png',
+        'rust/crates/nekodrop-gpui/src/device_xiaomi.png',
+        'rust/crates/nekodrop-gpui/src/finder.rs',
+        'rust/crates/nekodrop-gpui/src/forms.rs',
+        'rust/crates/nekodrop-gpui/src/general.rs',
+        'rust/crates/nekodrop-gpui/src/glyphs.png',
+        'rust/crates/nekodrop-gpui/src/hardware.rs',
+        'rust/crates/nekodrop-gpui/src/identity.rs',
+        'rust/crates/nekodrop-gpui/src/main.rs',
+        'rust/crates/nekodrop-gpui/src/mcp.rs',
+        'rust/crates/nekodrop-gpui/src/module_fields.rs',
+        'rust/crates/nekodrop-gpui/src/navigation.rs',
+        'rust/crates/nekodrop-gpui/src/nearby.rs',
+        'rust/crates/nekodrop-gpui/src/network.rs',
+        'rust/crates/nekodrop-gpui/src/pages.rs',
+        'rust/crates/nekodrop-gpui/src/placement.rs',
+        'rust/crates/nekodrop-gpui/src/plugin_views.rs',
+        'rust/crates/nekodrop-gpui/src/preferences.rs',
+        'rust/crates/nekodrop-gpui/src/quick.rs',
+        'rust/crates/nekodrop-gpui/src/radar.rs',
+        'rust/crates/nekodrop-gpui/src/receive.rs',
+        'rust/crates/nekodrop-gpui/src/send_computer.png',
+        'rust/crates/nekodrop-gpui/src/send_folder.png',
+        'rust/crates/nekodrop-gpui/src/send_phone.png',
+        'rust/crates/nekodrop-gpui/src/send_tablet.png',
+        'rust/crates/nekodrop-gpui/src/send_zone.png',
+        'rust/crates/nekodrop-gpui/src/settings_neko.png',
+        'rust/crates/nekodrop-gpui/src/shell.rs',
+        'rust/crates/nekodrop-gpui/src/shop.rs',
+        'rust/crates/nekodrop-gpui/src/skin.rs',
+        'rust/crates/nekodrop-gpui/src/targets.rs',
+        'rust/crates/nekodrop-gpui/src/wireless.rs',
+        'rust/crates/nekodrop-gpui/src/wordmark.rs',
+        'rust/crates/nekodrop-gpui/src/xiaomi_panel.rs',
+        'rust/crates/nekodrop-win-shell/src/host.rs',
+    }
+    if gpui3:
+        additional.add('rust/crates/nekodrop-gpui/src/accessibility.rs')
+    names = ('feiye-common.patch', 'feiye-gpui3.patch' if gpui3 else 'feiye-gpui2.patch')
+    overlay = b''.join((ROOT/file).read_bytes().replace(b'\r\n',b'\n') for file in names)
+    seen = re.findall(br'^diff --git a/(\S+) b/\1$', overlay, flags=re.M)
+    require(len(seen) == len(additional) and {p.decode('ascii') for p in seen} == additional,
+            'Unexpected Feiye overlay file')
+    subprocess.run([*cmd,'-'],input=overlay,check=True)
+    return set(choices)|UI|additional
 
 def snapshot():
     with zipfile.ZipFile('source.zip','w',zipfile.ZIP_DEFLATED) as z:
