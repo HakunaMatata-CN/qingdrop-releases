@@ -143,6 +143,9 @@ function Invoke-WizardFixture {
             }
         }
         $text = [IO.File]::ReadAllText($log)
+        foreach ($line in ($text -split "`n")) {
+            if ($line -match 'QingDrop heading|QingDrop font') { Write-Host $line }
+        }
         foreach ($marker in 'QingDrop directory page OK','QingDrop native tasks OK','QingDrop native finish OK') {
             if (!$text.Contains($marker)) { throw "Missing wizard check: $marker" }
         }
@@ -289,6 +292,21 @@ try {
     Invoke-Fixture 'remove-recovered' -Uninstall
     Assert-Absent $service
     Write-Host 'PASS protected repair payload survives removal of original, own installation reclaims service'
+    Reset-Case
+
+    # Simulate the registration surviving a failed old uninstall. Do not
+    # redirect an unverified service from the fixture; only check routing.
+    Set-Original '3.6.8'
+    foreach ($item in $registration,$original) { Remove-Item -LiteralPath $item -Recurse -Force }
+    Invoke-Fixture 'retired-original'
+    Assert-Desktop
+    Assert-Image $originalImage
+    if (!(Get-Content "$sandbox\retired-original.log" -Raw).Contains('QingDrop inspect remaining registration')) {
+        throw 'Did not detect orphaned service registration'
+    }
+    Invoke-Fixture 'remove-orphan-client' -Uninstall
+    Assert-Image $originalImage
+    Write-Host 'PASS orphaned service routed to recovery without overwriting a foreign image'
     Reset-Case
 
     Invoke-Fixture 'desktop-alone'

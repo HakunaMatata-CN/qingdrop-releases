@@ -1,0 +1,114 @@
+diff --git a/installer/install.ps1 b/installer/install.ps1
+index b646ef70a0709b3876a23d8796539ae4c859ed74..f31b2f09cc93c06604322ea837d3d216c5785c92 100644
+--- a/installer/install.ps1
++++ b/installer/install.ps1
+@@ -28,7 +28,7 @@
+ # always installed; modules.json only says which are on, so the plugin store
+ # turns modules on and off without downloading anything.
+ param([switch]$DryRun, [string]$Target, [switch]$SelfTest,
+-      [string]$Modules = 'auto', [switch]$PrepareUpgrade, [switch]$RepairService)
++      [string]$Modules = 'auto', [switch]$PrepareUpgrade, [switch]$RepairService, [switch]$CheckAdapter)
+ $ErrorActionPreference = 'Stop'
+ $explicitPlusTrust = ($Modules -split ',' | ForEach-Object { $_.Trim() }) -contains 'appleidplus'
+ 
+@@ -1389,6 +1389,13 @@ if (-not $isAdmin) {
+ 
+ $Service = 'NekoDropService'
+ $script:ServiceWasRunning = $false
++if ($CheckAdapter) {
++  # No persistent changes until the original hardware classifier passes.
++  if (!$RepairService -or $PrepareUpgrade -or $DryRun) { exit 1 }
++  $cards = @(Get-PnpDevice -PresentOnly -ErrorAction Stop)
++  if ((Get-RadioPlan $cards).LanOnly) { exit 11 }
++  exit 0
++}
+ if ($PrepareUpgrade) {
+   if ($DryRun) { throw 'Cannot combine -PrepareUpgrade with -DryRun.' }
+   Stop-QingService
+diff --git a/rust/crates/nekodrop-gpui/src/wireless.rs b/rust/crates/nekodrop-gpui/src/wireless.rs
+index 8f0c0e2e9390b0673e8c5c9784d7e54368464cfc..a90a7051cc3d0b38c589587faae2380ec9307eea 100644
+--- a/rust/crates/nekodrop-gpui/src/wireless.rs
++++ b/rust/crates/nekodrop-gpui/src/wireless.rs
+@@ -345,6 +345,11 @@ enum Repair {
+     Pending,
+     Running,
+     Incomplete,
++    Inconsistent,
++    PreviousFiles,
++    ActiveOwner,
++    ChangeFailed,
++    InstallFailed,
+     Failed,
+ }
+ impl Repair {
+@@ -352,6 +357,11 @@ impl Repair {
+         match code {
+             Ok(Some(0)) => Self::Reconnecting,
+             Ok(Some(10)) => Self::Shared,
++            Ok(Some(21)) => Self::Inconsistent,
++            Ok(Some(22)) => Self::PreviousFiles,
++            Ok(Some(23)) => Self::ActiveOwner,
++            Ok(Some(24)) => Self::ChangeFailed,
++            Ok(Some(25)) => Self::InstallFailed,
+             Ok(Some(17)) => Self::OriginalMissing,
+             Ok(Some(18)) => Self::Removing,
+             Ok(Some(19)) => Self::Registration,
+@@ -371,7 +381,7 @@ impl Repair {
+             Self::Busy => ("正在检查服务，请完成 Windows 授权。", "正在檢查服務，請完成 Windows 授權。", "Checking the service. Approve the Windows prompt to continue."),
+             Self::Reconnecting => ("服务已启动，正在等待连接。若一直无法连接，请检查版本兼容性。", "服務已啟動，正在等待連線。若一直無法連線，請檢查版本相容性。", "Service started. If it does not connect, check version compatibility."),
+             Self::Cancelled => ("已取消授权，未执行修复。", "已取消授權，未執行修復。", "Administrator approval cancelled. No repair was performed."),
+-            Self::Shared => ("共享服务的程序路径与安装记录不符，已停止修复。请在 Windows 服务中核对 NekoDropService 的路径。", "共用服務與安裝記錄不符，已停止修復。請檢查 NekoDropService 路徑。", "Service and installation paths disagree. Check NekoDropService in Windows Services."),
++            Self::Shared => ("无法核实旧服务的来源，已保留原配置。请检查 NekoDropService 的路径和服务名称。", "共用服務與安裝記錄不符，已停止修復。請檢查 NekoDropService 路徑。", "Service and installation paths disagree. Check NekoDropService in Windows Services."),
+             Self::OriginalMissing => ("Windows 仍显示已安装 NekoDrop，但未找到共享服务。请先完成原版卸载，或用原版安装包修复。", "原版仍在安裝清單中，請先完成解除安裝或用原版修復。", "NekoDrop is still registered. Finish its removal or repair the original installation."),
+             Self::Removing => ("服务正被移除或登记尚未清理。请重启 Windows，再打开轻传安装服务。", "服務尚未移除完成。請重新啟動 Windows 再安裝。", "Removal is incomplete. Restart Windows before installing the service."),
+             Self::Registration => ("轻传安装位置未通过校验。请重新运行轻传安装包修复。", "輕傳的安裝位置驗證失敗，請重新執行輕傳安裝程式。", "QingDrop’s installed location could not be verified. Run the QingDrop installer."),
+@@ -383,6 +393,11 @@ impl Repair {
+             Self::Reopen => ("服务已就绪，请退出并重新打开轻传。", "服務已就緒，請結束並重新開啟輕傳。", "The service is ready. Quit and reopen QingDrop."),
+             Self::Pending => ("安装或服务切换正在进行，请稍后重试。", "正在安裝或切換服務，請稍後再試。", "Setup or service transition is in progress. Try again shortly."),
+             Self::Running => ("服务正在运行，但轻传暂未连接。请稍候，或检查共享服务版本是否兼容。", "服務正在執行，但輕傳尚未連線。請稍候，或檢查共用服務版本是否相容。", "The service is running but not connected. Wait briefly or check service compatibility."),
++            Self::Inconsistent => ("Windows 服务信息尚未同步。请稍候重试，仍有问题时重启电脑。", "Windows 服務資訊尚未同步，請稍後再試或重新啟動。", "Windows service records disagree. Retry shortly or restart the PC."),
++            Self::PreviousFiles => ("旧目录中仍有程序或卸载文件。请先完成旧版卸载，轻传会保留现有服务。", "舊目錄仍有程式或解除安裝檔，請先完成舊版移除。", "The previous app or its uninstaller still exists. Finish uninstalling it before retrying."),
++            Self::ActiveOwner => ("旧服务仍在运行。请在旧版完全退出后重启电脑，再点「修复服务」。", "舊服務仍在執行。請重新啟動電腦再嘗試修復。", "The previous service is still active. Restart Windows and retry."),
++            Self::ChangeFailed => ("Windows 未能更新旧服务路径。请重启电脑后重试。", "Windows 未能更新舊服務路徑。請重新啟動後重試。", "Windows could not update the retired service path. Restart and retry."),
++            Self::InstallFailed => (r"系统组件安装未完成。请检查网络连接，并查看 C:\ProgramData\QingDropDesktop\install.log。", "系統元件未安裝完成，請檢查網路及安裝記錄。", "Installation incomplete. Check network connectivity and the QingDropDesktop install log."),
+             Self::Incomplete => ("未找到完整的修复组件，请重新运行轻传安装程序。", "未找到完整的修復元件，請重新執行輕傳安裝程式。", "Repair components are unavailable. Run the QingDrop installer again."),
+             Self::Failed => ("服务未能恢复。请检查网络连接，或重新运行轻传安装程序。", "服務未能恢復。請檢查網路連線，或重新執行輕傳安裝程式。", "Could not restore the service. Check your Internet connection or run the QingDrop installer again."),
+         };
+@@ -656,12 +671,13 @@ impl Ui {
+             }
+         };
+         let (button_text, note) = match L::code() {
+-            "zh" => ("安装或启动服务", "需管理员授权，安装时 Wi-Fi 可能短暂断开。不会覆盖原版服务。"),
++            "zh" => ("安装或启动服务", "需要管理员授权。修复时 Wi-Fi 可能短暂断开，已安装的原版服务会保留。"),
+             "zh-Hant" => ("安裝或啟動服務", "需系統管理員授權，安裝時 Wi-Fi 可能短暫中斷。不會覆寫原版服務。"),
+             _ => ("Install or start service", "Requires administrator approval. Wi-Fi may disconnect briefly. The original service will not be replaced."),
+         };
+         let button_text = match state {
+-            Repair::Stopped => desk::tr("启动服务", "Start service"),
++            Repair::Stopped | Repair::ActiveOwner | Repair::PreviousFiles | Repair::ChangeFailed
++            | Repair::Shared | Repair::Inconsistent | Repair::InstallFailed => desk::tr("修复服务", "Repair service"),
+             Repair::Absent => desk::tr("安装服务", "Install service"),
+             _ => button_text,
+         };
+@@ -669,7 +685,8 @@ impl Ui {
+         let status = if lan && state == Repair::Idle { L::t("lan.hint") } else { state.message().to_owned() };
+         let disabled = matches!(state, Repair::Busy | Repair::Reopen | Repair::Restart
+             | Repair::OriginalMissing | Repair::Removing | Repair::Disabled | Repair::Registration);
+-        let failed = matches!(state, Repair::Incomplete | Repair::Failed | Repair::Shared | Repair::Disabled | Repair::Registration);
++        let failed = matches!(state, Repair::Incomplete | Repair::Failed | Repair::Shared | Repair::Disabled | Repair::Registration
++            | Repair::Inconsistent | Repair::PreviousFiles | Repair::ActiveOwner | Repair::ChangeFailed | Repair::InstallFailed);
+         let width = (pages::measure_text(cx, button_text, 13., FontWeight::MEDIUM) + 36.).clamp(128., 242.);
+         let x = PAD + 48.;
+         let lines = wrap(cx, &status, RIGHT - x - 20., 13.);
+@@ -1274,6 +1291,11 @@ mod tests {
+             (16, Repair::Running), (3010, Repair::Restart), (1, Repair::Failed),
+             (17, Repair::OriginalMissing), (18, Repair::Removing),
+             (19, Repair::Registration), (20, Repair::Incomplete),
++            (21, Repair::Inconsistent),
++            (22, Repair::PreviousFiles),
++            (23, Repair::ActiveOwner),
++            (24, Repair::ChangeFailed),
++            (25, Repair::InstallFailed),
+         ] {
+             assert_eq!(Repair::result(Ok(Some(code))), status);
+         }

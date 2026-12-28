@@ -275,6 +275,11 @@ def integrate():
     touched=re.findall(br'^diff --git a/(\S+) b/\1$',review_patch,flags=re.M)
     require(len(touched)==len(review) and {n.decode('ascii') for n in touched}==review, 'Unexpected review targets')
     subprocess.run([*cmd,'-'],input=review_patch,check=True)
+    # Trial 7: early hardware validation and service diagnostics only.
+    handoff = (ROOT/'review7.patch').read_bytes().replace(b'\r\n',b'\n')
+    files = [b'installer/install.ps1',b'rust/crates/nekodrop-gpui/src/wireless.rs']
+    require(re.findall(br'^diff --git a/(\S+) b/\1$',handoff,flags=re.M)==files,'Review service repair targets')
+    subprocess.run([*cmd,'-'],input=handoff,check=True)
     return set(choices)|UI|design|fixes|review
 
 def snapshot():
