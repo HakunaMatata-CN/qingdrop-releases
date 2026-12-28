@@ -2,7 +2,7 @@
 # Run with pwsh ./DesktopCheck.ps1 after Prepare.py Test. Only the isolated
 # fixture and its matching uninstaller run. All mock payloads are inert.
 [CmdletBinding()]
-param()
+param([switch]$CompileOnly)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell 7 on Windows.' }
@@ -22,6 +22,10 @@ foreach ($script in 'install.ps1','uninstall.ps1','restore.ps1','report.ps1') {
 & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PSScriptRoot\RepairService.ps1" -SelfTest
 if ($LASTEXITCODE) { throw 'RepairService self-test failed' }
 $scriptText = [IO.File]::ReadAllText($source)
+& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PSScriptRoot\CloseClient.ps1" -Mode SelfTest
+if ($LASTEXITCODE) { throw 'CloseClient identity test failed' }
+if ($scriptText -match '(?im)^AppMutex=' -or !$scriptText.Contains('Result := RequestClientExit;') -or
+    !$scriptText.Contains('if TransferClientPresent then begin')) { throw 'Missing cooperative setup or uninstall guard' }
 $stage = Join-Path $PSScriptRoot 'U\build\stage'
 $id = [guid]::NewGuid().ToString('N')
 $sandbox = Join-Path ([IO.Path]::GetTempPath()) "QingDropTest-$id"
@@ -119,7 +123,7 @@ function Invoke-WizardFixture {
     # Let the fixture operate the visible wizard, without /TASKS or silent mode.
     Assert-File $fixture
     $log = Join-Path $sandbox 'wizard.log'
-    $arguments = @('/QINGTEST=yes','/SP-','/NORESTART',('/LOG="{0}"' -f $log))
+    $arguments = @('/QINGTEST=yes','/LANG=zh','/SP-','/NORESTART',('/LOG="{0}"' -f $log))
     $process = Start-Process -FilePath $fixture -ArgumentList $arguments -PassThru
     try {
         if (!$process.WaitForExit(90000)) {
@@ -130,8 +134,19 @@ function Invoke-WizardFixture {
         }
         if ($process.ExitCode -ne 0) { throw "Fixture wizard returned $($process.ExitCode)" }
         Assert-File $log
+        if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_TEMP) {
+            foreach ($view in 'folder','tasks','ready','finished') {
+                $snap = Join-Path $sandbox "wizard-$view.bmp"
+                if (Test-Path -LiteralPath $snap -PathType Leaf) {
+                    Copy-Item -LiteralPath $snap -Destination "$env:RUNNER_TEMP/wizard-$view.bmp" -Force
+                }
+            }
+        }
         $text = [IO.File]::ReadAllText($log)
-        foreach ($marker in 'QingDrop directory page OK','QingDrop native tasks OK','QingDrop native finish OK') {
+        foreach ($line in ($text -split "`n")) {
+            if ($line -match 'QingDrop heading|QingDrop font|QingDrop setup progress') { Write-Host $line }
+        }
+        foreach ($marker in 'QingDrop directory page OK','QingDrop setup progress checks OK','QingDrop native tasks OK','QingDrop native finish OK') {
             if (!$text.Contains($marker)) { throw "Missing wizard check: $marker" }
         }
     } catch {
@@ -161,7 +176,7 @@ function Assert-Desktop([switch]$Platform) {
     foreach ($file in 'tap-windows.exe','driver\test.txt','shell\test.txt') {
         Assert-File "$desktop\repair\$file" "fixture $file"
     }
-    foreach ($file in 'nekodrop-engine.exe','driver\test.txt','radio\test.txt','awdl\test.txt') {
+    foreach ($file in 'nekodrop-engine.exe','driver\test.txt','radio\test.txt','radio\firmware\iwlwifi-so-a0-gf-a0-68.ucode','awdl\test.txt') {
         Assert-File "$desktop\$file" "fixture $file"
     }
 }
@@ -179,7 +194,7 @@ try {
     $stageCreated = $true
     foreach ($file in @(
         'install.ps1','uninstall.ps1','nekodrop.exe','nekodrop-engine.exe','nekodrop-mcp.exe','nekodrop-shell.dll',
-        'shell\test.txt','driver\test.txt','radio\test.txt','awdl\test.txt','tap-windows.exe','setup-tap.ps1',
+        'shell\test.txt','driver\test.txt','radio\test.txt','radio\firmware\iwlwifi-so-a0-gf-a0-68.ucode','awdl\test.txt','tap-windows.exe','setup-tap.ps1',
         'restore.ps1','restore.cmd','report.ps1','report.cmd','appleid-plus-trust.ps1','ordinary.txt'
     )) {
         $path = Join-Path $stage $file
@@ -212,6 +227,7 @@ try {
     & $compiler /Q "/DFixture=$id" "/DFixtureRoot=$sandbox" "/O$sandbox" /Ffixture $source
     if ($LASTEXITCODE -ne 0) { throw 'Fixture failed to compile' }
     Assert-File $fixture
+    if ($CompileOnly) { Write-Host "PASS early production and fixture Inno compilation"; return }
     New-Item -Path $mock | Out-Null
     $mockCreated = $true
 
@@ -278,9 +294,32 @@ try {
     Write-Host 'PASS protected repair payload survives removal of original, own installation reclaims service'
     Reset-Case
 
+    # Simulate the registration surviving a failed old uninstall. Do not
+    # redirect an unverified service from the fixture; only check routing.
+    Set-Original '3.6.8'
+    foreach ($item in $registration,$original) { Remove-Item -LiteralPath $item -Recurse -Force }
+    Invoke-Fixture 'retired-original'
+    Assert-Desktop
+    Assert-Image $originalImage
+    if (!(Get-Content "$sandbox\retired-original.log" -Raw).Contains('QingDrop inspect remaining registration')) {
+        throw 'Did not detect orphaned service registration'
+    }
+    Invoke-Fixture 'remove-orphan-client' -Uninstall
+    Assert-Image $originalImage
+    Write-Host 'PASS orphaned service routed to recovery without overwriting a foreign image'
+    Reset-Case
+
     Invoke-Fixture 'desktop-alone'
     Assert-Desktop -Platform
     Assert-Image $desktopImage
+    # Simulate failed download after binding has changed (Trial 7).
+    New-ItemProperty -LiteralPath $owner -Name RecoveryPending -Value $desktop -PropertyType String -Force | Out-Null
+    [IO.File]::WriteAllText("$desktop\radio\firmware\iwlwifi-so-a0-gf-a0-68.ucode",'truncated')
+    Invoke-Fixture 'retry-after-firmware-failure'
+    Assert-Desktop -Platform
+    Assert-Image $desktopImage
+    if ((Get-Item -LiteralPath $owner).GetValue('RecoveryPending')) { throw 'Remaining repair marker after successful upgrade' }
+    Write-Host 'PASS upgrade replaces incomplete firmware and clears completed repair'
     Invoke-Fixture 'remove-sole-client' -Uninstall
     Assert-Absent $registration
     Assert-Absent $service

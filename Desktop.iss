@@ -1,4 +1,4 @@
-﻿; QingDrop distribution overlay, 2026-12-27. Based on NekoDrop setup, GPL-2.0-only.
+﻿; QingDrop distribution overlay, 2026-12-28. Based on NekoDrop setup, GPL-2.0-only.
 #define AppVersion "@VERSION@"
 #ifdef Fixture
   #define Home FixtureRoot + "\QingDrop"
@@ -14,7 +14,6 @@ CreateUninstallRegKey=no
 #else
 AppId={{21BC48AC-FFEC-4DA7-BEA3-056CEAB29C4E}
 PrivilegesRequired=admin
-AppMutex=Local\nekodrop-ui,Global\nekodrop-ui
 SetupMutex=Global\QingDropDesktopInstaller
 #endif
 AppName=轻传 QingDrop
@@ -39,7 +38,8 @@ WizardStyle=modern
 WizardImageFile=..\..\QingDropWizard.bmp
 WizardSmallImageFile=..\..\QingDropHeader.bmp
 WizardImageStretch=yes
-WizardSizePercent=112,106
+WizardSizePercent=138,114
+DisableReadyPage=no
 SetupIconFile=../app/assets/nekodrop.ico
 UninstallDisplayIcon={app}\nekodrop-gpui.exe
 CloseApplications=no
@@ -47,19 +47,31 @@ RestartApplications=no
 ShowLanguageDialog=no
 
 @LANGUAGES@
+[LangOptions]
+; Let Setup measure the Chinese dialog font before scaling any native controls.
+zh.DialogFontName=Microsoft YaHei UI
+zh.DialogFontSize=9
+zh.DialogFontBaseScaleHeight=16
+zh.WelcomeFontName=Microsoft YaHei UI
+zh.WelcomeFontSize=14
+
 [Messages]
 zh.SetupWindowTitle=%1  ·  安装向导
 zh.WizardSelectDir=安装位置
-zh.SelectDirDesc=选择轻传的安装文件夹
-zh.SelectDirLabel3=轻传将在此目录中保存应用程序和服务修复文件。
-zh.SelectDirBrowseLabel=使用默认位置，或点击「浏览」更换文件夹。
+zh.SelectDirDesc=选择轻传的安装文件夹。
+zh.SelectDirLabel3=安装文件夹
+zh.SelectDirBrowseLabel=可直接修改路径，也可以点击「浏览」选择其他位置。
 zh.WizardSelectTasks=安装选项
-zh.SelectTasksDesc=选择要启用的功能和快捷方式
-zh.SelectTasksLabel2=轻传已包含文件传输和附近设备发现。以下选项可按需勾选。
+zh.SelectTasksDesc=选择需要的快捷方式和可选功能。
+zh.SelectTasksLabel2=文件传输和附近设备发现已包含在内。
 zh.WizardReady=确认安装
-zh.ReadyLabel1=请确认轻传的安装位置和所选功能。
+zh.ReadyLabel1=请核对安装位置和选项。
 zh.ReadyLabel2a=点击「安装」开始，或返回上一步调整选项。
 zh.ReadyLabel2b=点击「安装」开始。
+zh.ReadyMemoDir=安装位置
+zh.ReadyMemoTasks=安装选项
+zh.WizardPreparing=准备安装
+zh.PreparingDesc=正在检查安装环境和轻传的运行状态。
 zh.WizardInstalling=正在安装轻传
 zh.InstallingLabel=正在准备应用和传输组件，请稍候。
 zh.FinishedHeadingLabel=轻传已安装
@@ -73,6 +85,8 @@ Name: "desktop"; Description: "{cm:Desktop}"
 [Files]
 #ifndef Fixture
 Source: "..\..\SecureDir.ps1"; Flags: dontcopy
+Source: "..\..\CloseClient.ps1"; Flags: dontcopy
+Source: "..\..\CloseClient.ps1"; DestDir: "{app}"; Flags: ignoreversion
 #endif
 ; The installed client never loads DLLs, engines or modules from the original installation.
 Source: "..\build\stage\install.ps1"; Flags: dontcopy
@@ -159,7 +173,10 @@ const
   CompareKey = 'SOFTWARE\QingDropCompare';
 #endif
 var
-  Primary, Failed, Syncing: Boolean;
+  Primary, Failed, Syncing, RepairIncomplete: Boolean;
+  ServiceStage: String;
+  Steps: array[0..3] of TNewStaticText;
+  Rules: array[0..2] of TBitmapImage;
   McpChoice, DesktopChoice, LaunchChoice: TNewCheckBox;
 
 function Attributes(const Path: String): Cardinal;
@@ -176,12 +193,148 @@ end;
 
 { Use Windows checkboxes instead of the owner-drawn checklist glyph.
   Setup's actual task and run lists retain their normal persistence and effects. }
+{ Keep the installer engine, native edit, file picker, accessible tasks and
+  keyboard navigation. Only the presentation of the Chinese wizard changes. }
+procedure QingLayout;
+var
+  Art: TBitmapImage;
+  Measure: TBitmap;
+  Body, Margin, Width, Height, Rail, I, Span, Gap, StepWidth, CenterY: Integer;
+begin
+  if ActiveLanguage <> 'zh' then Exit;
+  Width := WizardForm.InnerPage.Width;
+  Height := WizardForm.InnerPage.Height;
+  Rail := (Height * 164) div 314;
+  Margin := ScaleX(28);
+  Body := Width - Rail - 2 * Margin;
+  if (Body < ScaleX(365)) or (Height < ScaleY(307)) then Exit;
+  WizardForm.WizardSmallBitmapImage.Visible := False;
+  WizardForm.Bevel1.Visible := False;
+  { Reserve a full line of white space between the progress row and page title.
+    On shorter screens keep room for the native confirmation and error pages. }
+  Gap := ScaleY(17);
+  if Height < ScaleY(335) then Gap := ScaleY(10);
+  WizardForm.MainPanel.SetBounds(Rail, 0, Width - Rail, ScaleY(115) + Gap);
+  WizardForm.InnerNotebook.SetBounds(Rail + Margin, ScaleY(120) + Gap, Body, Height - ScaleY(127) - Gap);
+  Art := TBitmapImage.Create(WizardForm);
+  Art.Parent := WizardForm.InnerPage;
+  Art.AutoSize := False;
+  Art.Stretch := True;
+  Art.Bitmap := WizardForm.WizardBitmapImage.Bitmap;
+  Art.SetBounds(0, 0, Rail, Height);
+  WizardForm.PageNameLabel.Font.Name := WizardForm.Font.Name;
+  WizardForm.PageNameLabel.Font.Size := WizardForm.Font.Size + 5;
+  WizardForm.PageNameLabel.Font.Style := [fsBold];
+  WizardForm.PageNameLabel.SetBounds(Margin, ScaleY(51) + Gap, Body, ScaleY(29));
+  WizardForm.PageDescriptionLabel.Font.Style := [];
+  WizardForm.PageDescriptionLabel.SetBounds(Margin, ScaleY(84) + Gap, Body, ScaleY(30));
+  { Measure once at the heavier weight to keep each step stationary. }
+  Measure := TBitmap.Create;
+  try
+    Measure.Width := 1;
+    Measure.Height := 1;
+    Measure.Canvas.Font.Assign(WizardForm.Font);
+    Measure.Canvas.Font.Style := [fsBold];
+    StepWidth := Measure.Canvas.TextWidth('04  完成') + ScaleX(4);
+    CenterY := ScaleY(22) + Measure.Canvas.TextHeight('04  完成') div 2;
+  finally
+    Measure.Free;
+  end;
+  if StepWidth < ScaleX(48) then StepWidth := ScaleX(48);
+  if StepWidth > (Body - 3 * ScaleX(26)) div 4 then
+    StepWidth := (Body - 3 * ScaleX(26)) div 4;
+  Span := (Body - StepWidth) div 3;
+  for I := 0 to 3 do begin
+    Steps[I] := TNewStaticText.Create(WizardForm);
+    Steps[I].Parent := WizardForm.MainPanel;
+    Steps[I].AutoSize := False;
+    Steps[I].Font.Color := $000000;
+    Steps[I].Alignment := taCenter;
+    if I = 0 then Steps[I].Alignment := taLeftJustify;
+    if I = 3 then Steps[I].Alignment := taRightJustify;
+    Steps[I].SetBounds(Margin + Span * I, ScaleY(22), StepWidth, ScaleY(22));
+    if I < 3 then begin
+      Rules[I] := TBitmapImage.Create(WizardForm);
+      Rules[I].Parent := WizardForm.MainPanel;
+      Rules[I].AutoSize := False;
+      Rules[I].Stretch := True;
+      Rules[I].Bitmap.Width := 1;
+      Rules[I].Bitmap.Height := 1;
+      Rules[I].Bitmap.Canvas.Pixels[0, 0] := $E9E1D7;
+      Rules[I].SetBounds(Margin + Span * I + StepWidth + ScaleX(9), CenterY,
+        Span - StepWidth - ScaleX(18), ScaleY(1));
+    end;
+  end;
+  { Preserve native button widths, focus behavior and keyboard accelerators. }
+  Gap := ScaleX(9);
+  WizardForm.NextButton.Left := WizardForm.CancelButton.Left - Gap - WizardForm.NextButton.Width;
+  WizardForm.BackButton.Left := WizardForm.NextButton.Left - Gap - WizardForm.BackButton.Width;
+  WizardForm.SelectDirBitmapImage.Visible := False;
+  WizardForm.SelectDirLabel.Font.Style := [fsBold];
+  WizardForm.SelectDirLabel.SetBounds(0, ScaleY(9), Body, ScaleY(18));
+  WizardForm.DirBrowseButton.SetBounds(Body - ScaleX(80), ScaleY(36), ScaleX(80), ScaleY(26));
+  WizardForm.DirEdit.SetBounds(0, ScaleY(36) + (ScaleY(26) - WizardForm.DirEdit.Height) div 2,
+    Body - ScaleX(90), WizardForm.DirEdit.Height);
+  WizardForm.SelectDirBrowseLabel.SetBounds(0, ScaleY(74), Body, ScaleY(38));
+  WizardForm.SelectTasksLabel.SetBounds(0, ScaleY(6), Body, ScaleY(30));
+  WizardForm.TasksList.SetBounds(0, ScaleY(41), Body, ScaleY(90));
+end;
+
+procedure QingSteps(Page: Integer);
+var Selected, I: Integer;
+begin
+  if Steps[0] = nil then Exit;
+  if Page = wpSelectDir then Selected := 0
+  else if Page = wpSelectTasks then Selected := 1
+  else if (Page = wpReady) or (Page = wpPreparing) then Selected := 2
+  else Selected := 3;
+  Steps[0].Caption := '01  位置';
+  Steps[1].Caption := '02  选项';
+  Steps[2].Caption := '03  确认';
+  Steps[3].Caption := '04  完成';
+  if Page = wpInstalling then Steps[3].Caption := '04  安装';
+  for I := 0 to 3 do begin
+    if I = Selected then Steps[I].Font.Style := [fsBold]
+    else Steps[I].Font.Style := [];
+    if I < 3 then begin
+      if I < Selected then Rules[I].Bitmap.Canvas.Pixels[0, 0] := $E9B57D
+      else Rules[I].Bitmap.Canvas.Pixels[0, 0] := $E9E1D7;
+    end;
+  end;
+end;
+
+#ifdef Fixture
+{ Limit layout snapshots to this mock wizard's client area on the CI machine. }
+function PrintWizard(Owner: HWND; DC: Integer; Options: Cardinal): Integer;
+  external 'PrintWindow@user32.dll stdcall';
+
+procedure SaveLayout(const Tag: String);
+var Img: TBitmap;
+begin
+  Img := TBitmap.Create;
+  try
+    Img.Width := WizardForm.ClientWidth;
+    Img.Height := WizardForm.ClientHeight;
+    WizardForm.Repaint;
+    { Render only the wizard itself. Ask child controls to paint to the
+      bitmap too, including controls behind a non-interactive desktop. }
+    PrintWizard(WizardForm.Handle, Img.Canvas.Handle, 3);
+    SendMessage(WizardForm.Handle, $0317, Img.Canvas.Handle, $001C);
+    Img.SaveToFile(ExpandConstant('{#FixtureRoot}\wizard-' + Tag + '.bmp'));
+  finally
+    Img.Free;
+  end;
+end;
+#endif
+
 procedure InitializeWizard;
 begin
-  WizardForm.PageNameLabel.Font.Color := $894B17;
-  WizardForm.PageDescriptionLabel.Font.Color := $73583D;
-  WizardForm.FinishedHeadingLabel.Font.Color := $894B17;
-  WizardForm.DirEdit.Font.Color := $522F17;
+  QingLayout;
+  WizardForm.Font.Color := $000000;
+  WizardForm.PageNameLabel.Font.Color := $000000;
+  WizardForm.PageDescriptionLabel.Font.Color := $000000;
+  WizardForm.FinishedHeadingLabel.Font.Color := $000000;
+  WizardForm.DirEdit.Font.Color := $000000;
 end;
 
 procedure ChoiceChanged(Sender: TObject);
@@ -200,8 +353,9 @@ begin
   Result := TNewCheckBox.Create(WizardForm);
   Result.Parent := List.Parent;
   Result.Caption := Text;
-  Result.SetBounds(List.Left + ScaleX(8), List.Top + ScaleY(6 + Row * 36),
-    List.Width - ScaleX(16), ScaleY(28));
+  Result.Font.Color := $000000;
+  Result.SetBounds(List.Left + ScaleX(12), List.Top + ScaleY(8 + Row * 34),
+    List.Width - ScaleX(24), ScaleY(26));
   Result.TabStop := True;
   Result.OnClick := @ChoiceChanged;
 end;
@@ -210,6 +364,16 @@ procedure CurPageChanged(CurPageID: Integer);
 var Known: String;
 begin
   if WizardSilent then Exit;
+  QingSteps(CurPageID);
+  if (CurPageID = wpFinished) and (Failed or RepairIncomplete) then begin
+    if Failed then begin
+      WizardForm.FinishedHeadingLabel.Caption := '安装未完成';
+      WizardForm.FinishedLabel.Caption := '请按刚才的提示处理后重新运行安装程序。';
+    end else begin
+      WizardForm.FinishedHeadingLabel.Caption := 'AirDrop 暂不可用';
+      WizardForm.FinishedLabel.Caption := '轻传已安装。可在「Wi-Fi」中检查服务。';
+    end;
+  end;
   if CurPageID = wpSelectDir then begin
     if RegQueryStringValue(Hive, OwnerKey, 'Path', Known) then begin
       WizardForm.DirEdit.Text := Known;
@@ -217,14 +381,14 @@ begin
       WizardForm.DirBrowseButton.Enabled := False;
       if ActiveLanguage = 'zh' then begin
         WizardForm.PageDescriptionLabel.Caption := '本次更新将沿用已安装的位置。';
-        WizardForm.SelectDirBrowseLabel.Caption := '如需更换安装位置，请先卸载轻传。';
+        WizardForm.SelectDirBrowseLabel.Caption := '如需更换位置，请先卸载轻传。';
       end;
     end;
   end else if CurPageID = wpSelectTasks then begin
     Syncing := True;
     if McpChoice = nil then begin
-      McpChoice := NewChoice(WizardForm.TasksList, 0, CustomMessage('Mcp'));
-      DesktopChoice := NewChoice(WizardForm.TasksList, 1, CustomMessage('Desktop'));
+      DesktopChoice := NewChoice(WizardForm.TasksList, 0, CustomMessage('Desktop'));
+      McpChoice := NewChoice(WizardForm.TasksList, 1, CustomMessage('Mcp'));
     end;
     McpChoice.Checked := WizardIsTaskSelected('mcp');
     DesktopChoice.Checked := WizardIsTaskSelected('desktop');
@@ -246,7 +410,7 @@ begin
       McpChoice.Checked := True;
       DesktopChoice.Checked := False;
       if (not WizardForm.TasksList.Visible) and (McpChoice.Left >= ScaleX(8)) and
-         (DesktopChoice.Top >= McpChoice.Top + McpChoice.Height) and
+         (McpChoice.Top >= DesktopChoice.Top + DesktopChoice.Height) and
          WizardIsTaskSelected('mcp') and (not WizardIsTaskSelected('desktop')) then
         Log('QingDrop native tasks OK');
     end;
@@ -328,6 +492,20 @@ function NextButtonClick(CurPageID: Integer): Boolean;
 var Issue: String;
 begin
   Result := True;
+#ifdef Fixture
+  if ExpandConstant('{param:QINGTEST|no}') = 'yes' then begin
+    if CurPageID = wpSelectDir then SaveLayout('folder');
+    if CurPageID = wpSelectTasks then SaveLayout('tasks');
+    if CurPageID = wpReady then SaveLayout('ready');
+    if CurPageID = wpFinished then SaveLayout('finished');
+    if (CurPageID = wpSelectDir) and (Steps[0] <> nil) then begin
+      if (WizardForm.PageNameLabel.Top - Steps[0].Top - Steps[0].Height >= ScaleY(15)) and
+          (WizardForm.SelectDirBrowseLabel.Top >= WizardForm.DirBrowseButton.Top + WizardForm.DirBrowseButton.Height + ScaleY(10)) then
+        Log('QingDrop heading and step spacing OK');
+      Log('QingDrop font ' + WizardForm.Font.Name + ' / ' + IntToStr(WizardForm.Font.Size));
+    end;
+  end;
+#endif
   if (CurPageID = wpSelectDir) and (not WizardSilent) then begin
     Issue := DestinationError(RemoveBackslashUnlessRoot(WizardDirValue));
     Result := Issue = '';
@@ -383,6 +561,88 @@ begin
   if not FileExists(Result) then Result := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
 end;
 
+{ The application and NekoDrop intentionally share startup locks. The locks
+  alone do not tell us which executable or session owns them. }
+function TransferClientPresent: Boolean;
+begin
+  Result := CheckForMutexes('Local\nekodrop-ui,Global\nekodrop-ui');
+end;
+
+function WaitForTransferClient(Ticks: Integer): Boolean;
+begin
+  while (Ticks > 0) and TransferClientPresent do begin
+    Sleep(100);
+    Ticks := Ticks - 1;
+  end;
+  Result := not TransferClientPresent;
+end;
+
+function ClientCommand(const Mode: String): Integer;
+var Code: Integer;
+begin
+  Result := 5;
+  if Exec(PowerShellPath, '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' +
+      ExpandConstant('{tmp}\CloseClient.ps1') + '" -Mode ' + Mode + ' -OwnerWindow ' + IntToStr(WizardForm.Handle),
+      '', SW_HIDE, ewWaitUntilTerminated, Code) then Result := Code;
+end;
+
+function CloseReason(Code: Integer): String;
+begin
+  case Code of
+    0: Result := '其他会话或 NekoDrop 正在使用传输组件。请退出后重试。';
+    4: Result := '轻传尚未退出。请完成传输、处理暂存文件并保存设置后重试。';
+    5: Result := '无法核实轻传进程的安装路径或登录身份。请用启动轻传的账户重试。';
+    6: Result := '未能送达退出请求。请在托盘中退出轻传，再重试。';
+    7: Result := 'Windows 未能关闭轻传。请检查轻传窗口是否有待确认的操作。';
+    8: Result := '发现多个轻传进程。请等待启动或退出完成，再重试。';
+    9: Result := '轻传的运行状态已改变。请重新确认后继续。';
+    11: Result := '已取消关闭，轻传仍在运行。';
+  else
+    Result := '无法完成退出请求。请稍后重试。';
+  end;
+end;
+
+function RequestClientExit: String;
+var Code: Integer; RequestMode, Prompt: String;
+begin
+  Result := '';
+  if not TransferClientPresent then Exit;
+  { Quiet updater launches after requesting normal app shutdown. It should
+    wait out cleanup, never infer consent to close another session. }
+  if WizardSilent then begin
+    if not WaitForTransferClient(160) then
+      Result := '文件传输应用仍在运行。请等待退出完成后重试。';
+    Exit;
+  end;
+  if WaitForTransferClient(6) then Exit;
+  ExtractTemporaryFile('CloseClient.ps1');
+  Code := ClientCommand('Probe');
+  Log('QingDrop close probe: ' + IntToStr(Code));
+  if not TransferClientPresent then Exit;
+  if (Code <> 2) and (Code <> 3) then begin
+    Result := CloseReason(Code);
+    Exit;
+  end;
+  if Code = 3 then begin
+    RequestMode := 'Legacy';
+    Prompt := '当前版本的轻传正在运行。' + #13#10#13#10 +
+      '旧版无法自动检查传输和未保存的设置。请先确认文件已传完、设置已保存。' + #13#10 +
+      '点击「确定」将请求轻传退出并继续安装。';
+  end else begin
+    RequestMode := 'Request';
+    Prompt := '关闭轻传并继续安装？' + #13#10#13#10 +
+      '点击「确定」后将自动退出轻传。有传输任务、暂存文件或未保存的设置时，安装会暂停。';
+  end;
+  if SuppressibleMsgBox(Prompt, mbConfirmation, MB_OKCANCEL, IDCANCEL) <> IDOK then begin
+    Result := '已暂停安装，轻传保持运行。';
+    Exit;
+  end;
+  Code := ClientCommand(RequestMode);
+  Log('QingDrop close ' + RequestMode + ': ' + IntToStr(Code));
+  if WaitForTransferClient(20) then Exit;
+  Result := CloseReason(Code);
+end;
+
 function PlatformScript(const Script, Options: String): Boolean;
 var Code: Integer;
 begin
@@ -401,6 +661,12 @@ begin
   Result := 'AirDrop 服务归属正在变化，请等待另一安装程序结束后重试。';
   if Primary <> Standalone then Exit;
 #ifndef Fixture
+  Result := RequestClientExit;
+  if Result <> '' then Exit;
+  if (Primary <> Standalone) or TransferClientPresent then begin
+    Result := '应用或服务状态已变化，请等待退出完成后重试。';
+    Exit;
+  end;
   Result := '无法准备安装位置。请在本机 NTFS 或 ReFS 硬盘上选择轻传专用目录。';
   ExtractTemporaryFile('SecureDir.ps1');
   if not PlatformScript(ExpandConstant('{tmp}\SecureDir.ps1'), '') then Exit;
@@ -451,29 +717,160 @@ begin
   if Failed then Result := 1 else Result := 0;
 end;
 
+{ Only allow known milestones into the wizard. Console lines can contain
+  user-specific paths, remote URLs and arbitrary diagnostic content. }
+procedure ServiceProgress(const Title, Hint: String);
+begin
+  ServiceStage := Title;
+  WizardForm.StatusLabel.Caption := '正在' + Title + '…';
+  WizardForm.FilenameLabel.Caption := Hint;
+  WizardForm.StatusLabel.Repaint;
+  WizardForm.FilenameLabel.Repaint;
+  Log('QingDrop setup stage: ' + Title);
+end;
+
+procedure ServiceOutput(const S: String; const Error, FirstLine: Boolean);
+var Line: String;
+begin
+  if Error then begin
+    Log('QingDrop could not read further setup output');
+    Exit;
+  end;
+  Line := Trim(S);
+  if Line = 'QINGDROP:ADAPTER' then
+    ServiceProgress('检查无线网卡', '')
+  else if Line = 'QINGDROP:BIND' then
+    ServiceProgress('更新 AirDrop 服务路径', '')
+  else if Line = 'stop an earlier QingDrop service' then
+    ServiceProgress('检查 AirDrop 服务状态', '')
+  else if Pos('fetch Wi-Fi firmware matching this PC', Line) = 1 then
+    ServiceProgress('准备无线网卡固件', '正在校验安装包内的固件。')
+  else if Pos('configure one-shot Wi-Fi recovery', Line) = 1 then
+    ServiceProgress('配置 Wi-Fi 恢复任务', '')
+  else if Pos('configure ', Line) = 1 then
+    ServiceProgress('配置传输组件', '')
+  else if Pos('sign the driver packages', Line) = 1 then
+    ServiceProgress('签署网络驱动', '')
+  else if Pos('add the driver packages to the store', Line) = 1 then
+    ServiceProgress('安装网络驱动', '')
+  else if Pos('nekodrop''s own TAP adapter', Line) = 1 then
+    ServiceProgress('配置虚拟网卡', 'Wi-Fi 可能短暂断开。')
+  else if Pos('firewall: AirDrop', Line) = 1 then
+    ServiceProgress('配置防火墙规则', '')
+  else if Pos('leave AirDrop stopped for LAN sharing', Line) = 1 then
+    ServiceProgress('配置局域网传输', '')
+  else if Pos('install NekoDropService (LocalSystem)', Line) = 1 then
+    ServiceProgress('启动 AirDrop 服务', '')
+  else if Line = 'QingDrop platform is installed.' then
+    ServiceProgress('确认服务状态', '');
+end;
+
+function ServiceIssue: String;
+begin
+  Result := '未能完成「' + ServiceStage + '」。';
+  if ServiceStage = '准备无线网卡固件' then
+    Result := Result + '请检查安装包完整性和可用磁盘空间。'
+  else if ServiceStage = '配置防火墙规则' then
+    Result := Result + '请检查 Windows 防火墙服务是否正常。'
+  else if (ServiceStage = '签署网络驱动') or (ServiceStage = '安装网络驱动') then
+    Result := Result + '请检查 Windows 是否提示驱动不兼容。';
+  if Primary then
+    Result := Result + #13#10 + '请重新运行轻传安装程序以重试。'
+  else
+    Result := Result + #13#10 + '可在轻传的「Wi-Fi」页面重试。';
+end;
+
+#ifndef Fixture
+function RunPlatform(const Script, Options, InitialStage: String): Integer;
+var Code: Integer;
+begin
+  Result := 1;
+  ServiceProgress(InitialStage, '');
+  WizardForm.ProgressGauge.Style := npbstMarquee;
+  try
+    try
+      if ExecAndLogOutput(PowerShellPath,
+          '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + Script + '" ' + Options,
+          '', SW_HIDE, ewWaitUntilTerminated, Code, @ServiceOutput) then
+        Result := Code;
+    except
+      Log('QingDrop setup output error: ' + GetExceptionMessage);
+    end;
+  finally
+    WizardForm.ProgressGauge.Style := npbstNormal;
+    WizardForm.FilenameLabel.Caption := '';
+    if Result <> 0 then WizardForm.StatusLabel.Caption := '系统组件配置未完成';
+  end;
+end;
+#else
+procedure CheckServiceProgress;
+begin
+  ServiceOutput('  fetch Wi-Fi firmware matching this PC (SHA-256 verified)', False, True);
+  ServiceOutput('unrecognized diagnostic line', False, False);
+  if (ServiceStage <> '准备无线网卡固件') or (Pos('安装包', ServiceIssue) = 0) or
+      (WizardForm.FilenameLabel.Caption = '') then RaiseException('Missing firmware status');
+  ServiceOutput('  install NekoDropService (LocalSystem) and start it if enabled', False, False);
+  if (ServiceStage <> '启动 AirDrop 服务') or (WizardForm.FilenameLabel.Caption <> '') then
+    RaiseException('Incorrect service status');
+  ServiceOutput('  configure one-shot Wi-Fi recovery after an interrupted handoff', False, False);
+  if ServiceStage <> '配置 Wi-Fi 恢复任务' then RaiseException('Missing recovery task status');
+  Log('QingDrop setup progress checks OK');
+end;
+#endif
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var Args, Watcher: String; Data: AnsiString; I, Code: Integer;
 begin
   if CurStep <> ssPostInstall then Exit;
   if Primary then begin
 #ifdef Fixture
+    if ExpandConstant('{param:QINGTEST|no}') = 'yes' then CheckServiceProgress;
     if not RegWriteStringValue(Hive, ServiceKey, 'ImagePath', ServiceImage(ExpandConstant('{app}'))) then RaiseException('fixture service');
     SetSharedDefaults;
 #else
-    WizardForm.StatusLabel.Caption := CustomMessage('Installing');
-    WizardForm.ProgressGauge.Style := npbstMarquee;
-    try
-      Failed := not PlatformScript(ExpandConstant('{tmp}\nekodrop-stage\install.ps1'), '-Modules auto');
-    finally
-      WizardForm.ProgressGauge.Style := npbstNormal;
-    end;
+    Code := RunPlatform(ExpandConstant('{tmp}\nekodrop-stage\install.ps1'),
+      '-Target "' + ExpandConstant('{app}') + '" -Modules auto', '检查无线网卡');
+    Failed := Code <> 0;
     if Failed then begin
-      SuppressibleMsgBox('轻传的 AirDrop 系统组件安装未完成。请查看 ' +
-        ExpandConstant('{commonappdata}\QingDropDesktop\install.log'), mbError, MB_OK, IDOK);
+      SuppressibleMsgBox('轻传安装未完成' + #13#10#13#10 + ServiceIssue, mbError, MB_OK, IDOK);
       Exit;
     end;
 #endif
-  end else SetSharedDefaults;
+    { A previously interrupted recovery may have already rebound the service.
+      Forget the pending repair only after this installation succeeds. }
+    if ServiceIsOurs and (not RegKeyExists(Hive, HostKey)) and
+       RegQueryStringValue(Hive, OwnerKey, 'RecoveryPending', Args) and
+       (CompareText(Args, ExpandConstant('{app}')) = 0) then
+      RegDeleteValue(Hive, OwnerKey, 'RecoveryPending');
+  end else begin
+    SetSharedDefaults;
+    { Service still registered after the old app was uninstalled. Only the
+      trusted recovery helper may determine whether the old image is gone. }
+    if (not RegKeyExists(Hive, HostKey)) and RegKeyExists(Hive, ServiceKey) and
+        (not ServiceIsOurs) then begin
+#ifdef Fixture
+      Log('QingDrop inspect remaining registration');
+#else
+      Code := RunPlatform(ExpandConstant('{app}\RepairService.ps1'), '-AfterSetup',
+        '检查旧版 AirDrop 服务');
+      Log('QingDrop service recovery returned ' + IntToStr(Code));
+      if Code <> 0 then begin
+        RepairIncomplete := True;
+        case Code of
+          11: Args := '没有找到支持 AirDrop 的无线网卡。其他传输方式仍可使用。';
+          13: Args := '服务已被禁用，已保留 Windows 中的设置。';
+          15, 18, 21, 23: Args := '旧服务正在运行或尚未移除。请重启电脑，再到轻传的 Wi-Fi 页面修复。';
+          22: Args := '旧目录中仍有程序或卸载文件。请完成旧版卸载后再修复。';
+          24: Args := 'Windows 未能更新服务路径。请重启电脑后在轻传的「Wi-Fi」页面重试。';
+          25: Args := ServiceIssue;
+        else
+          Args := '已保留原配置。请打开轻传，在 Wi-Fi 页面查看详情并修复。';
+        end;
+        SuppressibleMsgBox('AirDrop 暂不可用' + #13#10#13#10 + Args, mbInformation, MB_OK, IDOK);
+      end;
+#endif
+    end;
+  end;
 #ifndef Fixture
   Watcher := ExpandConstant('{app}\nekodrop-flclash-link.exe');
   if FileExists(Watcher) and LoadStringFromFile(ExpandConstant('{app}\modules.json'), Data) then
@@ -496,6 +893,13 @@ begin
     PlainLocalPath(Known) and
     (CompareText(Known, ExpandConstant('{app}')) = 0) and
     ((Attributes(Known) and $400) = 0);
+#ifndef Fixture
+  if TransferClientPresent then begin
+    SuppressibleMsgBox('请先退出轻传和 NekoDrop，等待后台退出完成后再卸载。', mbError, MB_OK, IDOK);
+    Result := False;
+    Exit;
+  end;
+#endif
   if ServiceIsOurs and RegKeyExists(Hive, HostKey) then Result := False;
   if not Result then
     SuppressibleMsgBox('无法安全确认轻传目录或服务的归属。请先修复当前安装。', mbError, MB_OK, IDOK);
@@ -505,6 +909,7 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var Code: Integer;
 begin
   if CurUninstallStep <> usUninstall then Exit;
+  RegDeleteValue(Hive, OwnerKey, 'RecoveryPending');
   if ServiceIsOurs then begin
     if not Standalone then Abort;
 #ifdef Fixture

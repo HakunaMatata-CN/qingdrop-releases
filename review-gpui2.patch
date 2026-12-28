@@ -1,0 +1,1379 @@
+diff --git a/rust/crates/nekodrop-gpui/src/client.rs b/rust/crates/nekodrop-gpui/src/client.rs
+index eae24a1a4ba277f5732cdf2a324002ade355b903..57151a64fe9786a5da0abc0f1a67860069ee4962 100644
+--- a/rust/crates/nekodrop-gpui/src/client.rs
++++ b/rust/crates/nekodrop-gpui/src/client.rs
+@@ -343,37 +343,30 @@ impl Ui {
+         if message.is_empty() {
+             return root;
+         }
+-        // The Wi-Fi pane owns service recovery. Other views use a small
+-        // shortcut instead of painting a second alert across the title bar.
+-        let service = self.service_shortcut();
+-        if !service && (message == &L::t("status.noService") || message == &L::t("lan.noAir")) {
++        // Render service availability once, from live status, in the header.
++        if message == &L::t("status.noService") || message == &L::t("lan.noAir") {
+             return root;
+         }
+         let rail = if width >= 942. { 212. } else if width >= 917. { 181. } else { 64. };
+         let area = (width - rail).max(1.);
+         let available = (area - 40.).clamp(100., 530.);
+-        let body = if service {
+-            desk::tr("AirDrop 服务未运行，前往 Wi-Fi 设置", "AirDrop service stopped. Open Wi-Fi settings").to_owned()
+-        } else {
+-            message.clone()
+-        };
++        let body = message.clone();
+         let panel = (pages::measure_text(cx, &body, 13., FontWeight::NORMAL) + 88.)
+             .ceil().clamp(100., available);
+         let left = rail + ((area - panel) * 0.5).max(0.).floor();
+-        let edge = if service { desk::tone(0xecd6a7, 0x665439) } else { desk::tone(0xe8bcc0, 0x734852) };
+-        let background = if service { desk::tone(0xfff8e9, 0x3c352b) } else { desk::tone(0xfff4f4, 0x412e37) };
++        let edge = desk::tone(0xe8bcc0, 0x734852);
++        let background = desk::tone(0xfff4f4, 0x412e37);
+         let body_row = div().relative().flex().items_center().min_w_0().flex_1()
+             .pl(px(35.)).pr(px(4.)).py(px(11.))
+             .child(div().min_w_0().text_size(px(13.)).line_height(px(19.))
+                 .text_color(rgb(INK)).child(body));
+-        let body_row = click(body_row, 112109, cx, move |s,w,cx| {
+-            if service { s.desk_goto(Some(navigation::WIFI), w, cx); }
++        let body_row = click(body_row, 112109, cx, move |s,_,_| {
+             s.dispatch(Action::Dismiss)
+         });
+         let close = div().relative().size(px(30.)).mr(px(5.)).flex_shrink_0()
+             .rounded(px(7.)).hover(|st|st.bg(rgb(TINT)))
+             .child(desk::glyph("close",8.,8.,14.,SUB));
+-        let offset = if service { 14. } else if self.nav.tab.is_some() { 82. } else { 128. };
++        let offset = if self.nav.tab.is_some() { 82. } else { 128. };
+         root.child(div().absolute().left(px(left)).bottom(px(f32::min(offset, height / 4.)))
+             .w(px(panel)).rounded(px(11.)).bg(background).border_1().border_color(edge)
+             .flex().items_center().shadow_sm().occlude()
+diff --git a/rust/crates/nekodrop-gpui/src/general.rs b/rust/crates/nekodrop-gpui/src/general.rs
+index fed3a7efddb8b15c52facfbae383958872706ca4..f45d199976c415ff5960aec3a5066145cb7f2c2a 100644
+--- a/rust/crates/nekodrop-gpui/src/general.rs
++++ b/rust/crates/nekodrop-gpui/src/general.rs
+@@ -169,6 +169,7 @@ impl Ui {
+                     if let Some(focus) = &s.edit.focus { w.focus(focus); }
+                 }));
+         }
++        self.draft_row("DeviceName", top + 40.);
+         name.append(80., row);
+         root = name.place(root, &mut top);
+         root = forms::heading(root, &mut top, tr("外观与语言", "Appearance and language"));
+@@ -193,6 +194,7 @@ impl Ui {
+             }));
+         }
+         let cy = first.row_icon(cx, L::t("set.language"), String::new(), 160., false, "language");
++        self.draft_row("Language", top + cy);
+         let lang_anchor = top + cy - 16.;
+         first.child(self.language_button(cy - 16., 0, cx));
+         root = first.place(root, &mut top);
+@@ -208,6 +210,7 @@ impl Ui {
+                 40.,
+                 false, "floating",
+             );
++            self.draft_row("DragFloatWindow", top + mid);
+             float.child(self.switch(13, mid - 10., cx));
+             if self.options.get(13) == Some(&true) {
+                 let edge = self.float_choice.unwrap_or(&self.state.float_dock);
+@@ -218,6 +221,7 @@ impl Ui {
+                     232.,
+                     true,
+                 );
++                self.draft_row("DragFloatDock", top + mid);
+                 let selected = ["right","left","top","bottom"].iter().position(|side| *side == edge).unwrap_or(0);
+                 let pos = motion::slide(win,cx,"float-edge",56. * selected as f32,self.still);
+                 float.child(controls::segment(END-232.,mid-18.,232.,36.,false));
+@@ -253,6 +257,7 @@ impl Ui {
+             root = float.place(root, &mut top);
+         }
+         root = forms::heading(root, &mut top, tr("接收文件","Received files"));
++        self.draft_row("SaveFolder", top + 34.);
+         let mut files = Group::wide();
+         let change = L::t("main.change");
+         let w =
+@@ -294,6 +299,7 @@ impl Ui {
+                 )),
+         );
+         let y = files.row_icon(cx, L::t("set.sortReceivedFiles"), String::new(), 40., false, "sort");
++        self.draft_row("SortReceivedFiles", top + y);
+         files.child(click(
+             pages::toggle(forms::RIGHT - 38., y - 10., self.sort, self.still),
+             50,
+@@ -312,6 +318,7 @@ impl Ui {
+                 160.,
+                 true,
+             );
++            self.draft_row("SortFolderLanguage", top + cy);
+             files.child(self.language_button(cy - 16., 1, cx));
+             sort_anchor = top + cy - 16.;
+         }
+@@ -320,6 +327,7 @@ impl Ui {
+         root = forms::heading(root, &mut top, tr("字体与主题", "Font and theme"));
+         let mut look = Group::wide();
+         let cy = look.row_icon(cx, L::t("set.uiFont"), String::new(), 264., false, "type");
++        self.draft_row("UiFont", top + cy);
+         let font_anchor = top + cy - 16.;
+         let saved = self.prefs.general.ui_font.as_deref().unwrap_or(&self.state.ui_font);
+         look.child(click(
+@@ -330,10 +338,12 @@ impl Ui {
+             94518, cx, |s, _, _| s.language_open = Some(2),
+         ));
+         if !self.state.themes.is_empty() {
++            self.draft_row("Accent", top + look.height + 30.);
+             let (control, h) = self.theme_controls(cx);
+             look.append(h, at(0., 0., forms::WIDE, h).child(control));
+         }
+         let cy = look.row_icon(cx, L::t("set.cardRadius"), String::new(), 314., false, "radius");
++        self.draft_row("CardRadius", top + cy);
+         let radius = self.prefs.general.radius.unwrap_or(self.state.card_radius);
+         let value = radius.map(f32::from).unwrap_or_else(skin::default_radius);
+         let length = value.min(20.) * 8.;
+@@ -416,6 +426,7 @@ impl Ui {
+             let width = widths.iter().sum::<f32>() + 8.;
+             let mid = look.row_icon(cx, L::t(title), hint, width, false, if group==0{"pc"}else{"tray"});
+             let mut start = END - width + 4.;
++            self.draft_row(if group == 0 { "HubIcon" } else { "TrayIcon" }, top + mid);
+             let selected = chosen.min(widths.len()-1);
+             let pos = motion::slide(win,cx,("appearance-option",group), widths[..selected].iter().sum::<f32>(),self.still);
+             let span = motion::slide(win,cx,("appearance-span",group), widths[selected],self.still);
+@@ -457,6 +468,7 @@ impl Ui {
+                 40.,
+                 false,
+             );
++            self.draft_row("FinderLook", top + mid);
+             finder.child(click(
+                 pages::toggle(forms::RIGHT - 38., mid - 10., self.finder_look, self.still),
+                 87,
+@@ -465,6 +477,7 @@ impl Ui {
+             ));
+             root = finder.place(root, &mut top);
+         }
++        self.draft_row("DefaultDevices", top + 32.);
+         (self.target_card(root.flex_shrink_0(), top, cx), [lang_anchor, sort_anchor, font_anchor])
+     }
+     fn launch_controls(&self, root: Div, top: &mut f32, cx: &mut Context<Self>) -> Div {
+@@ -490,6 +503,7 @@ impl Ui {
+         let custom = current != DEFAULT_HOTKEY;
+         let mut group = forms::Group::wide();
+         let y = group.row_icon(cx, L::t("set.startup"), String::new(), 44., false, "power");
++        self.draft_row("StartWithWindows", *top + y);
+         group.child(click(
+             pages::toggle(forms::RIGHT - 38., y - 10., startup, self.still),
+             89600,
+@@ -497,6 +511,8 @@ impl Ui {
+             move |s, _, _| s.prefs.general.startup = Some(!startup),
+         ));
+         let y = group.row_icon(cx, L::t("set.hotkey"), hint, 44., false, "keyboard");
++        self.draft_row("Hotkey", *top + y);
++        self.draft_row("HotkeyKeys", *top + y);
+         group.child(click(
+             pages::toggle(forms::RIGHT - 38., y - 10., hotkey, self.still),
+             89601,
+@@ -583,6 +599,7 @@ impl Ui {
+             40.,
+             false, "speed",
+         );
++        self.draft_row("ShowTransferSpeed", *top + y);
+         group.child(self.switch(6, y - 10., cx));
+         group.place(root, top)
+     }
+diff --git a/rust/crates/nekodrop-gpui/src/hardware.rs b/rust/crates/nekodrop-gpui/src/hardware.rs
+index aa9bda580163e864e730d71298dae43e575bc107..d9359fe53d45300f64e8f3e4ad0b5ff4ab51ff7e 100644
+--- a/rust/crates/nekodrop-gpui/src/hardware.rs
++++ b/rust/crates/nekodrop-gpui/src/hardware.rs
+@@ -39,11 +39,11 @@ mod tests {
+         let mut form=Options::default();
+         let mut frame=json!({"hardwareId":"A","supportedOptions":["highThroughput"],"pinChannel":0});
+         let values=json!({"highThroughput":true,"pinChannel":44});
+-        form.stage(&frame,&values);
++        form.stage(&frame,&values,&json!({}));
+         assert!(form.matches(&frame,&values,&json!({})));
+         assert_eq!(form.commands(&frame).unwrap(),[json!({"do":"high-throughput","on":true}),json!({"do":"pin-channel","channel":44})]);
+         let perf=json!({"airdrop.fileRead":384});
+-        form.stage(&frame,&perf);
++        form.stage(&frame,&perf,&json!({}));
+         assert!(form.matches(&frame,&perf,&json!({})));
+         assert_eq!(form.commands(&frame).unwrap()[0]["values"]["airdrop"]["fileRead"],384);
+         frame["hardwareId"]=json!("B");
+@@ -52,6 +52,16 @@ mod tests {
+         assert!(form.commands(&frame).is_err());
+     }
+     #[test]
++    fn reverting_transfer_tuning_removes_the_pending_request() {
++        let mut form = Options::default();
++        let frame = json!({"hardwareId":"A"});
++        let base = json!({"airdrop":{"fileRead":256}});
++        form.stage(&frame, &json!({"airdrop.fileRead":384}), &base);
++        assert_eq!(form.commands(&frame).unwrap().len(), 1);
++        form.stage(&frame, &json!({"airdrop.fileRead":256}), &base);
++        assert!(form.commands(&frame).unwrap().is_empty());
++    }
++    #[test]
+     fn experimental_wire_contract() {
+         let mut form = Options::default();
+         let old = json!({});
+@@ -211,17 +221,30 @@ impl Options {
+             FLAGS.iter().position(|(k,_)|k==key).is_some_and(|i|self.flags[i].unwrap_or_else(||current(frame,i))==*v)
+         }))
+     }
+-    fn stage(&mut self, frame:&Value, settings:&Value){
++    fn stage(&mut self, frame:&Value, settings:&Value, baseline:&Value){
+         for (key,v) in settings.as_object().into_iter().flatten(){
+             if let Some((p,k))=nekodrop_transfer::tuning::field(key){
+-                self.transfer[p][k]=v.clone()
++                if v == &baseline[p][k] {
++                    if let Some(fields) = self.transfer.get_mut(p).and_then(Value::as_object_mut) {
++                        fields.remove(k);
++                    }
++                } else {
++                    self.transfer[p][k]=v.clone()
++                }
+             }
+         }
++        if let Some(groups) = self.transfer.as_object_mut() {
++            groups.retain(|_, v| v.as_object().is_some_and(|m| !m.is_empty()));
++            if groups.is_empty() { self.transfer = Value::Null; }
++        }
+         self.hardware_id=frame["hardwareId"].as_str().map(str::to_owned);
+         for (i,(k,_)) in FLAGS.iter().enumerate(){
+             if let Some(v)=settings[*k].as_bool(){self.flags[i]=(v!=current(frame,i)).then_some(v)}
+         }
+         if let Some(ch)=settings["pinChannel"].as_u64(){self.channel=(ch!=channel(frame)).then_some(ch)}
++        if self.transfer.is_null() && self.channel.is_none() && self.flags.iter().all(Option::is_none) {
++            self.hardware_id = None;
++        }
+     }
+     fn selected(
+         &self,
+@@ -497,6 +520,7 @@ impl Ui {
+         for (n, key) in ["set.pinChannel", "set.channelWidth"].into_iter().enumerate() {
+             if n == 1 && !has_width { break; }
+             let middle = tuning.row(cx, L::t(key), L::t(&format!("{key}.short")), TUNE_WIDTH, false);
++            self.draft_row(if n == 0 { "pin-channel" } else { "channel-width" }, middle);
+             row_y[n] = middle - INPUT_HEIGHT / 2.;
+             tuning.child(self.combo(n + 2, TUNE_X, row_y[n], TUNE_WIDTH, cx));
+         }
+@@ -599,6 +623,7 @@ impl Ui {
+             let title = L::t(&format!("set.{key}"));
+             let hint = forms::wrap_hint(cx, L::t(&format!("set.{key}.short")), 580.);
+             let (mut row, height) = option_row(cx, y, title, hint);
++            self.draft_row(FLAGS[i].1, y + height / 2.);
+             let on = options.flags[i].unwrap_or_else(|| current(frame, i));
+             let toggle = pages::toggle(RIGHT - 38., y + height / 2. - 10., on, self.still);
+             if enabled {
+@@ -630,10 +655,14 @@ impl Ui {
+             }).collect::<Vec<_>>().join(" + ")),580.);
+             let (mut row, height) = option_row(cx, y, title, hint);
+             let toggle = pages::toggle(RIGHT - 38., y + height / 2. - 10., on, self.still);
++            if bindings.keys().filter_map(|k| nekodrop_transfer::tuning::field(k))
++                .any(|(p, field)| options.transfer[p].get(field).is_some()) {
++                self.draft_row("experiment-transfer", y + height / 2.);
++            }
+             let hw=frame["hardwareId"].clone();
+             if enabled{
+                 row=row.child(click(toggle,124000+i,cx,move|s,_,_|{
+-                    if s.state.wifi["hardwareId"]==hw{s.prefs.hardware.stage(&s.state.wifi,&action);}
++                    if s.state.wifi["hardwareId"]==hw{s.prefs.hardware.stage(&s.state.wifi,&action,&s.state.mcp.buffers);}
+                 }))
+             }else{row=row.child(toggle).opacity(0.5)}
+             controls = controls.child(row);
+diff --git a/rust/crates/nekodrop-gpui/src/network.rs b/rust/crates/nekodrop-gpui/src/network.rs
+index a7daaf99d06c172cf03895ac1c245e22651587a5..c12a3ddee457bc469bceb650d6e2eb4c94011709 100644
+--- a/rust/crates/nekodrop-gpui/src/network.rs
++++ b/rust/crates/nekodrop-gpui/src/network.rs
+@@ -23,6 +23,19 @@ pub struct Preferences {
+     removed: Vec<String>,
+     pub picking: bool,
+ }
++// Compare against the exact selection shown when a snapshot contains
++// no explicit mode or a timeout between two choices.
++fn selected_mode(frame: &Value) -> usize {
++    MODES.iter().position(|k| frame["mode"] == *k).unwrap_or_default()
++}
++fn selected_idle(frame: &Value) -> usize {
++    IDLE.iter().position(|v| *v >= frame["idleSeconds"].as_u64().unwrap_or(90))
++        .unwrap_or(IDLE.len() - 1)
++}
++fn selected_accept(accept: &str) -> usize {
++    ACCEPT.iter().position(|v| accept == *v).unwrap_or_default()
++}
++
+ impl Preferences {
+     fn devices(&self, s: &live::Snapshot) -> Vec<String> {
+         let mut list = s
+@@ -41,7 +54,7 @@ impl Preferences {
+     pub fn collect(&self, s: &live::Snapshot, patch: &mut Value, out: &mut Vec<Value>) {
+         let frame = &s.wifi;
+         if let Some(i) = self.mode {
+-            if frame["mode"] != MODES[i] {
++            if selected_mode(frame) != i {
+                 out.push(json!({"do":"mode","mode":MODES[i]}))
+             }
+         }
+@@ -56,12 +69,12 @@ impl Preferences {
+             }
+         }
+         if let Some(i) = self.idle {
+-            if frame["idleSeconds"].as_u64().unwrap_or(90) != IDLE[i] {
++            if selected_idle(frame) != i {
+                 out.push(json!({"do":"idle-seconds","seconds":IDLE[i]}))
+             }
+         }
+         if let Some(i) = self.accept {
+-            if s.auto_accept != ACCEPT[i] {
++            if selected_accept(&s.auto_accept) != i {
+                 patch["AutoAcceptMode"] = json!(ACCEPT[i]);
+                 patch["Ask"] = json!(i != 2)
+             }
+@@ -279,14 +292,10 @@ impl Ui {
+         let n = &self.prefs.network;
+         let state = &self.state;
+         let frame = &state.wifi;
+-        let selected = n.mode.unwrap_or_else(|| {
+-            MODES
+-                .iter()
+-                .position(|k| frame["mode"] == *k)
+-                .unwrap_or_default()
+-        });
++        let selected = n.mode.unwrap_or_else(|| selected_mode(frame));
+         let mut top = 0.;
+         let mut d = div().relative().w_full();
++        self.draft_row("mode", 78.);
+         let mut modes = mode_grid(frame, selected, cx);
+         // The radio can remain operational even while receiving is paused.
+         // Report the live state here, independently of unsaved mode choices.
+@@ -299,11 +308,7 @@ impl Ui {
+             .tooltip(move |_,cx|cx.new(|_|plugin_views::BarTip(status.clone())).into()));
+         let keep = n.keep.unwrap_or(frame["keepWindowsMac"] != false);
+         let quick = n.quick.unwrap_or(frame["quickReleaseOnDemand"] == true);
+-        let idle = n.idle.unwrap_or_else(|| {
+-            IDLE.iter()
+-                .position(|v| *v >= frame["idleSeconds"].as_u64().unwrap_or(90))
+-                .unwrap_or(3)
+-        });
++        let idle = n.idle.unwrap_or_else(|| selected_idle(frame));
+         match MODES[selected] {
+             "concurrent" => {
+                 let y = modes.row(
+@@ -313,6 +318,7 @@ impl Ui {
+                     40.,
+                     true,
+                 );
++                self.draft_row("keep-windows-mac", y);
+                 modes.child(click(
+                     pages::toggle(RIGHT - 38., y - 10., keep, self.still),
+                     83110,
+@@ -328,6 +334,7 @@ impl Ui {
+                     40.,
+                     true,
+                 );
++                self.draft_row("quick-release-ondemand", y);
+                 modes.child(click(
+                     pages::toggle(RIGHT - 38., y - 10., quick, self.still),
+                     83111,
+@@ -341,6 +348,7 @@ impl Ui {
+                     200.,
+                     true,
+                 );
++                self.draft_row("idle-seconds", y);
+                 modes.child(segment(
+                     RIGHT - 200.,
+                     y - 18.,
+@@ -356,12 +364,7 @@ impl Ui {
+             _ => {}
+         }
+         d = modes.place(d, &mut top);
+-        let accept = n.accept.unwrap_or_else(|| {
+-            ACCEPT
+-                .iter()
+-                .position(|v| state.auto_accept == *v)
+-                .unwrap_or(0)
+-        });
++        let accept = n.accept.unwrap_or_else(|| selected_accept(&state.auto_accept));
+         let media_mode = n.media_mode.unwrap_or(state.media_mode);
+         let heic = n.heic.unwrap_or(state.heic);
+         let mut receive = forms::Group::new();
+@@ -423,12 +426,14 @@ impl Ui {
+                 cx,
+             ));
+         }
++        let mut media_rows = Vec::new();
+         for (key, index) in [
+             ("set.autoHeic", 0),
+             ("set.autoCopyText", 12),
+             ("set.preserveTimestamps", 11),
+         ] {
+             let mid = media.row(cx, L::t(key), L::t(&format!("{key}Hint")), 40., false);
++            media_rows.push((if index == 0 { "AutoConvertHeic" } else { preferences::KEYS[index] }, mid));
+             if index == 0 {
+                 media.child(click(
+                     pages::toggle(RIGHT - 38., mid - 10., heic, self.still),
+@@ -440,7 +445,9 @@ impl Ui {
+                 media.child(self.switch(index, mid - 10., cx));
+             }
+         }
++        self.draft_row("AutoAcceptMode", top + 30.);
+         d = receive.place(d, &mut top);
++        self.draft_row("AlwaysAccept", top + 32.);
+         let trusted_top = top;
+         let list = n.devices(state);
+         let trusted_bottom = trusted_top + 64. + list.len().max(1) as f32 * 54. + 6.;
+@@ -453,6 +460,8 @@ impl Ui {
+         let add_w = action_width(&add);
+         let remove_w = action_width(&remove);
+         top = trusted_bottom + forms::GAP;
++        self.draft_row("MediaFormat", top + 70.);
++        for (key, mid) in media_rows { self.draft_row(key, top + mid); }
+         d = media.place(d, &mut top);
+         let bottom = top;
+         d = d
+@@ -590,6 +599,24 @@ mod tests {
+         assert!(mode_text("zh", "mode.ondemand.hint").contains("恢复"));
+     }
+ 
++    #[test]
++    fn reverting_to_displayed_network_defaults_is_clean() {
++        let mut s = crate::live::Snapshot::default();
++        s.wifi = json!({"idleSeconds":180});
++        s.auto_accept.clear();
++        let mut prefs = Preferences::default();
++        prefs.mode = Some(0);
++        prefs.idle = Some(3);
++        prefs.accept = Some(0);
++        prefs.quick = Some(false);
++        prefs.keep = Some(true);
++        let mut patch = json!({});
++        let mut commands = vec![];
++        prefs.collect(&s, &mut patch, &mut commands);
++        assert!(commands.is_empty());
++        assert_eq!(patch, json!({}));
++    }
++
+     #[test]
+     fn split_media_roundtrip() {
+         let mut s = crate::live::Snapshot::default();
+diff --git a/rust/crates/nekodrop-gpui/src/preferences.rs b/rust/crates/nekodrop-gpui/src/preferences.rs
+index 14462d28ffefd4af45a76effd8b5abfd7606c401..06e3837fe9870efbea78bba36d93f4ab4bf8612e 100644
+--- a/rust/crates/nekodrop-gpui/src/preferences.rs
++++ b/rust/crates/nekodrop-gpui/src/preferences.rs
+@@ -56,6 +56,10 @@ fn show_sharing_empty_state(
+     !demo && !installed.is_null() && !has_sharing_content(available, installed)
+ }
+ 
++fn immediate_option(index: usize) -> bool {
++    matches!(index, 7 | 8 | PLUS_OPTION | PLUS_NO_FALLBACK_OPTION | PLUS_APP_PASSWORD_OPTION)
++}
++
+ fn option_required_module(index: usize) -> Option<&'static str> {
+     match index {
+         1 => Some("localsend"),
+@@ -107,10 +111,80 @@ impl SaveDraft {
+     }
+ }
+ 
++// Use the same keys that Save actually writes. Never mark a page dirty
++// just because a control was touched or an editor received focus.
++fn draft_page(key: &str) -> usize {
++    match key {
++        "mode" | "keep-windows-mac" | "quick-release-ondemand" | "idle-seconds"
++        | "AutoAcceptMode" | "Ask" | "AlwaysAccept" | "MediaFormat" | "AutoConvertHeic"
++        | "AutoCopyReceivedText" | "PreserveTimestamps" => 1,
++        "Receive" | "AppleIdOn" | "AppleIdClientInfo" | "AppleIdUserAgent"
++        | "AppleIdPlusOn" | "AppleIdPlusAppPasswordContacts" | "AppleIdPlusNoHeaderFallback" => 2,
++        "XiaomiMode" | "MtaOn" | "MtaV1On" | "LocalSendOn" | "QuickShareOn"
++        | "HuaweiShareOn" | "XiaomiShareOn" | "RelayRules" | "RelayOn" | "MtaRelayKeepLocal" => 3,
++        "Modules" => 4,
++        "pin-channel" | "channel-width" | "experiment-transfer" | "data-plane-accel"
++        | "station-wifi6" | "coex-plan" | "fast-unlock" | "high-throughput" => 6,
++        "CheckUpdates" | "PreviewUpdates" | "DeleteInstallerAfterInstall" | "UpdateSource" => 7,
++        _ => 0,
++    }
++}
++
++fn draft_target(keys: &[String], previous: Option<usize>) -> Option<usize> {
++    previous.filter(|&tab| keys.iter().any(|k| draft_page(k) == tab))
++        .or_else(|| keys.first().map(|k| draft_page(k)))
++}
++
++fn draft_target_away(keys: &[String], previous: Option<usize>, visible: Option<usize>) -> Option<usize> {
++    let mut others = keys.iter().map(|k| draft_page(k)).filter(|tab| Some(*tab) != visible);
++    let first = others.next()?;
++    previous.filter(|tab| *tab == first || others.any(|other| other == *tab)).or(Some(first))
++}
++
++fn dock_change(saved: &str, picked: Option<&'static str>) -> Option<&'static str> {
++    let visible = match saved {
++        "left" | "top" | "bottom" => saved,
++        _ => "right",
++    };
++    picked.filter(|edge| *edge != visible)
++}
++
++fn radius_changed(saved: Option<u8>, picked: Option<u8>, default: u8) -> bool {
++    saved != picked && !(saved.is_none() && picked == Some(default))
++}
++
++#[cfg(test)]
++#[::core::prelude::v1::test]
++fn draft_target_tracks_only_remaining_changes() {
++    let mut keys = vec![String::from("mode"), String::from("SaveFolder")];
++    assert_eq!(draft_target(&keys, Some(0)), Some(0));
++    // Exclude the visible page *before* choosing an origin. Otherwise
++    // Cancel on the remembered page would discard the other page too.
++    assert_eq!(draft_target_away(&keys, Some(0), Some(0)), Some(1));
++    assert_eq!(draft_target_away(&keys, Some(1), Some(1)), Some(0));
++    keys.pop();
++    assert_eq!(draft_target_away(&keys, Some(0), Some(1)), None);
++    assert_eq!(draft_target(&keys, Some(0)), Some(1));
++    keys.clear();
++    assert_eq!(draft_target(&keys, Some(1)), None);
++    assert_eq!(dock_change("", Some("right")), None);
++    assert_eq!(dock_change("left", Some("left")), None);
++    assert_eq!(dock_change("left", Some("top")), Some("top"));
++    assert!(!radius_changed(None, Some(10), 10));
++    assert!(radius_changed(Some(10), None, 10));
++    assert!(radius_changed(None, Some(11), 10));
++    assert!(immediate_option(7) && immediate_option(8) && immediate_option(PLUS_OPTION));
++    assert!(!immediate_option(9) && !immediate_option(FLOAT_OPTION));
++}
++
+ // The editor stays mounted after Save. Plugin fields use independent requests
+ // on focus loss, so wait for those replies as well as the main save request.
+ #[derive(Clone, Default)]
+ pub(super) struct SaveFeedback {
++    flash: Option<Instant>,
++    jump: std::cell::Cell<bool>,
++    pub(super) rows: std::cell::RefCell<Vec<f32>>,
++    keys: Vec<String>,
+     draft_tab: Option<usize>,
+     immediate_in_flight: bool,
+     save_after_switch: bool,
+@@ -120,6 +194,9 @@ pub(super) struct SaveFeedback {
+ }
+ impl SaveFeedback {
+     pub fn clear(&mut self) {
++        self.flash = None;
++        self.keys.clear();
++        self.jump.set(false);
+         self.queued = None;
+         self.shown = None;
+     }
+@@ -158,14 +235,26 @@ impl Ui {
+     // Navigation and Save must agree, including validated text fields, network
+     // commands, plugin-provided options and the separately held relay draft.
+     fn settings_changes(&self, cx: &App) -> Result<SaveDraft, String> {
++        let mut errors = Vec::new();
++        let draft = self.collect_settings(cx, &mut errors);
++        match errors.into_iter().next() {
++            Some((_, message)) => Err(message),
++            None => Ok(draft),
++        }
++    }
++
++    // Keep every pending page visible even if one input would block Save.
++    fn collect_settings(&self, cx: &App, errors: &mut Vec<(&'static str, String)>) -> SaveDraft {
+         let mut patch = json!({});
+         self.prefs.general.patch(&self.state,&mut patch);
+         if let Some(radius)=self.prefs.general.radius {
+-            if radius!=self.state.card_radius{patch["CardRadius"]=json!(radius)}
++            if radius_changed(self.state.card_radius, radius, skin::default_radius().round() as u8) {
++                patch["CardRadius"] = json!(radius);
++            }
+         }
+         if self.edit.text != self.name && !cast_receive::valid_name(&self.edit.text) {
+-            return Err(desk::tr("设备名称需为 1 至 64 个字符，不能包含控制字符。",
+-                "Enter 1 to 64 characters without control characters.").to_owned());
++            errors.push(("DeviceName", desk::tr("设备名称需为 1 至 64 个字符，不能包含控制字符。",
++                "Enter 1 to 64 characters without control characters.").to_owned()));
+         }
+         if let Some(serde_json::Value::Object(name)) = cast_receive::name_patch(&self.name, &self.edit.text) {
+             patch.as_object_mut().unwrap().extend(name);
+@@ -178,7 +267,7 @@ impl Ui {
+         if self.hub != self.state.hub {
+             patch["HubIcon"] = json!(["auto", "desktop", "laptop"][self.hub]);
+         }
+-        if let Some(edge) = self.float_choice {
++        if let Some(edge) = dock_change(&self.state.float_dock, self.float_choice) {
+             patch["DragFloatDock"] = json!(edge);
+             for k in ["DragFloatAnchor", "DragFloatX", "DragFloatY"] {
+                 patch[k] = json!(-1.0);
+@@ -214,6 +303,9 @@ impl Ui {
+             patch["UpdateSource"] = json!(source);
+         }
+         for (i, (old, new)) in self.state.options.iter().zip(&self.options).enumerate() {
++            // The immediate switch owns its request and rollback. A late
++            // snapshot must never turn it into a second, pending save.
++            if immediate_option(i) { continue; }
+             let required = option_required_module(i);
+             if old != new && required.is_none_or(|m| self.state.available.contains(&m)) {
+                 patch[KEYS[i]] = json!(new)
+@@ -231,8 +323,8 @@ impl Ui {
+         if let Some([info, agent]) = &self.prefs.headers {
+             let info = info.read(cx).text.trim();
+             let agent = agent.read(cx).text.trim();
+-            if info.chars().count() > 256 || agent.chars().count() > 256 {
+-                return Err(L::t("aid.headerTooLong"));
++            for (key, text) in [("AppleIdClientInfo", info), ("AppleIdUserAgent", agent)] {
++                if text.chars().count() > 256 { errors.push((key, L::t("aid.headerTooLong"))); }
+             }
+             if info != self.state.client_info {
+                 patch["AppleIdClientInfo"] = json!(info)
+@@ -241,10 +333,14 @@ impl Ui {
+                 patch["AppleIdUserAgent"] = json!(agent)
+             }
+         }
+-        if !self.options.get(10).copied().unwrap_or(false) && self.state.contacts {
++        if !self.options.get(10).copied().unwrap_or(false) && self.state.contacts
++            && self.state.options.get(10).copied().unwrap_or(false) {
+             patch["Receive"] = json!("everyone");
+         }
+-        let mut commands = self.prefs.hardware.commands(&self.state.wifi)?;
++        let mut commands = self.prefs.hardware.commands(&self.state.wifi).unwrap_or_else(|error| {
++            errors.push(("pin-channel", error));
++            Vec::new()
++        });
+         self.prefs.network.collect(&self.state,&mut patch,&mut commands);
+         let relay = with_relay(self, |d| d.clone());
+         {
+@@ -260,26 +356,156 @@ impl Ui {
+                 }
+             }
+         }
+-        Ok(SaveDraft { patch, commands, source, relay })
++        SaveDraft { patch, commands, source, relay }
++    }
++
++    fn pending_keys(&self, cx: &App) -> Vec<String> {
++        let mut errors = Vec::new();
++        let draft = self.collect_settings(cx, &mut errors);
++        let mut keys = Vec::new();
++        if self.pending_modules().is_some() { keys.push(String::from("Modules")); }
++        keys.extend(errors.into_iter().map(|(key, _)| key.to_owned()));
++        if let Some(fields) = draft.patch.as_object() {
++            keys.extend(fields.keys().cloned());
++        }
++        keys.extend(draft.commands.iter().filter_map(|v| v["do"].as_str().map(str::to_owned)));
++        keys
+     }
+ 
+     pub(super) fn remember_unsaved(&mut self, cx: &App) {
+-        // Keep the first page with pending edits, even across multiple hops.
+-        // An invalid field is also an edit. Never dismiss it on navigation.
+-        let previous = self.prefs.save_feedback.draft_tab;
+-        self.prefs.save_feedback.draft_tab = self.has_uncommitted_settings(cx)
+-            .then_some(previous.unwrap_or(self.tab));
++        let keys = self.pending_keys(cx);
++        self.prefs.save_feedback.draft_tab =
++            draft_target(&keys, self.prefs.save_feedback.draft_tab);
+     }
+ 
+     fn has_uncommitted_settings(&self, cx: &App) -> bool {
+         self.settings_changes(cx).map_or(true, |draft| draft.changed())
+     }
+ 
+-    pub(super) fn unsaved_target(&self, cx: &App) -> Option<usize> {
+-        if self.pending_modules().is_some() { return Some(4); }
+-        // A successful reply can precede its snapshot by one poll. Recheck
+-        // only flagged drafts, avoiding a stale badge after a quick switch.
+-        self.prefs.save_feedback.draft_tab.filter(|_| self.has_uncommitted_settings(cx))
++    pub(super) fn setup_has_draft(&self, cx: &App) -> bool {
++        self.pending_modules().is_some() || self.has_uncommitted_settings(cx) || self.has_unflushed_plugin_fields(cx)
++            || self.prefs.busy || self.prefs.save_feedback.field_writes != 0
++    }
++
++    pub(super) fn unsaved_target_away(&self, cx: &App, visible: Option<usize>) -> Option<usize> {
++        let tab = self.prefs.save_feedback.draft_tab;
++        if tab.is_none() && self.pending_modules().is_none() { return None; }
++        draft_target_away(&self.pending_keys(cx), tab, visible)
++    }
++
++    // Replacing the editor discards every tab. With multiple drafts, revert
++    // only this page. On a clean page, take the user to the outstanding edit.
++    pub(super) fn cancel_settings(&mut self, win: &mut Window, cx: &mut Context<Self>) {
++        let keys = self.pending_keys(cx);
++        let Some(other) = draft_target_away(&keys, self.prefs.save_feedback.draft_tab, Some(self.tab)) else {
++            self.flush_fields(cx);
++            self.finish_editor(win, cx);
++            return;
++        };
++        if !keys.iter().any(|k| draft_page(k) == self.tab) {
++            self.navigate(Some(other), win, cx);
++            return;
++        }
++        for (i, (&saved, current)) in self.state.options.iter().zip(&mut self.options).enumerate() {
++            if !immediate_option(i) && KEYS.get(i).is_some_and(|k| draft_page(k) == self.tab) {
++                *current = saved;
++            }
++        }
++        let state = &self.state;
++        match self.tab {
++            0 => {
++                self.prefs.general = Default::default();
++                self.prefs.general.focus = Some(cx.focus_handle());
++                self.language_open = None;
++                self.edit.init(cx, self.name.clone());
++                self.accent.clone_from(&state.accent);
++                self.hub = state.hub;
++                self.float_choice = None;
++                self.tray = state.tray;
++                self.sort = state.sort;
++                self.finder_look = state.finder_look;
++                self.language.clone_from(&state.language);
++                self.sort_language.clone_from(&state.sort_language);
++                self.folder.clone_from(&state.folder);
++            }
++            1 => self.prefs.network = Default::default(),
++            2 => {
++                self.contacts = state.contacts;
++                // Keep the same entities: relay and update drafts use their IDs.
++                if let Some([info, agent]) = &self.prefs.headers {
++                    info.update(cx, |v, _| v.reset(state.client_info.clone()));
++                    agent.update(cx, |v, _| v.reset(state.user_agent.clone()));
++                }
++            }
++            3 => {
++                self.prefs.xiaomi_mode = None;
++                with_relay(self, |d| {
++                    d.rules.clone_from(&d.base);
++                    d.keep = d.keep_base;
++                    d.on = None;
++                    d.open = None;
++                });
++            }
++            6 => self.prefs.hardware = Default::default(),
++            7 => with_update_source(self, |d| { d.source.clone_from(&d.base); d.open = false; }),
++            _ => return,
++        }
++        self.prefs.message.clear();
++        self.prefs.save_feedback.clear();
++        self.remember_unsaved(cx);
++        cx.notify();
++    }
++
++    pub(super) fn plan_draft_flash(&mut self, cx: &App) {
++        if self.prefs.save_feedback.draft_tab.is_none() && self.pending_modules().is_none() { return; }
++        let keys: Vec<_> = self.pending_keys(cx).into_iter()
++            .filter(|k| draft_page(k) == self.tab).collect();
++        if keys.is_empty() { return; }
++        if self.tab == 7 { self.prefs.updates_expanded = true; }
++        if keys.iter().any(|k| matches!(k.as_str(), "AppleIdClientInfo" | "AppleIdUserAgent")) {
++            self.prefs.advanced_headers = true;
++        }
++        let feedback = &mut self.prefs.save_feedback;
++        feedback.flash = Some(Instant::now());
++        feedback.jump.set(true);
++        feedback.keys = keys;
++    }
++
++    // Capture actual row positions after wrapping and conditional sections.
++    pub(super) fn draft_row(&self, key: &str, center: f32) {
++        let feedback = &self.prefs.save_feedback;
++        if feedback.flash.is_some_and(|start| start.elapsed().as_secs_f32() < 1.5)
++            && feedback.keys.iter().any(|k| k == key)
++        {
++            feedback.rows.borrow_mut().push(center);
++        }
++    }
++
++    pub(super) fn paint_draft_flash(&self, mut cards: Div, viewport: f32, win: &mut Window) -> Div {
++        let feedback = &self.prefs.save_feedback;
++        let Some(stamp) = feedback.flash else { return cards };
++        let t = stamp.elapsed().as_secs_f32() / 1.5;
++        if t >= 1. { return cards; }
++        let rows = feedback.rows.borrow();
++        let Some(first) = rows.iter().copied().min_by(f32::total_cmp) else { return cards };
++        // The scroll range is only available after the first layout.
++        let max = f32::from(self.scroll.max_offset().height);
++        if feedback.jump.get() && max > 0. {
++            self.scroll.set_offset(point(px(0.), px(-(first - viewport * 0.35).clamp(0., max))));
++            feedback.jump.set(false);
++        }
++        let alpha = if self.still { 0.9 } else {
++            // One soft pulse, independent of the panel transition.
++            ((1. - t) * 2.).min(1.) * (0.6 + 0.4 * (t * 6.).min(std::f32::consts::PI).sin())
++        };
++        for &y in rows.iter() {
++            cards = cards.child(at(24., (y - 21.).max(0.), 688., 42.)
++                    .rounded(px(8.)).bg(rgb(TEAL)).opacity(alpha * 0.10))
++                .child(at(26., (y - 15.).max(0.), 4., 30.)
++                    .rounded(px(2.)).bg(rgb(TEAL)).opacity(alpha));
++        }
++        win.request_animation_frame();
++        cards
+     }
+ 
+     pub fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+@@ -390,10 +616,7 @@ impl Ui {
+             800 + index,
+             cx,
+             move |s, w, cx| {
+-                if matches!(
+-                    index,
+-                    7 | 8 | PLUS_OPTION | PLUS_NO_FALLBACK_OPTION | PLUS_APP_PASSWORD_OPTION
+-                ) {
++                if immediate_option(index) {
+                     s.apply_immediate_option(index, w, cx);
+                 } else if let Some(v) = s.options.get_mut(index) {
+                     *v = !*v
+@@ -479,6 +702,8 @@ impl Ui {
+                     (4,"xiaomi","mx.on","mx.onHint"),
+                 ]{
+                     if !has(module){continue}
++                    self.draft_row(KEYS[key], top + 26.);
++                    if module == "xiaomi" { self.draft_row("XiaomiMode", top + 60.); }
+                     let title=L::t(title_key);
+                     let desc=L::t(if module=="xiaomi" && xiaomi_everyone { "mx.mode.everyoneHint" } else { desc_key });
+                     let badge=L::t("aid.experimental");
+@@ -529,6 +754,8 @@ impl Ui {
+                     list=protocol.place(list,&mut top);
+                 }
+                 if has("relay"){
++                    self.draft_row("RelayRules", top + 30.);
++                    self.draft_row("RelayOn", top + 30.);
+                     let (next,height)=self.relay_card(list,top,cx);
+                     list=next;
+                     top+=height+10.;
+@@ -606,6 +833,8 @@ impl Ui {
+                 }
+                 let source_y = top + checks.row(cx, L::t("set.updateSource"), L::t("set.updateSourceHint"), 160., false) - 16.;
+                 let cy = checks.row(cx, L::t("set.deleteInstaller"), L::t("set.deleteInstallerHint"), 40., false);
++                self.draft_row("DeleteInstallerAfterInstall", top + cy);
++                self.draft_row("UpdateSource", source_y + 16.);
+                 checks.child(self.switch(9, cy - 10., cx));
+                 list = checks.place(list, &mut top);
+                 list = self.about_support(list, &mut top, win, cx);
+@@ -1051,6 +1280,7 @@ impl Ui {
+ 
+         // 保留本地
+         list = list.child(at(X, sep, W, 1.).bg(rgb(EDGE)));
++        self.draft_row("MtaRelayKeepLocal", ky + 20.);
+         let keep = draft.keep;
+         list = list.child(click(
+             pages::toggle(654., ky, keep,self.still),
+diff --git a/rust/crates/nekodrop-gpui/src/shell.rs b/rust/crates/nekodrop-gpui/src/shell.rs
+index f7166ee6ec6d09290846f3882ac19002e13aae5a..dc8196524c604000cf65f15f4d65bd60d68361c3 100644
+--- a/rust/crates/nekodrop-gpui/src/shell.rs
++++ b/rust/crates/nekodrop-gpui/src/shell.rs
+@@ -290,6 +290,45 @@ fn float_route(items: &[String], targets: &[String]) -> FloatRoute {
+     }
+ }
+ 
++// Only the registered current user's single-instance pipe reaches this
++// request. Match the PID as well so another launch never inherits an exit.
++fn setup_request(args: &[String], pid: u32, now: u64) -> Option<bool> {
++    let arg = args.first()?.strip_prefix("--qingdrop-setup-exit=")?;
++    // Ignore delayed pipe messages after a user has moved on from setup.
++    let Some((process, sent)) = arg.split_once(':') else { return Some(false) };
++    Some(args.len() == 1 && process.parse::<u32>() == Ok(pid) &&
++        sent.parse::<u64>().is_ok_and(|stamp| now >= stamp && now - stamp <= 4))
++}
++
++fn setup_ui_idle(cx: &App) -> bool {
++    cx.windows().into_iter().filter_map(|h| h.downcast::<Ui>()).all(|h| {
++        h.read(cx).is_ok_and(|u| {
++            !u.prefs.busy && !u.desk.rename &&
++            (u.page != Page::Settings || !u.setup_has_draft(cx)) &&
++            u.nav.editor.as_ref().is_none_or(|ed| {
++                let editor = ed.read(cx);
++                !editor.prefs.busy && !editor.setup_has_draft(cx)
++            })
++        })
++    })
++}
++
++async fn can_exit_for_setup(cx: &mut AsyncApp, live: &live::Live) -> bool {
++    let (tx, mut rx) = tokio::sync::oneshot::channel();
++    live.send(Action::Request("qingdrop_setup_idle", serde_json::Value::Null, tx));
++    for _ in 0..40 {
++        match rx.try_recv() {
++            Ok(Ok(serde_json::Value::Bool(true))) =>
++                return cx.update(|cx| setup_ui_idle(cx)).unwrap_or(false),
++            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
++                cx.background_executor().timer(Duration::from_millis(50)).await;
++            }
++            _ => return false,
++        }
++    }
++    false
++}
++
+ async fn drive(
+     cx: &mut AsyncApp,
+     mut ui: Ui,
+@@ -420,6 +459,15 @@ async fn drive(
+  }
+  }
+  E::SecondInstanceArgs(args)=>{
++ let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
++ if let Some(matches_pid) = setup_request(&args, std::process::id(), now) {
++     if matches_pid && can_exit_for_setup(cx, &l).await {
++         host.stop();
++         let _ = cx.update(|cx| cx.quit());
++         return;
++     }
++     continue;
++ }
+  if let Some(uri)=args.iter().find(|a|a.starts_with("qingdrop:")){
+      match toast_action(uri,&settings) {
+          Some(ToastAction::Answer(token,accept,always))=>l.send(Action::Transfer("answer_toast",json!({"token":token,"accept":accept,"alwaysAccept":always}))),
+@@ -611,6 +659,17 @@ mod transfer_tests {
+     use super::{Settings, Snapshot, json, snapshot};
+     use nekodrop_win_shell::tray::{TrayReceiveState::*, tray_receive_status};
+     #[test]
++    fn setup_exit_is_scoped_to_a_single_matching_pid() {
++        let request = "--qingdrop-setup-exit=123:60".to_owned();
++        assert_eq!(super::setup_request(std::slice::from_ref(&request), 123, 65), Some(false));
++        assert_eq!(super::setup_request(std::slice::from_ref(&request), 123, 59), Some(false));
++        assert_eq!(super::setup_request(std::slice::from_ref(&request), 123, 60), Some(true));
++        assert_eq!(super::setup_request(std::slice::from_ref(&request), 456, 61), Some(false));
++        assert_eq!(super::setup_request(&[request, "file".into()], 123, 60), Some(false));
++        assert_eq!(super::setup_request(&["--send".into()], 123, 60), None);
++        assert_eq!(super::setup_request(&[], 123, 60), None);
++    }
++    #[test]
+     fn dropping_files_stays_in_the_picker_until_explicitly_opened() {
+         use super::{float_route, FloatRoute::*};
+         let files: Vec<_> = (0..20).map(|n| format!("file-{n}.txt")).collect();
+diff --git a/rust/crates/nekodrop-gpui/src/wireless.rs b/rust/crates/nekodrop-gpui/src/wireless.rs
+index 29dd3c18dce70fc2bb39854438300e17d8492be4..a90a7051cc3d0b38c589587faae2380ec9307eea 100644
+--- a/rust/crates/nekodrop-gpui/src/wireless.rs
++++ b/rust/crates/nekodrop-gpui/src/wireless.rs
+@@ -175,6 +175,156 @@ fn needs_service(wifi: &Value) -> bool {
+     wifi.is_null() || (wifi["lanOnly"] != true && wifi["radio"] == "service_stopped")
+ }
+ 
++// Read SCM status on a worker, independently of transient command errors.
++// An access error or an uninstaller holding a service open is never "absent".
++#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
++enum Probe {
++    #[default]
++    Waiting,
++    Missing,
++    OriginalMissing,
++    Stopped,
++    Running,
++    Pending,
++    Removing,
++    Unknown,
++}
++
++fn registered(key: &str) -> Option<bool> {
++    use windows_sys::Win32::{Foundation::ERROR_FILE_NOT_FOUND, System::Registry::*};
++    let name: Vec<u16> = key.encode_utf16().chain([0]).collect();
++    let mut handle = std::ptr::null_mut();
++    unsafe {
++        match RegOpenKeyExW(HKEY_LOCAL_MACHINE, name.as_ptr(), 0, KEY_READ | KEY_WOW64_64KEY, &mut handle) {
++            0 => { RegCloseKey(handle); Some(true) }
++            ERROR_FILE_NOT_FOUND => Some(false),
++            _ => None,
++        }
++    }
++}
++
++fn absent_service(service_key: Option<bool>, original: Option<bool>) -> Probe {
++    match (service_key, original) {
++        (Some(true), _) => Probe::Removing,
++        (Some(false), Some(true)) => Probe::OriginalMissing,
++        (Some(false), Some(false)) => Probe::Missing,
++        _ => Probe::Unknown,
++    }
++}
++
++fn probe_service() -> Probe {
++    use std::ptr::null;
++    use windows_sys::Win32::{
++        Foundation::{GetLastError, ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_MARKED_FOR_DELETE},
++        System::Services::*,
++    };
++    let name: Vec<u16> = "NekoDropService".encode_utf16().chain([0]).collect();
++    unsafe {
++        let scm = OpenSCManagerW(null(), null(), SC_MANAGER_CONNECT);
++        if scm.is_null() { return Probe::Unknown; }
++        let svc = OpenServiceW(scm, name.as_ptr(), SERVICE_QUERY_STATUS);
++        let error = GetLastError();
++        CloseServiceHandle(scm);
++        if svc.is_null() {
++            return match error {
++                ERROR_SERVICE_DOES_NOT_EXIST => absent_service(
++                    registered(r"SYSTEM\CurrentControlSet\Services\NekoDropService"),
++                    registered(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{6C1F2E7A-4B8E-4E57-9C61-5E2B1D0A9F31}_is1"),
++                ),
++                ERROR_SERVICE_MARKED_FOR_DELETE => Probe::Removing,
++                _ => Probe::Unknown,
++            };
++        }
++        let mut status: SERVICE_STATUS = std::mem::zeroed();
++        let queried = QueryServiceStatus(svc, &mut status);
++        CloseServiceHandle(svc);
++        if queried == 0 { return Probe::Unknown; }
++        match status.dwCurrentState {
++            SERVICE_RUNNING => Probe::Running,
++            SERVICE_STOPPED => Probe::Stopped,
++            _ => Probe::Pending,
++        }
++    }
++}
++
++impl Probe {
++    fn unavailable(self, wifi: &Value) -> bool {
++        match self {
++            Self::Waiting => wifi["radio"] == "service_stopped" || wifi["lanOnly"] == true,
++            Self::Running | Self::Unknown => needs_service(wifi) || wifi["lanOnly"] == true,
++            _ => true,
++        }
++    }
++
++    // Access can briefly fail at logon, or a just-removed service may
++    // still be registered. Only a stable, installed service ends discovery.
++    fn installed(self) -> bool {
++        matches!(self, Self::Running | Self::Stopped)
++    }
++
++    fn offer_install(self, wifi: &Value) -> bool {
++        // The coexistence installer can leave the LAN marker when the
++        // original app was installed without its service. The helper checks
++        // current adapter support before making any platform changes.
++        self == Self::Missing && (needs_service(wifi) || wifi["lanOnly"] == true)
++    }
++}
++
++// A manual repair also suppresses the startup prompt for this process.
++static INSTALL_OFFERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++impl Ui {
++    pub(super) fn service_offline(&self) -> bool {
++        self.wlan.probe.unavailable(&self.state.wifi)
++    }
++    // Only attach to the desktop window. A tray-only launch waits for the
++    // first user-visible panel. Never request UAC without explicit consent.
++    pub(super) fn monitor_service(&mut self, w: &mut Window, cx: &mut Context<Self>) {
++        if self.demo || self.live.is_none() { return; }
++        if std::mem::take(&mut self.wlan.open_repair) {
++            let weak = cx.weak_entity();
++            w.defer(cx, move |w, cx| {
++                let _ = weak.update(cx, |ui, cx| {
++                    ui.navigate(Some(navigation::WIFI), w, cx);
++                    if ui.wlan.probe == Probe::Missing && ui.wlan.repair == Repair::Idle {
++                        ui.restore_airdrop(cx);
++                    }
++                });
++            });
++        }
++        if self.wlan.monitoring { return; }
++        self.wlan.monitoring = true;
++        cx.spawn_in(w, async move |weak, cx| {
++            use std::{sync::atomic::Ordering, time::Duration};
++            let mut initial = true;
++            let mut delay = 900;
++            loop {
++                cx.background_executor().timer(Duration::from_millis(delay)).await;
++                let status = cx.background_executor().spawn(async { probe_service() }).await;
++                if weak.update_in(cx, |ui, w, cx| {
++                    if ui.wlan.observe(status, &ui.state.wifi) {
++                        ui.sync_service_card(cx);
++                    }
++                    if initial && ui.wlan.repair == Repair::Idle && status.offer_install(&ui.state.wifi)
++                        && !INSTALL_OFFERED.load(Ordering::Relaxed)
++                        && repair_paths().is_some() && !INSTALL_OFFERED.swap(true, Ordering::Relaxed)
++                    {
++                        confirm::open(cx, w, desk::tr(
++                            "未安装 AirDrop 服务。现在检查网卡并尝试安装？需要管理员授权，Wi-Fi 可能短暂断开。取消后仍可使用局域网传输，稍后可在「Wi-Fi」页安装。",
++                            "AirDrop service is missing. Install it now? Windows will ask for approval and Wi-Fi may disconnect briefly. Cancel to continue using LAN transfers and install later in Wi-Fi."),
++                            desk::tr("安装服务", "Install service"), |s, cx| {
++                                s.wlan.open_repair = true;
++                                cx.notify();
++                            });
++                    }
++                }).is_err() { break; }
++                initial &= !status.installed();
++                delay = if status == Probe::Running { 8000 } else { 3000 };
++            }
++        }).detach();
++    }
++}
++
+ #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+ enum Repair {
+     #[default]
+@@ -183,6 +333,11 @@ enum Repair {
+     Reconnecting,
+     Cancelled,
+     Shared,
++    OriginalMissing,
++    Removing,
++    Registration,
++    Absent,
++    Stopped,
+     NoAdapter,
+     Restart,
+     Disabled,
+@@ -190,6 +345,11 @@ enum Repair {
+     Pending,
+     Running,
+     Incomplete,
++    Inconsistent,
++    PreviousFiles,
++    ActiveOwner,
++    ChangeFailed,
++    InstallFailed,
+     Failed,
+ }
+ impl Repair {
+@@ -197,6 +357,15 @@ impl Repair {
+         match code {
+             Ok(Some(0)) => Self::Reconnecting,
+             Ok(Some(10)) => Self::Shared,
++            Ok(Some(21)) => Self::Inconsistent,
++            Ok(Some(22)) => Self::PreviousFiles,
++            Ok(Some(23)) => Self::ActiveOwner,
++            Ok(Some(24)) => Self::ChangeFailed,
++            Ok(Some(25)) => Self::InstallFailed,
++            Ok(Some(17)) => Self::OriginalMissing,
++            Ok(Some(18)) => Self::Removing,
++            Ok(Some(19)) => Self::Registration,
++            Ok(Some(20)) => Self::Incomplete,
+             Ok(Some(11)) => Self::NoAdapter,
+             Ok(Some(12 | 3010)) => Self::Restart,
+             Ok(Some(13)) => Self::Disabled,
+@@ -212,13 +381,23 @@ impl Repair {
+             Self::Busy => ("正在检查服务，请完成 Windows 授权。", "正在檢查服務，請完成 Windows 授權。", "Checking the service. Approve the Windows prompt to continue."),
+             Self::Reconnecting => ("服务已启动，正在等待连接。若一直无法连接，请检查版本兼容性。", "服務已啟動，正在等待連線。若一直無法連線，請檢查版本相容性。", "Service started. If it does not connect, check version compatibility."),
+             Self::Cancelled => ("已取消授权，未执行修复。", "已取消授權，未執行修復。", "Administrator approval cancelled. No repair was performed."),
+-            Self::Shared => ("检测到其他安装或无法确认服务归属。未覆盖共享服务，请使用原版安装器修复。", "偵測到其他安裝或無法確認服務歸屬。未覆寫共用服務，請使用原版安裝程式修復。", "Service ownership could not be verified. Use the original installer to repair the shared service."),
++            Self::Shared => ("无法核实旧服务的来源，已保留原配置。请检查 NekoDropService 的路径和服务名称。", "共用服務與安裝記錄不符，已停止修復。請檢查 NekoDropService 路徑。", "Service and installation paths disagree. Check NekoDropService in Windows Services."),
++            Self::OriginalMissing => ("Windows 仍显示已安装 NekoDrop，但未找到共享服务。请先完成原版卸载，或用原版安装包修复。", "原版仍在安裝清單中，請先完成解除安裝或用原版修復。", "NekoDrop is still registered. Finish its removal or repair the original installation."),
++            Self::Removing => ("服务正被移除或登记尚未清理。请重启 Windows，再打开轻传安装服务。", "服務尚未移除完成。請重新啟動 Windows 再安裝。", "Removal is incomplete. Restart Windows before installing the service."),
++            Self::Registration => ("轻传安装位置未通过校验。请重新运行轻传安装包修复。", "輕傳的安裝位置驗證失敗，請重新執行輕傳安裝程式。", "QingDrop’s installed location could not be verified. Run the QingDrop installer."),
++            Self::Absent => ("未安装 AirDrop 服务。安装后即可尝试连接 Apple 设备，局域网传输仍可使用。", "尚未安裝 AirDrop 服務，仍可使用區域網路傳輸。", "AirDrop service is missing. LAN transfers remain available."),
++            Self::Stopped => ("AirDrop 服务已安装但未运行。可尝试启动现有服务。", "AirDrop 服務已安裝但尚未啟動。", "AirDrop service is installed but stopped."),
+             Self::NoAdapter => ("未检测到支持 AirDrop 的网卡。仍可使用局域网传输。", "未偵測到支援 AirDrop 的網路卡。仍可使用區域網路傳輸。", "No compatible AirDrop adapter found. LAN transfers remain available."),
+             Self::Restart => ("请重新启动 Windows 后再试。", "請重新啟動 Windows 後再試。", "Restart Windows and try again."),
+             Self::Disabled => ("服务已被禁用。如需启用，请在 Windows 服务中检查 NekoDropService。", "服務已停用。如需啟用，請在 Windows 服務中檢查 NekoDropService。", "The service is disabled. Review NekoDropService in Windows Services."),
+             Self::Reopen => ("服务已就绪，请退出并重新打开轻传。", "服務已就緒，請結束並重新開啟輕傳。", "The service is ready. Quit and reopen QingDrop."),
+             Self::Pending => ("安装或服务切换正在进行，请稍后重试。", "正在安裝或切換服務，請稍後再試。", "Setup or service transition is in progress. Try again shortly."),
+             Self::Running => ("服务正在运行，但轻传暂未连接。请稍候，或检查共享服务版本是否兼容。", "服務正在執行，但輕傳尚未連線。請稍候，或檢查共用服務版本是否相容。", "The service is running but not connected. Wait briefly or check service compatibility."),
++            Self::Inconsistent => ("Windows 服务信息尚未同步。请稍候重试，仍有问题时重启电脑。", "Windows 服務資訊尚未同步，請稍後再試或重新啟動。", "Windows service records disagree. Retry shortly or restart the PC."),
++            Self::PreviousFiles => ("旧目录中仍有程序或卸载文件。请先完成旧版卸载，轻传会保留现有服务。", "舊目錄仍有程式或解除安裝檔，請先完成舊版移除。", "The previous app or its uninstaller still exists. Finish uninstalling it before retrying."),
++            Self::ActiveOwner => ("旧服务仍在运行。请在旧版完全退出后重启电脑，再点「修复服务」。", "舊服務仍在執行。請重新啟動電腦再嘗試修復。", "The previous service is still active. Restart Windows and retry."),
++            Self::ChangeFailed => ("Windows 未能更新旧服务路径。请重启电脑后重试。", "Windows 未能更新舊服務路徑。請重新啟動後重試。", "Windows could not update the retired service path. Restart and retry."),
++            Self::InstallFailed => (r"系统组件安装未完成。请检查网络连接，并查看 C:\ProgramData\QingDropDesktop\install.log。", "系統元件未安裝完成，請檢查網路及安裝記錄。", "Installation incomplete. Check network connectivity and the QingDropDesktop install log."),
+             Self::Incomplete => ("未找到完整的修复组件，请重新运行轻传安装程序。", "未找到完整的修復元件，請重新執行輕傳安裝程式。", "Repair components are unavailable. Run the QingDrop installer again."),
+             Self::Failed => ("服务未能恢复。请检查网络连接，或重新运行轻传安装程序。", "服務未能恢復。請檢查網路連線，或重新執行輕傳安裝程式。", "Could not restore the service. Check your Internet connection or run the QingDrop installer again."),
+         };
+@@ -291,6 +470,9 @@ pub struct Form {
+     category_busy: bool,
+     category_failed: bool,
+     repair: Repair,
++    probe: Probe,
++    monitoring: bool,
++    open_repair: bool,
+ }
+ pub fn example() -> Value {
+     json!({"radio":"on","mode":"concurrent","wifi":"connected","ssid":"Office-5G","networks":[
+@@ -365,6 +547,25 @@ fn join(name: &str, password: &str, auto: Option<bool>, hidden: bool) -> Value {
+     v
+ }
+ impl Form {
++    pub(super) fn for_pane(&self) -> Self {
++        // Reopening the editor must not reset known service status while
++        // waiting for the next independent SCM probe.
++        Self { probe: self.probe, repair: self.repair, ..Default::default() }
++    }
++    fn observe(&mut self, status: Probe, wifi: &Value) -> bool {
++        let changed = self.probe != status;
++        self.probe = status;
++        if matches!(self.repair, Repair::Idle | Repair::Busy | Repair::Reopen) {
++            return changed;
++        }
++        let recovered = !status.unavailable(wifi) && !needs_service(wifi);
++        let transient = matches!(self.repair, Repair::OriginalMissing | Repair::Removing | Repair::Pending);
++        if recovered || (changed && status != Probe::Unknown && (status == Probe::Running || transient)) {
++            self.repair = Repair::Idle;
++            return true;
++        }
++        changed
++    }
+     pub fn init(&mut self, cx: &mut App) {
+         self.fields = Some([
+             Edit::make(cx, String::new(), true),
+@@ -385,7 +586,7 @@ impl Form {
+         self.expanded = name;
+     }
+     pub fn refresh(&mut self, old: &live::Snapshot, new: &live::Snapshot, cx: &mut App) {
+-        if !needs_service(&new.wifi) && new.wifi["lanOnly"] != true && self.repair != Repair::Busy {
++        if !self.probe.unavailable(&new.wifi) && !needs_service(&new.wifi) && self.repair != Repair::Busy {
+             self.repair = Repair::Idle;
+         }
+         if old.wifi["wifiCategory"]["ticket"] != new.wifi["wifiCategory"]["ticket"] {
+@@ -422,35 +623,70 @@ impl Form {
+     }
+ }
+ impl Ui {
++    // The desktop owns the task. A Wi-Fi pane is discarded on navigation,
++    // so a completion must update whichever pane is mounted at that time.
++    fn sync_service_card(&self, cx: &mut Context<Self>) {
++        if self.nav.tab == Some(navigation::WIFI) && let Some(pane) = &self.nav.wireless {
++            pane.update(cx, |p, cx| {
++                p.wlan.probe = self.wlan.probe;
++                p.wlan.repair = self.wlan.repair;
++                cx.notify();
++            });
++        }
++        cx.notify();
++    }
++
+     fn restore_airdrop(&mut self, cx: &mut Context<Self>) {
+         if self.demo || self.live.is_none() || self.wlan.repair == Repair::Busy
+-            || !(needs_service(&self.state.wifi) || self.state.wifi["lanOnly"] == true) {
++            || !(needs_service(&self.state.wifi) || self.service_offline()) {
+             return;
+         }
++        INSTALL_OFFERED.store(true, std::sync::atomic::Ordering::Relaxed);
+         self.wlan.repair = Repair::Busy;
+-        cx.notify();
++        self.sync_service_card(cx);
+         cx.spawn(async move |weak, cx| {
+             let status = cx.background_executor().spawn(async { repair_service() }).await;
+             let _ = weak.update(cx, |ui, cx| {
+                 ui.wlan.repair = if ui.state.wifi["lanOnly"] == true {
+                     if status == Repair::Reconnecting { Repair::Reopen } else { status }
+-                } else if needs_service(&ui.state.wifi) { status } else { Repair::Idle };
+-                cx.notify();
++                } else if ui.service_offline() || needs_service(&ui.state.wifi) { status } else { Repair::Idle };
++                ui.sync_service_card(cx);
+             });
+         }).detach();
+     }
+ 
+     fn recovery_card(&self, lan: bool, cx: &mut Context<Self>) -> (Div, f32) {
+-        let state = self.wlan.repair;
++        let state = if self.wlan.repair != Repair::Idle {
++            self.wlan.repair
++        } else {
++            match self.wlan.probe {
++                Probe::Missing => Repair::Absent,
++                Probe::OriginalMissing => Repair::OriginalMissing,
++                Probe::Stopped => Repair::Stopped,
++                Probe::Removing => Repair::Removing,
++                Probe::Running if lan => Repair::Idle,
++                Probe::Running => Repair::Running,
++                Probe::Pending => Repair::Pending,
++                _ => Repair::Idle,
++            }
++        };
+         let (button_text, note) = match L::code() {
+-            "zh" => ("安装或启动服务", "需管理员授权，安装时 Wi-Fi 可能短暂断开。不会覆盖原版服务。"),
++            "zh" => ("安装或启动服务", "需要管理员授权。修复时 Wi-Fi 可能短暂断开，已安装的原版服务会保留。"),
+             "zh-Hant" => ("安裝或啟動服務", "需系統管理員授權，安裝時 Wi-Fi 可能短暫中斷。不會覆寫原版服務。"),
+             _ => ("Install or start service", "Requires administrator approval. Wi-Fi may disconnect briefly. The original service will not be replaced."),
+         };
++        let button_text = match state {
++            Repair::Stopped | Repair::ActiveOwner | Repair::PreviousFiles | Repair::ChangeFailed
++            | Repair::Shared | Repair::Inconsistent | Repair::InstallFailed => desk::tr("修复服务", "Repair service"),
++            Repair::Absent => desk::tr("安装服务", "Install service"),
++            _ => button_text,
++        };
+         let title = L::t(if lan { "lan.network" } else { "lan.noAir" });
+         let status = if lan && state == Repair::Idle { L::t("lan.hint") } else { state.message().to_owned() };
+-        let disabled = matches!(state, Repair::Busy | Repair::Reopen | Repair::Restart);
+-        let failed = matches!(state, Repair::Incomplete | Repair::Failed | Repair::Shared | Repair::Disabled);
++        let disabled = matches!(state, Repair::Busy | Repair::Reopen | Repair::Restart
++            | Repair::OriginalMissing | Repair::Removing | Repair::Disabled | Repair::Registration);
++        let failed = matches!(state, Repair::Incomplete | Repair::Failed | Repair::Shared | Repair::Disabled | Repair::Registration
++            | Repair::Inconsistent | Repair::PreviousFiles | Repair::ActiveOwner | Repair::ChangeFailed | Repair::InstallFailed);
+         let width = (pages::measure_text(cx, button_text, 13., FontWeight::MEDIUM) + 36.).clamp(128., 242.);
+         let x = PAD + 48.;
+         let lines = wrap(cx, &status, RIGHT - x - 20., 13.);
+@@ -469,7 +705,12 @@ impl Ui {
+         card = if disabled || self.demo || self.live.is_none() {
+             card.child(action.opacity(0.5))
+         } else {
+-            card.child(click(action, 9931, cx, |s, _, cx| s.restore_airdrop(cx)))
++            card.child(click(action, 9931, cx, |s, w, cx| match s.nav.parent.clone() {
++                Some(parent) => w.defer(cx, move |_, cx| {
++                    let _ = parent.update(cx, |ui, cx| ui.restore_airdrop(cx));
++                }),
++                None => s.restore_airdrop(cx),
++            }))
+         };
+         (card, height)
+     }
+@@ -545,7 +786,7 @@ impl Ui {
+         let viewport = (f32::from(w.viewport_size().height) - desk::BODY_INSET).max(1.);
+         let mut d = at(0., 0., PAGE_W, viewport);
+         let wifi = &self.state.wifi;
+-        if wifi["lanOnly"] == true || needs_service(wifi) {
++        if self.service_offline() || needs_service(wifi) {
+             let (card, height) = self.recovery_card(wifi["lanOnly"] == true, cx);
+             return self.wireless_scroll(root, d.child(card), height, viewport, cx);
+         }
+@@ -987,6 +1228,55 @@ fn localize_wifi_error(raw: &str) -> String {
+ mod tests {
+     use super::{example, join, json, title};
+ 
++    #[test]
++    fn service_state_does_not_depend_on_command_errors() {
++        use super::{Probe, absent_service};
++        let stopped = json!({"radio":"service_stopped"});
++        let lan = json!({"lanOnly":true});
++        assert!(Probe::Missing.offer_install(&stopped));
++        assert!(Probe::Missing.offer_install(&lan));
++        assert!(!Probe::Missing.offer_install(&example()));
++        assert!(!Probe::Running.unavailable(&example()));
++        assert!(!Probe::Running.unavailable(&json!({"radio":"off"})));
++        assert!(Probe::Stopped.unavailable(&example()));
++        for p in [Probe::Stopped, Probe::Unknown, Probe::Pending, Probe::Removing, Probe::OriginalMissing] {
++            assert!(!p.offer_install(&stopped));
++            assert!(p.unavailable(&stopped));
++        }
++        assert_eq!(absent_service(Some(false),Some(false)),Probe::Missing);
++        assert_eq!(absent_service(Some(true),Some(false)),Probe::Removing);
++        assert_eq!(absent_service(Some(false),Some(true)),Probe::OriginalMissing);
++        assert_eq!(absent_service(None,Some(false)),Probe::Unknown);
++        let root = super::Form { probe: Probe::Missing, monitoring: true, ..Default::default() };
++        let pane = root.for_pane();
++        assert_eq!(pane.probe, Probe::Missing);
++        assert!(!pane.monitoring);
++    }
++
++    #[test]
++    fn delayed_absence_and_repair_survive_navigation() {
++        use super::{Form, Probe, Repair};
++        let offline = json!({"radio":"service_stopped"});
++        let mut initial = true;
++        let mut root = Form::default();
++        for status in [Probe::Unknown, Probe::Removing, Probe::OriginalMissing, Probe::Missing] {
++            root.observe(status, &offline);
++            assert_eq!(initial && status.offer_install(&offline), status == Probe::Missing);
++            initial &= !status.installed();
++        }
++        root.repair = Repair::Busy;
++        for status in [Probe::Missing, Probe::Pending, Probe::Running] {
++            root.observe(status, &offline);
++            let pane = root.for_pane();
++            assert_eq!(pane.repair, Repair::Busy);
++            assert_eq!(pane.probe, status);
++        }
++        root.repair = Repair::Reconnecting;
++        root.observe(Probe::Running, &example());
++        assert_eq!(root.for_pane().repair, Repair::Idle);
++        assert!(Probe::Running.installed() && Probe::Stopped.installed());
++    }
++
+     #[test]
+     fn service_repair_only_for_offline_snapshots() {
+         use super::{needs_service, Repair};
+@@ -999,6 +1289,13 @@ mod tests {
+             (0, Repair::Reconnecting), (10, Repair::Shared), (11, Repair::NoAdapter),
+             (12, Repair::Restart), (13, Repair::Disabled), (15, Repair::Pending),
+             (16, Repair::Running), (3010, Repair::Restart), (1, Repair::Failed),
++            (17, Repair::OriginalMissing), (18, Repair::Removing),
++            (19, Repair::Registration), (20, Repair::Incomplete),
++            (21, Repair::Inconsistent),
++            (22, Repair::PreviousFiles),
++            (23, Repair::ActiveOwner),
++            (24, Repair::ChangeFailed),
++            (25, Repair::InstallFailed),
+         ] {
+             assert_eq!(Repair::result(Ok(Some(code))), status);
+         }

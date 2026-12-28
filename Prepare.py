@@ -244,7 +244,38 @@ def integrate():
     touched=re.findall(br'^diff --git a/(\S+) b/\1$',fixes_patch,flags=re.M)
     require(len(touched)==len(fixes) and {n.decode('ascii') for n in touched}==fixes, 'Unexpected recovery targets')
     apply_ui(fixes_patch)
-    return set(choices)|UI|additional|fixes
+    # Trials 6–8. Keep common repairs, setup handoff and firmware staging
+    # together. Only select alternate hunks where GPUI or its upstream UI differs.
+    review={
+        'installer/install.ps1',
+        'rust/crates/nekodrop-gpui/src/client.rs',
+        'rust/crates/nekodrop-gpui/src/desk.rs',
+        'rust/crates/nekodrop-gpui/src/general.rs',
+        'rust/crates/nekodrop-gpui/src/hardware.rs',
+        'rust/crates/nekodrop-gpui/src/identity.rs',
+        'rust/crates/nekodrop-gpui/src/live.rs',
+        'rust/crates/nekodrop-gpui/src/main.rs',
+        'rust/crates/nekodrop-gpui/src/module_fields.rs',
+        'rust/crates/nekodrop-gpui/src/navigation.rs',
+        'rust/crates/nekodrop-gpui/src/network.rs',
+        'rust/crates/nekodrop-gpui/src/pages.rs',
+        'rust/crates/nekodrop-gpui/src/preferences.rs',
+        'rust/crates/nekodrop-gpui/src/shell.rs',
+        'rust/crates/nekodrop-gpui/src/shop.rs',
+        'rust/crates/nekodrop-gpui/src/wireless.rs',
+        'scripts/build-installer.ps1',
+    }
+    layers=('review-common.patch','review-gpui3.patch' if gpui3 else 'review-gpui2.patch')
+    review_patch=b''.join((ROOT/p).read_bytes().replace(b'\r\n',b'\n') for p in layers)
+    touched=re.findall(br'^diff --git a/(\S+) b/\1$',review_patch,flags=re.M)
+    require(len(touched)==len(review) and {n.decode('ascii') for n in touched}==review, 'Unexpected review targets')
+    apply_ui(review_patch)
+    # QingDrop: device labels, plugin actions, independent author notes.
+    handoff = (ROOT/'review9.patch').read_bytes().replace(b'\r\n',b'\n')
+    files = [b'rust/crates/nekodrop-core/src/updater.rs', b'rust/crates/nekodrop-gpui/src/about.rs', b'rust/crates/nekodrop-gpui/src/identity.rs', b'rust/crates/nekodrop-gpui/src/live.rs', b'rust/crates/nekodrop-gpui/src/live/upstream.rs', b'rust/crates/nekodrop-gpui/src/nearby.rs', b'rust/crates/nekodrop-gpui/src/preferences.rs', b'rust/crates/nekodrop-gpui/src/radar.rs', b'rust/crates/nekodrop-gpui/src/shop.rs']
+    require(re.findall(br'^diff --git a/(\S+) b/\1$',handoff,flags=re.M)==files,'Review desktop update targets')
+    apply_ui(handoff)
+    return set(choices)|UI|additional|fixes|review|{f.decode() for f in files}
 
 def snapshot():
     with zipfile.ZipFile('source.zip','w',zipfile.ZIP_DEFLATED) as z:
