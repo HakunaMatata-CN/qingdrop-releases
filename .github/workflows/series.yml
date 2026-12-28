@@ -1,4 +1,4 @@
-name: Check upcoming UI changes and build encrypted stable trials
+name: Check compatibility and build a Windows release
 on:
   workflow_call:
     inputs:
@@ -11,9 +11,13 @@ on:
       preview:
         required: true
         type: boolean
-      test_only:
-        required: true
-        type: boolean
+    outputs:
+      artifact_id:
+        description: Verified installer and accompanying source archive
+        value: ${{ jobs.package.outputs.artifact_id }}
+      artifact_digest:
+        description: SHA-256 of the Actions archive
+        value: ${{ jobs.package.outputs.artifact_digest }}
 permissions:
   contents: read
 env:
@@ -23,13 +27,12 @@ env:
   PYTHONUTF8: '1'
   UPSTREAM_SHA: ${{ inputs.sha }}
   VERSION: ${{ inputs.version }}
-  # A preview may later be promoted without a new commit. Keep its
-  # compatibility check separate from building the stable installer.
-  SCOPE: qd-v2-${{ github.sha }}-${{ inputs.sha }}-${{ inputs.version }}-${{ inputs.preview }}-
+  # A preview can be promoted on the same commit. Its verdict is separate.
+  SCOPE: qd-v3-${{ github.sha }}-${{ inputs.sha }}-${{ inputs.version }}-${{ inputs.preview }}-
 
 jobs:
   probe:
-    if: github.ref == 'refs/heads/main' && inputs.test_only
+    if: github.ref == 'refs/heads/main' && github.repository == 'HakunaMatata-CN/qingdrop-releases'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     outputs:
@@ -38,23 +41,23 @@ jobs:
     steps:
       - name: Look for a completed check of this exact pair of commits
         if: github.event_name != 'workflow_dispatch' && github.run_attempt == '1'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .qd-verdict
           key: ${{ env.SCOPE }}${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: ${{ env.SCOPE }}
       - id: prior
         run: |
-          if [[ -f .qd-verdict ]] && grep -qxE 'compatible|conflict|built|failed' .qd-verdict; then
+          if [[ -f .qd-verdict ]] && grep -qxE 'compatible|conflict|failed' .qd-verdict; then
             echo "Already checked $VERSION $UPSTREAM_SHA: $(cat .qd-verdict)" >> "$GITHUB_STEP_SUMMARY"
             echo "done=true" >> "$GITHUB_OUTPUT"
           fi
       - if: steps.prior.outputs.done != 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - if: steps.prior.outputs.done != 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: zheznanohana/nekodrop
           ref: ${{ inputs.sha }}
@@ -100,10 +103,10 @@ jobs:
     timeout-minutes: 90
     steps:
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: zheznanohana/nekodrop
           ref: ${{ inputs.sha }}
@@ -130,7 +133,7 @@ jobs:
       - if: inputs.version != 'main'
         run: ./TestUnlock.ps1
       - if: inputs.version != 'main'
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
@@ -148,19 +151,22 @@ jobs:
         working-directory: U/rust
         run: cargo test --locked -p nekodrop-gpui -p nekodrop-win-shell --no-fail-fast
 
-  # Keep all executables on a single runner. Never exchange the client,
-  # helpers or drivers through public Actions artifacts or older runs.
+  # No intermediate binaries or prior artifacts. Only the four final files
+  # leave this read-only runner after every check and client self-test passes.
   package:
     needs: verify
-    if: ${{ success() && inputs.test_only && !inputs.preview && inputs.version != 'main' }}
+    if: success() && inputs.version != 'main'
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
     runs-on: windows-2022
     timeout-minutes: 180
     steps:
       - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: zheznanohana/nekodrop
           ref: ${{ inputs.sha }}
@@ -237,15 +243,17 @@ jobs:
             Copy-Item -LiteralPath "rust/target/release/nekodrop-$part.exe" -Destination build/ci-client/
           }
       - run: ./Build.ps1
-      - run: ./Seal.ps1
-      - uses: actions/upload-artifact@v4
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: QingDrop-stable-${{ inputs.version }}-locked-${{ github.run_attempt }}
+          name: qingdrop-${{ inputs.preview && 'preview' || 'stable' }}-${{ inputs.version }}-${{ github.run_attempt }}
           path: |
-            sealed/QingDrop_Windows_${{ inputs.version }}.zip.cms
-            sealed/QingDrop_Windows_${{ inputs.version }}.zip.sha256
+            out/QingDrop_Windows_${{ inputs.version }}.exe
+            out/QingDrop_Windows_${{ inputs.version }}.exe.sha256
+            source.zip
+            resolved.json
           compression-level: 0
-          retention-days: 30
+          retention-days: 3
           if-no-files-found: error
 
   # Save a small, non-executable verdict even when tests failed. This also
@@ -257,7 +265,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - env:
+      - id: verdict
+        env:
           RESULT: ${{ needs.probe.outputs.verdict }}
           TESTS: ${{ needs.verify.result }}
           PACKAGE: ${{ needs.package.result }}
@@ -276,7 +285,7 @@ jobs:
             conflict) state=conflict ;;
             ui|build)
               if [[ "$TESTS" == success ]]; then
-                if [[ "$VERSION" == main || "$PREVIEW" == true ]]; then
+                if [[ "$VERSION" == main ]]; then
                   if [[ "$PACKAGE" == skipped ]]; then state=compatible; fi
                 elif [[ "$PACKAGE" == success ]]; then
                   state=built
@@ -285,6 +294,11 @@ jobs:
             *) exit 1 ;;
           esac
           echo "$state" > .qd-verdict
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          if [[ "$state" == conflict ]]; then
+            fingerprint=$(printf '%s' "$REASON" | sed -E 's/:[0-9]+//g; s/[a-f0-9]{40}/commit/g' | sha256sum | cut -c1-64)
+            echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+          fi
           echo "CHANNEL=$channel" >> "$GITHUB_ENV"
           {
             echo "### 轻传 · $channel"
@@ -295,19 +309,41 @@ jobs:
                 echo "界面或适配补丁有冲突，需要人工核对。"
                 printf '\n    %s\n' "$REASON" ;;
               failed) echo "检查或构建未通过，请查看本次运行的首个失败步骤。" ;;
-              built) echo "稳定版测试包已加密，未公开发布。" ;;
+              built) echo "已通过验证。仅由独立的 Ubuntu 任务核对并发布。" ;;
             esac
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/cache/save@v4
+      # Never cache the build as published. Resolve checks GitHub releases.
+      # If publication was interrupted, revalidate on the next pass.
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: steps.verdict.outputs.state != 'built'
         with:
           path: .qd-verdict
           key: ${{ env.SCOPE }}${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Flag the first conflict for this revision
+      # A new upstream commit is always probed, but an unchanged conflict
+      # should not produce another failure e-mail for every new commit.
+      - id: seen
+        if: steps.verdict.outputs.state == 'conflict'
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .qd-verdict
+          key: qd-conflict-v3-${{ github.sha }}-${{ steps.verdict.outputs.fingerprint }}
+          lookup-only: true
+      - if: steps.verdict.outputs.state == 'conflict' && steps.seen.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .qd-verdict
+          key: qd-conflict-v3-${{ github.sha }}-${{ steps.verdict.outputs.fingerprint }}
+      - name: Flag a new conflict or failed build
         env:
           REASON: ${{ needs.probe.outputs.reason }}
+          SEEN: ${{ steps.seen.outputs.cache-hit }}
         run: |
           case "$(cat .qd-verdict)" in
             conflict)
+              if [[ "$SEEN" == true && "$GITHUB_EVENT_NAME" != workflow_dispatch && "$GITHUB_RUN_ATTEMPT" == 1 ]]; then
+                echo "已报告过相同冲突，保留旧版。" >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+              fi
               reason="${REASON//%/%25}"
               echo "::error title=轻传界面兼容冲突 · $CHANNEL::上游 ${UPSTREAM_SHA:0:10} — $reason"
               exit 1 ;;
