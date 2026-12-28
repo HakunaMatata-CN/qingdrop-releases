@@ -2,7 +2,7 @@
 # Run with pwsh ./DesktopCheck.ps1 after Prepare.py Test. Only the isolated
 # fixture and its matching uninstaller run. All mock payloads are inert.
 [CmdletBinding()]
-param()
+param([switch]$CompileOnly)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell 7 on Windows.' }
@@ -224,6 +224,7 @@ try {
     & $compiler /Q "/DFixture=$id" "/DFixtureRoot=$sandbox" "/O$sandbox" /Ffixture $source
     if ($LASTEXITCODE -ne 0) { throw 'Fixture failed to compile' }
     Assert-File $fixture
+    if ($CompileOnly) { Write-Host "PASS early production and fixture Inno compilation"; return }
     New-Item -Path $mock | Out-Null
     $mockCreated = $true
 

@@ -328,6 +328,12 @@ def main(task,version,sha):
     print(record)
     if task!='Test':
         snapshot()
+        # On the Windows trial runner fail fast on either Inno code path
+        # before spending time compiling the client. Full checks still run later.
+        if (os.name=='nt' and os.environ.get('GITHUB_ACTIONS')=='true'
+                and os.environ.get('GITHUB_REF_NAME')=='feiye-win-374'
+                and (Path(os.environ.get('ProgramFiles(x86)',''))/'Inno Setup 6'/'ISCC.exe').is_file()):
+            subprocess.run(['pwsh.exe','-NoProfile','-File',str(ROOT/'DesktopCheck.ps1'),'-CompileOnly'], check=True)
 
 if __name__=='__main__':
     main(*sys.argv[1:])
