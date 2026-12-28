@@ -259,7 +259,7 @@ end;
 
 #ifdef Fixture
 { Limit layout snapshots to this mock wizard's client area on the CI machine. }
-function PrintWizard(Owner: HWND; DC: HDC; Options: Cardinal): Integer;
+function PrintWizard(Owner: HWND; DC: Integer; Options: Cardinal): Integer;
   external 'PrintWindow@user32.dll stdcall';
 
 procedure SaveLayout(const Tag: String);
