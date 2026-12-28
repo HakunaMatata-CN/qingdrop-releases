@@ -93,6 +93,7 @@ try {
 
     if ($ci) {
         $env:CARGO_PROFILE_RELEASE_LTO = 'false'
+        if ($env:RUNNER_TEMP) { $env:QINGDROP_FLOAT_PREVIEW = Join-Path $env:RUNNER_TEMP 'qd-float' }
         & cargo.exe test --release --locked --manifest-path rust/Cargo.toml -p nekodrop-gpui -p nekodrop-win-shell menu_tests
         Assert-BuildExit 'Native menu tests'
         foreach ($part in 'gpui','mcp','engine','plugin-host','huaweishare','flclash-shim') {

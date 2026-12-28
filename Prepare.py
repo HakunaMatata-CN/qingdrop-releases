@@ -208,6 +208,32 @@ def integrate():
         'rust/crates/nekodrop-gpui/src/targets.rs',
         'rust/crates/nekodrop-gpui/src/wordmark.rs'
     })
+    # Additional Feiye presentation changes only. Any drift aborts the build.
+    subprocess.run(['git','-C',str(UP),'apply','--index','--whitespace=error-all','-'],
+                   input=(ROOT/'trial4.patch').read_bytes().replace(b'\r\n',b'\n'),check=True)
+    design.update({
+        'rust/crates/nekodrop-gpui/src/cast_send.rs',
+        'rust/crates/nekodrop-gpui/src/desk.rs',
+        'rust/crates/nekodrop-gpui/src/device_android.png',
+        'rust/crates/nekodrop-gpui/src/device_harmony.png',
+        'rust/crates/nekodrop-gpui/src/device_laptop.png',
+        'rust/crates/nekodrop-gpui/src/device_monitor.png',
+        'rust/crates/nekodrop-gpui/src/device_neutral.png',
+        'rust/crates/nekodrop-gpui/src/device_peer.png',
+        'rust/crates/nekodrop-gpui/src/device_tablet.png',
+        'rust/crates/nekodrop-gpui/src/device_tv.png',
+        'rust/crates/nekodrop-gpui/src/device_xiaomi.png',
+        'rust/crates/nekodrop-gpui/src/hardware.rs',
+        'rust/crates/nekodrop-gpui/src/identity.rs',
+        'rust/crates/nekodrop-gpui/src/main.rs',
+        'rust/crates/nekodrop-gpui/src/module_fields.rs',
+        'rust/crates/nekodrop-gpui/src/nearby.rs',
+        'rust/crates/nekodrop-gpui/src/network.rs',
+        'rust/crates/nekodrop-gpui/src/pages.rs',
+        'rust/crates/nekodrop-gpui/src/preferences.rs',
+        'rust/crates/nekodrop-gpui/src/radar.rs',
+        'rust/crates/nekodrop-win-shell/src/host.rs'
+    })
     return set(choices)|UI|design
 
 def snapshot():

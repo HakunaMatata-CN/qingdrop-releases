@@ -28,7 +28,14 @@ $inputs = @($exe,"$exe.sha256",'测试说明.txt','source.zip','LICENSE','GPUI.m
 if ($env:GITHUB_ACTIONS -eq 'true' -and !(Test-Path -LiteralPath './previews')) {
     & ./Capture.ps1
     if (Test-Path -LiteralPath './previews') {
-        foreach ($view in 'send','receive','history','settings','about','near','empty','queue','wifi','active','store','dark','plugins','mcp','receive-dark','settings-dark','notes','targets','radar-long','saved','network','apple','sharing','hardware','notice','notice-light','modes-dark','modes-demand') {
+        $floatDir = Join-Path $env:RUNNER_TEMP 'qd-float'
+        if (Test-Path -LiteralPath $floatDir) {
+            foreach ($file in 'float-direct.png','float-search.png','float-multi.png','float-staged.png') {
+                $path = Join-Path $floatDir $file
+                if (Test-Path -LiteralPath $path -PathType Leaf) { $inputs += $path }
+            }
+        }
+        foreach ($view in 'send','devices-mixed','devices-other','devices-more','saved-toast','radar-start','radar-end','receive','history','settings','about','near','empty','queue','wifi','active','store','dark','plugins','mcp','receive-dark','settings-dark','notes','targets','radar-long','saved','network','apple','sharing','hardware','notice','notice-light','modes-dark','modes-demand') {
             $picture = "./previews/$view.png"
             if (Test-Path -LiteralPath $picture -PathType Leaf) { $inputs += $picture }
         }
