@@ -12,12 +12,11 @@ VERSION = re.compile(rf'{PRODUCT.pattern}(?:\.[1-9][0-9]{{0,4}})?')
 # cannot pick an older release. Always select the newest eligible Windows
 # release in each channel first. A new upstream release starts at revision 0.
 MAINTENANCE = {
-    '3.7.4': (3, '1568720919816cc937c892ef412ea119bde37ee6'),
+    '3.7.4': (4, '1568720919816cc937c892ef412ea119bde37ee6'),
 }
 UI_NOTES = (
-    '托盘右键菜单改为 12 号字，统一图标和行高，修复深色模式下的白条和高亮截断。',
-    '拖拽小窗取消置顶按钮，有暂存文件或正在发送时自动保持显示。',
-    '设备在上，暂存文件在下。再次拖入可追加文件，收起小窗后保留暂存内容。',
+    '托盘菜单的“联网方式”优先向右展开，只有右侧空间不足时才向左展开。',
+    '箭头始终朝右。使用键盘时，按右方向键进入子菜单，按左方向键返回。',
 )
 
 def product(version):

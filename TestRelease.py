@@ -42,7 +42,7 @@ class Selection(unittest.TestCase):
 
     def test_maintenance_stays_in_its_channel(self):
         base = [release('3.7.4'), release('3.8.4', True)]
-        local = [release('3.7.4.1'), release('3.7.4.2'), release('3.8.4', True)]
+        local = [release('3.7.4.1'), release('3.7.4.2'), release('3.7.4.3'), release('3.8.4', True)]
         self.assertEqual(self.pick(base,local), ['v3.7.4'])
         local.append(release(R.distribution('3.7.4')))
         self.assertEqual(self.pick(base,local), [])

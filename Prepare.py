@@ -297,9 +297,8 @@ def integrate(revision=0):
     extras = [updater,gp+'about.rs']
     patch = checked('revision.patch',extras)
     zh = '轻传维护更新\n' + '\n'.join('- ' + s for s in UI_NOTES)
-    en = ('QingDrop maintenance\n- Redrew tray menus with 12 DIP labels, fine separators and full-row highlights.\n'
-          '- Removed the pin button. Staging files or sending keeps the drop window open.\n'
-          '- Added files stay below the devices. Closing the drop window keeps the staged files.')
+    en = ('QingDrop maintenance\n- Open the network submenu to the right unless it would overflow.\n'
+          '- Keep the arrow pointing right. Press Right to enter the submenu and Left to return.')
     for key, value in [(b'@REVISION@', floor), (b'@REVISION_ZH@',zh), (b'@REVISION_EN@',en)]:
         require(patch.count(key) == 1, 'Review revision marker')
         if isinstance(value, str):
