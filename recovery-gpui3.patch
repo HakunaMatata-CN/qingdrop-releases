@@ -1,8 +1,8 @@
 diff --git a/rust/crates/nekodrop-gpui/src/client.rs b/rust/crates/nekodrop-gpui/src/client.rs
-index 85de5668727607a589f48e4b3ac73fa2c010276b..e47a3aba1a05a5ccc47c2a28a2040a34a762a25c 100644
+index 85de5668727607a589f48e4b3ac73fa2c010276b..270dfaad1606de907581106fcf349f72c182d24f 100644
 --- a/rust/crates/nekodrop-gpui/src/client.rs
 +++ b/rust/crates/nekodrop-gpui/src/client.rs
-@@ -347,21 +347,42 @@ impl Ui {
+@@ -347,21 +347,43 @@ impl Ui {
          if message.is_empty() {
              return root;
          }
@@ -10,8 +10,8 @@ index 85de5668727607a589f48e4b3ac73fa2c010276b..e47a3aba1a05a5ccc47c2a28a2040a34
 -            (height - 41. - 36.).max(6.)
 +        // The Wi-Fi pane owns service recovery. Other views use a small
 +        // shortcut instead of painting a second alert across the title bar.
-+        let service = message == &L::t("status.noService") || message == &L::t("lan.noAir");
-+        if service && (self.page == Wifi || self.nav.tab == Some(navigation::WIFI)) {
++        let service = self.service_shortcut();
++        if !service && (message == &L::t("status.noService") || message == &L::t("lan.noAir")) {
 +            return root;
 +        }
 +        let rail = if width >= 942. { 212. } else if width >= 917. { 181. } else { 64. };
@@ -49,7 +49,8 @@ index 85de5668727607a589f48e4b3ac73fa2c010276b..e47a3aba1a05a5ccc47c2a28a2040a34
 +        let close = div().relative().size(px(30.)).mr(px(5.)).flex_shrink_0()
 +            .rounded(px(7.)).hover(|st|st.bg(rgb(TINT)))
 +            .child(desk::glyph("close",8.,8.,14.,SUB));
-+        root.child(div().absolute().left(px(left)).bottom(px(74_f32.min(height / 4.)))
++        let offset = if service { 14. } else if self.nav.tab.is_some() { 82. } else { 128. };
++        root.child(div().absolute().left(px(left)).bottom(px(f32::min(offset, height / 4.)))
 +            .w(px(panel)).rounded(px(11.)).bg(background).border_1().border_color(edge)
 +            .flex().items_center().shadow_sm().occlude()
 +            .child(desk::glyph("about",11.,12.,16.,INK))
