@@ -5,10 +5,8 @@ $release = Get-Content ./resolved.json -Raw | ConvertFrom-Json
 if ($release.variant -ne 'Build') { throw 'Unknown installer' }
 $stem = 'QingDrop_Windows_' + $release.version
 $guide = @"
-等文件传完后，从系统托盘退出当前程序，双击 $stem.exe 安装。首次安装可选择目录，更新时沿用已安装位置。
-轻传与 NekoDrop 可以按任意顺序安装，版本无需相同。切换前请从托盘退出当前应用。
-两边各自保留设置、历史和更新。AirDrop 使用同一套系统服务和驱动。
-如卸载原版后 AirDrop 不可用，请打开「Wi-Fi」，点击「安装或启动服务」，然后确认 Windows 管理员授权。
+双击 $stem.exe 安装。安装前请先保存设置，并确认所有文件均已传输完成。
+服务缺失时，打开轻传按提示选择「安装服务」，或稍后从「Wi-Fi」页进入。
 "@
 $exe = "out/$stem.exe"
 $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -26,6 +24,10 @@ $guide
 $zip = "$stem.zip"
 $inputs = @($exe,"$exe.sha256",'测试说明.txt','source.zip','LICENSE','GPUI.md','resolved.json')
 if ($env:GITHUB_ACTIONS -eq 'true' -and !(Test-Path -LiteralPath './previews')) {
+    foreach ($view in 'folder','tasks','ready','finished') {
+        $snap = Join-Path $env:RUNNER_TEMP "wizard-$view.bmp"
+        if (Test-Path -LiteralPath $snap -PathType Leaf) { $inputs += $snap }
+    }
     & ./Capture.ps1
     if (Test-Path -LiteralPath './previews') {
         $floatDir = Join-Path $env:RUNNER_TEMP 'qd-float'

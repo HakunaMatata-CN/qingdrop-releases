@@ -22,6 +22,10 @@ foreach ($script in 'install.ps1','uninstall.ps1','restore.ps1','report.ps1') {
 & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PSScriptRoot\RepairService.ps1" -SelfTest
 if ($LASTEXITCODE) { throw 'RepairService self-test failed' }
 $scriptText = [IO.File]::ReadAllText($source)
+& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PSScriptRoot\CloseClient.ps1" -Mode SelfTest
+if ($LASTEXITCODE) { throw 'CloseClient identity test failed' }
+if ($scriptText -match '(?im)^AppMutex=' -or !$scriptText.Contains('Result := RequestClientExit;') -or
+    !$scriptText.Contains('if TransferClientPresent then begin')) { throw 'Missing cooperative setup or uninstall guard' }
 $stage = Join-Path $PSScriptRoot 'U\build\stage'
 $id = [guid]::NewGuid().ToString('N')
 $sandbox = Join-Path ([IO.Path]::GetTempPath()) "QingDropTest-$id"
@@ -119,7 +123,7 @@ function Invoke-WizardFixture {
     # Let the fixture operate the visible wizard, without /TASKS or silent mode.
     Assert-File $fixture
     $log = Join-Path $sandbox 'wizard.log'
-    $arguments = @('/QINGTEST=yes','/SP-','/NORESTART',('/LOG="{0}"' -f $log))
+    $arguments = @('/QINGTEST=yes','/LANG=zh','/SP-','/NORESTART',('/LOG="{0}"' -f $log))
     $process = Start-Process -FilePath $fixture -ArgumentList $arguments -PassThru
     try {
         if (!$process.WaitForExit(90000)) {
@@ -130,6 +134,14 @@ function Invoke-WizardFixture {
         }
         if ($process.ExitCode -ne 0) { throw "Fixture wizard returned $($process.ExitCode)" }
         Assert-File $log
+        if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_TEMP) {
+            foreach ($view in 'folder','tasks','ready','finished') {
+                $snap = Join-Path $sandbox "wizard-$view.bmp"
+                if (Test-Path -LiteralPath $snap -PathType Leaf) {
+                    Copy-Item -LiteralPath $snap -Destination "$env:RUNNER_TEMP/wizard-$view.bmp" -Force
+                }
+            }
+        }
         $text = [IO.File]::ReadAllText($log)
         foreach ($marker in 'QingDrop directory page OK','QingDrop native tasks OK','QingDrop native finish OK') {
             if (!$text.Contains($marker)) { throw "Missing wizard check: $marker" }

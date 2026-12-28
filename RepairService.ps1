@@ -19,8 +19,12 @@ function Get-Action([bool]$Official, [string]$Origin, [string]$Target,
                     [bool]$Reg, [string]$Image, [bool]$Scm, [string]$Command,
                     [string]$State, [string]$Mode) {
     if (!(Test-LocalDirectory $Target)) { return 'Block' }
-    if (!$Official -and !$Reg -and !$Scm) { return 'Install' }
-    if (!$Reg -or !$Scm -or $Command -ine $Image) { return 'Block' }
+    if (!$Reg -and !$Scm) {
+        if ($Official) { return 'OriginalMissing' }
+        return 'Install'
+    }
+    if ($Reg -ne $Scm) { return 'Removing' }
+    if ($Command -ine $Image) { return 'Block' }
     if ($Official) {
         $Origin = $Origin.TrimEnd('\')
         if (!(Test-LocalDirectory $Origin) -or $Origin -ieq $Target) { return 'Block' }
@@ -41,13 +45,13 @@ if ($SelfTest) {
     $ours = '"{0}\nekodrop-engine.exe" service' -f $here
     $other = '"{0}\nekodrop-engine.exe" service' -f $there
     if ((Get-Action $false '' $here $false '' $false '' '' '') -ne 'Install' -or
-        (Get-Action $true $there $here $false '' $false '' '' '') -ne 'Block' -or
+        (Get-Action $true $there $here $false '' $false '' '' '') -ne 'OriginalMissing' -or
         (Get-Action $true $there $here $true $other $true $other 'Stopped' 'Auto') -ne 'Start' -or
         (Get-Action $true $there $here $true $ours $true $ours 'Stopped' 'Auto') -ne 'Block' -or
         (Get-Action $false '' $here $true $other $true $other 'Stopped' 'Auto') -ne 'Block' -or
         (Get-Action $false '' $here $true $ours $true $other 'Stopped' 'Auto') -ne 'Block' -or
-        (Get-Action $false '' $here $true $ours $false '' '' '') -ne 'Block' -or
-        (Get-Action $false '' $here $false '' $true $ours 'Stopped' 'Auto') -ne 'Block' -or
+        (Get-Action $false '' $here $true $ours $false '' '' '') -ne 'Removing' -or
+        (Get-Action $false '' $here $false '' $true $ours 'Stopped' 'Auto') -ne 'Removing' -or
         (Get-Action $false '' $here $true $ours $true $ours 'Stopped' 'Disabled') -ne 'Disabled' -or
         (Get-Action $false '' $here $true $ours $true $ours 'Stopped' 'Manual') -ne 'Start' -or
         (Get-Action $false '' $here $true $ours $true $ours 'Running' 'Auto') -ne 'Running' -or
@@ -79,6 +83,7 @@ function Get-CurrentAction {
         $service = $machine.OpenSubKey($serviceKey)
         $origin = if ($officialKey) { $officialKey.GetValue('InstallLocation', '', $raw) } else { '' }
         $image = if ($service) { $service.GetValue('ImagePath', '', $raw) } else { '' }
+        if ($service -and $service.GetValue('DeleteFlag', 0) -eq 1) { return 'Removing' }
         $scm = Get-CimInstance -ClassName Win32_Service -Filter "Name='NekoDropService'" -ErrorAction Stop
         if (!$scm) {
             return Get-Action ($null -ne $officialKey) $origin $target ($null -ne $service) $image $false '' '' ''
@@ -112,19 +117,27 @@ function Assert-Tree([string]$Path) {
 
 function Invoke-Repair {
     $owner = $machine.OpenSubKey('SOFTWARE\QingDropDesktop')
-    if (!$owner) { return 10 }
+    if (!$owner) { return 19 }
     try {
-        if ($owner.GetValueKind('Path') -ne [Microsoft.Win32.RegistryValueKind]::String -or
-            $owner.GetValue('Path', '', $raw) -ine $target -or !(Test-LocalDirectory $target)) { return 10 }
+        if ('Path' -notin $owner.GetValueNames() -or $owner.GetValueKind('Path') -ne [Microsoft.Win32.RegistryValueKind]::String -or
+            $owner.GetValue('Path', '', $raw) -ine $target -or !(Test-LocalDirectory $target)) { return 19 }
     } finally { $owner.Dispose() }
-    if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($target)).DriveType -ne 'Fixed') { return 10 }
+    if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($target)).DriveType -ne 'Fixed') { return 19 }
     for ($p = [IO.DirectoryInfo]::new($target); $null -ne $p; $p = $p.Parent) {
-        if ($p.Attributes -band [IO.FileAttributes]::ReparsePoint) { return 10 }
+        if ($p.Attributes -band [IO.FileAttributes]::ReparsePoint) { return 19 }
     }
     Assert-Private $target
     Assert-Private "$target\RepairService.ps1"
     $action = Get-CurrentAction
+    # Windows can retain the service key while an uninstaller or the Services
+    # console holds an open handle. Never remove this key or rewrite ImagePath.
+    for ($n = 0; $n -lt 5 -and $action -in 'Removing','OriginalMissing'; $n++) {
+        Start-Sleep -Milliseconds 400
+        $action = Get-CurrentAction
+    }
     switch ($action) {
+        'OriginalMissing' { return 17 }
+        'Removing' { return 18 }
         'Disabled' { return 13 }
         'Running' { return 16 }
         'Pending' { return 15 }
@@ -133,10 +146,14 @@ function Invoke-Repair {
             Start-Service -Name NekoDropService -ErrorAction Stop
         }
         'Install' {
-            foreach ($dir in 'repair','driver','radio','awdl') { Assert-Tree "$target\$dir" }
+            foreach ($dir in 'repair','driver','radio','awdl') {
+                if (![IO.Directory]::Exists("$target\$dir")) { return 20 }
+                Assert-Tree "$target\$dir"
+            }
             foreach ($file in 'nekodrop-gpui.exe','nekodrop-engine.exe','qingdrop-engine.exe','setup-tap.ps1',
                                'nekodrop-plugin-host.exe','nekodrop-huaweishare.exe','nekodrop-flclash-link.exe',
                                'repair\install.ps1','repair\tap-windows.exe','repair\shell\signtool.exe') {
+                if (![IO.File]::Exists("$target\$file")) { return 20 }
                 Assert-Private "$target\$file"
             }
             if ((Get-CurrentAction) -ne 'Install') { return 10 }
@@ -148,7 +165,8 @@ function Invoke-Repair {
         default { return 10 }
     }
     $service = Get-Service -Name NekoDropService -ErrorAction Stop
-    $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(25))
+    try { $service.WaitForStatus('Running', [TimeSpan]::FromSeconds(25)) }
+    finally { $service.Dispose() }
     if ((Get-CurrentAction) -ne 'Running') { return 1 }
     return 0
 }
