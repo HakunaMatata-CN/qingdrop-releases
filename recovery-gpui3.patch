@@ -1,0 +1,94 @@
+diff --git a/rust/crates/nekodrop-gpui/src/client.rs b/rust/crates/nekodrop-gpui/src/client.rs
+index 85de5668727607a589f48e4b3ac73fa2c010276b..e47a3aba1a05a5ccc47c2a28a2040a34a762a25c 100644
+--- a/rust/crates/nekodrop-gpui/src/client.rs
++++ b/rust/crates/nekodrop-gpui/src/client.rs
+@@ -347,21 +347,42 @@ impl Ui {
+         if message.is_empty() {
+             return root;
+         }
+-        let y = if self.page == Main && skin::layout().header == skin::HeaderPosition::Bottom {
+-            (height - 41. - 36.).max(6.)
++        // The Wi-Fi pane owns service recovery. Other views use a small
++        // shortcut instead of painting a second alert across the title bar.
++        let service = message == &L::t("status.noService") || message == &L::t("lan.noAir");
++        if service && (self.page == Wifi || self.nav.tab == Some(navigation::WIFI)) {
++            return root;
++        }
++        let rail = if width >= 942. { 212. } else if width >= 917. { 181. } else { 64. };
++        let area = (width - rail).max(1.);
++        let available = (area - 40.).clamp(100., 530.);
++        let body = if service {
++            desk::tr("AirDrop 服务未运行，前往 Wi-Fi 设置", "AirDrop service stopped. Open Wi-Fi settings").to_owned()
+         } else {
+-            41.
++            message.clone()
+         };
+-        root.child(click(
+-            div().absolute().left(px(12.)).top(px(y)).w(px(width - 24.))
+-                .bg(rgb(0xffeeee)).shape(Part::Chip, 7.).occlude()
+-                .child(div().w(px(width - 60.)).m(px(10.)).text_size(px(12.))
+-                    .line_height(px(16.)).text_color(rgb(RED)).id("notice").role(Role::Alert).aria_label(message.clone()).child(message.clone()))
+-                .child(icon(width - 40., 17., "\u{e711}", 10., RED)),
+-            901,
+-            cx,
+-            |s, _, _| s.dispatch(Action::Dismiss),
+-        ).aria_label(format!("{} · {}", L::t("send.close"),message)))
++        let panel = (pages::measure_text(cx, &body, 13., FontWeight::NORMAL) + 88.)
++            .ceil().clamp(100., available);
++        let left = rail + ((area - panel) * 0.5).max(0.).floor();
++        let edge = if service { desk::tone(0xecd6a7, 0x665439) } else { desk::tone(0xe8bcc0, 0x734852) };
++        let background = if service { desk::tone(0xfff8e9, 0x3c352b) } else { desk::tone(0xfff4f4, 0x412e37) };
++        let body_row = div().relative().flex().items_center().min_w_0().flex_1()
++            .pl(px(35.)).pr(px(4.)).py(px(11.))
++            .child(div().min_w_0().text_size(px(13.)).line_height(px(19.))
++                .text_color(rgb(INK)).id("notice").role(Role::Alert).aria_label(message.clone()).child(body));
++        let body_row = click(body_row, 112109, cx, move |s,w,cx| {
++            if service { s.desk_goto(Some(navigation::WIFI), w, cx); }
++            s.dispatch(Action::Dismiss)
++        });
++        let close = div().relative().size(px(30.)).mr(px(5.)).flex_shrink_0()
++            .rounded(px(7.)).hover(|st|st.bg(rgb(TINT)))
++            .child(desk::glyph("close",8.,8.,14.,SUB));
++        root.child(div().absolute().left(px(left)).bottom(px(74_f32.min(height / 4.)))
++            .w(px(panel)).rounded(px(11.)).bg(background).border_1().border_color(edge)
++            .flex().items_center().shadow_sm().occlude()
++            .child(desk::glyph("about",11.,12.,16.,INK))
++            .child(body_row)
++            .child(click(close,901,cx,|s,_,_|s.dispatch(Action::Dismiss)).aria_label(format!("{} · {}", L::t("send.close"), message))))
+     }
+ }
+ 
+diff --git a/rust/crates/nekodrop-gpui/src/navigation.rs b/rust/crates/nekodrop-gpui/src/navigation.rs
+index f6c1382d86c756c7e5cce45555d9b9ee9a86b684..1644be345e4fd71e8c3210fef806c162b7ffe5bd 100644
+--- a/rust/crates/nekodrop-gpui/src/navigation.rs
++++ b/rust/crates/nekodrop-gpui/src/navigation.rs
+@@ -516,9 +516,14 @@ impl Ui {
+         };
+         w.defer(cx, move |w, cx| {
+             let _ = parent.update(cx, |s, cx| {
+-                s.navigate(None, w, cx);
+-                s.nav.editor = None;
+-                cx.notify();
++                // Cancel discards the draft in place. A fresh editor reads the
++                // latest accepted values, including already-applied switches.
++                if let Some(tab) = s.nav.tab.filter(|i| !matches!(*i, WIFI | HISTORY)) {
++                    w.blur(cx);
++                    s.nav.editor = None;
++                    s.begin_editor(tab, cx);
++                    cx.notify();
++                }
+             });
+         });
+     }
+@@ -538,6 +543,11 @@ impl Ui {
+             return;
+         }
+         let old = self.nav.tab;
++        if let Some(editor) = &self.nav.editor
++            && old.is_some_and(|i| i < apps::FIRST && !matches!(i, 8 | WIFI | HISTORY))
++        {
++            editor.update(cx, |s, cx| s.remember_unsaved(cx));
++        }
+         // Reuse the host and preserve file staging while the editor is visible.
+         self.desk.control=to.is_some();
+         self.desk.rename=false;

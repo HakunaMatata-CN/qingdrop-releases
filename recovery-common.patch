@@ -1,0 +1,1088 @@
+diff --git a/installer/install.ps1 b/installer/install.ps1
+index 39b5b9fb4309c1f2c1f6a71f9a9e2772fc57d133..b646ef70a0709b3876a23d8796539ae4c859ed74 100644
+--- a/installer/install.ps1
++++ b/installer/install.ps1
+@@ -28,7 +28,7 @@
+ # always installed; modules.json only says which are on, so the plugin store
+ # turns modules on and off without downloading anything.
+ param([switch]$DryRun, [string]$Target, [switch]$SelfTest,
+-      [string]$Modules = 'auto', [switch]$PrepareUpgrade)
++      [string]$Modules = 'auto', [switch]$PrepareUpgrade, [switch]$RepairService)
+ $ErrorActionPreference = 'Stop'
+ $explicitPlusTrust = ($Modules -split ',' | ForEach-Object { $_.Trim() }) -contains 'appleidplus'
+ 
+@@ -36,7 +36,9 @@ $explicitPlusTrust = ($Modules -split ',' | ForEach-Object { $_.Trim() }) -conta
+ # Microsoft.PowerShell.Security then loads a second time ("AuditToString is
+ # already present") and the Cert: drive cannot be created, which the driver
+ # signing below needs. A Desktop edition gets its own module path back.
+-if ($PSVersionTable.PSEdition -eq 'Desktop') {
++if ($RepairService) {
++  $env:PSModulePath = Join-Path $PSHOME 'Modules'
++} elseif ($PSVersionTable.PSEdition -eq 'Desktop') {
+   $env:PSModulePath = @(
+     (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WindowsPowerShell\Modules'),
+     (Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules'),
+@@ -1394,7 +1396,16 @@ if ($PrepareUpgrade) {
+ }
+ Assert-QingPlatform
+ $Source = $PSScriptRoot
+-$hasUnified = Test-Path -LiteralPath "$Source\nekodrop-engine.exe" -PathType Leaf
++# QingDrop service repair uses the private, installed images, without moving
++# or replacing the active desktop client. Never stage from the other app.
++$Binaries = $Source
++if ($RepairService) {
++  if ($Source -ine (Join-Path $Target 'repair') -or $Modules -ne 'auto') {
++    throw 'Unexpected QingDrop repair source.'
++  }
++  $Binaries = $Target
++}
++$hasUnified = Test-Path -LiteralPath "$Binaries\nekodrop-engine.exe" -PathType Leaf
+ if (-not $hasUnified) { throw 'Missing staged nekodrop-engine.exe' }
+ if (-not $DryRun) {
+   foreach ($exe in 'nekodrop-engine.exe', 'qingdrop-engine.exe', 'nekodrop-gpui.exe') {
+@@ -1408,11 +1419,11 @@ if (-not $DryRun) {
+       if (!(Test-Path -LiteralPath "$Source\$file" -PathType Leaf)) { throw "Incomplete rollback package: $file" }
+     }
+   }
+-  if (-not (Test-Path -LiteralPath "$Source\nekodrop.exe" -PathType Leaf)) { throw 'Missing client executable' }
++  if (!$RepairService -and -not (Test-Path -LiteralPath "$Source\nekodrop.exe" -PathType Leaf)) { throw 'Missing client executable' }
+   $components = if ($hasUnified) { 'engine','plugin-host','flclash-link','huaweishare' }
+                 else { 'plugin-host','service-rs','cli','airdrop','localsend','quickshare','huaweishare','mta','xiaomi' }
+   foreach ($name in $components) {
+-    $required = Join-Path $Source "nekodrop-$name.exe"
++    $required = Join-Path $Binaries "nekodrop-$name.exe"
+     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) { throw "Missing native component: $required" }
+   }
+ }
+@@ -1464,6 +1475,10 @@ $supportedCards = $plan.Cards
+ $lanShareOnly = $plan.LanOnly
+ if ($lanShareOnly) {
+   'No supported AirDrop adapter. Keeping Windows networking; other sharing protocols remain available.'
++  if ($RepairService) {
++    if (!$DryRun) { Stop-Transcript | Out-Null }
++    exit 11
++  }
+ }
+ 
+ Step 'stop an earlier QingDrop service' {
+@@ -1485,7 +1500,7 @@ Step 'fetch Wi-Fi firmware matching this PC (SHA-256 verified)' {
+     }
+   }
+   if ($deviceArgs.Count) {
+-    $engine = Join-Path $Source 'nekodrop-engine.exe'
++    $engine = Join-Path $Binaries 'nekodrop-engine.exe'
+     $fwArgs = @('fetch-firmware', '--dest', $fwDest) + $deviceArgs
+     if (Test-Path -LiteralPath $fwCache -PathType Container) {
+       $fwArgs += @('--cache', $fwCache)
+@@ -1523,20 +1538,22 @@ Step "configure $Target" {
+   if ($LASTEXITCODE -ne 0) { throw 'Could not secure the QingDrop folder owner.' }
+   & icacls.exe $Target /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" "*S-1-15-2-1:(OI)(CI)RX" "*S-1-15-2-2:(OI)(CI)RX" | Out-Null
+   if ($LASTEXITCODE -ne 0) { throw 'Could not secure the QingDrop installation directory.' }
+-  # Record module selection only after the explicitly selected Plus dependency is ready.
+-  $trust = Join-Path $Target 'appleid-plus-trust.ps1'
+-  $ownedRoot = Join-Path $Target 'appleid-plus-owned-root.txt'
+-  $hadOwnedRoot = Test-Path -LiteralPath $ownedRoot -PathType Leaf
+-  $installPlusTrust = $moduleSet.Chosen -contains 'appleidplus' -and ($explicitPlusTrust -or $hadOwnedRoot)
+-  if ($installPlusTrust) { & $trust -Action Install }
+-  try {
+-    $modulesJson = [ordered]@{ modules = @($moduleSet.Chosen) } | ConvertTo-Json -Compress
+-    [IO.File]::WriteAllText((Join-Path $Target 'modules.json'), $modulesJson, (New-Object Text.UTF8Encoding $false))
+-  } catch {
+-    if ($installPlusTrust -and !$hadOwnedRoot) { & $trust -Action Remove }
+-    throw
++  if (!$RepairService) {
++    # Record module selection only after the explicitly selected Plus dependency is ready.
++    $trust = Join-Path $Target 'appleid-plus-trust.ps1'
++    $ownedRoot = Join-Path $Target 'appleid-plus-owned-root.txt'
++    $hadOwnedRoot = Test-Path -LiteralPath $ownedRoot -PathType Leaf
++    $installPlusTrust = $moduleSet.Chosen -contains 'appleidplus' -and ($explicitPlusTrust -or $hadOwnedRoot)
++    if ($installPlusTrust) { & $trust -Action Install }
++    try {
++      $modulesJson = [ordered]@{ modules = @($moduleSet.Chosen) } | ConvertTo-Json -Compress
++      [IO.File]::WriteAllText((Join-Path $Target 'modules.json'), $modulesJson, (New-Object Text.UTF8Encoding $false))
++    } catch {
++      if ($installPlusTrust -and !$hadOwnedRoot) { & $trust -Action Remove }
++      throw
++    }
++    if ($moduleSet.Chosen -notcontains 'appleidplus' -and $hadOwnedRoot) { & $trust -Action Remove }
+   }
+-  if ($moduleSet.Chosen -notcontains 'appleidplus' -and $hadOwnedRoot) { & $trust -Action Remove }
+   if ($lanShareOnly) {
+     [IO.File]::WriteAllText((Join-Path $Target 'lan-share-only'), 'Windows networking; AirDrop radio disabled.' + [Environment]::NewLine, (New-Object Text.UTF8Encoding $false))
+   } else {
+@@ -1689,7 +1706,7 @@ if ($lanShareOnly) {
+   '  TAP adapter skipped: LAN share protocols use the existing Windows network interface.'
+ } else {
+   Step "nekodrop's own TAP adapter (DHCP) for Wi-Fi beside AirDrop" {
+-    try { & "$Source\setup-tap.ps1" -TapSetup "$Source\tap-windows.exe" | Out-Host }
++    try { & "$Binaries\setup-tap.ps1" -TapSetup "$Source\tap-windows.exe" | Out-Host }
+     catch { "    TAP adapter not ready ($($_.Exception.Message)); concurrent mode will fall back to on-demand" }
+   }
+ }
+diff --git a/rust/crates/nekodrop-gpui/src/about.rs b/rust/crates/nekodrop-gpui/src/about.rs
+index 53c24bcda082cf8697144923818d755ddac39022..3639aacdd776011c21d4029baf8ff976a7229116 100644
+--- a/rust/crates/nekodrop-gpui/src/about.rs
++++ b/rust/crates/nekodrop-gpui/src/about.rs
+@@ -495,21 +495,37 @@ impl Ui {
+             }
+             root = group.place(root, top);
+         }
+-        root = root.child(icon(28.,*top+13.,"\u{e946}",14.,SUB));
+-        let mut left = 44.;
+-        for (key, path) in [
+-            ("about.privacy", "/blob/main/docs/PRIVACY.md"),
+-            ("about.cards", "/blob/main/docs/COMPATIBILITY.zh-CN.md"),
+-            ("about.history", "/blob/main/CHANGELOG.md"),
+-            ("about.issues", "/issues"),
+-        ] {
+-            let name = L::t(key);
+-            let w = button_width(cx, &name);
+-            root = root.child(link(txt(left, *top + 13., w, name, 12., SUB), id, path, cx));
+-            left += w;
++        // Keep help links visually separate from diagnostics. Expand into
++        // two rows for longer translations or larger text.
++        let links = [
++            ("shield", "about.privacy", "/blob/main/docs/PRIVACY.md"),
++            ("network", "about.cards", "/blob/main/docs/COMPATIBILITY.zh-CN.md"),
++            ("history", "about.history", "/blob/main/CHANGELOG.md"),
++            ("edit", "about.issues", "/issues"),
++        ];
++        let columns = if links.iter().any(|(_, key, _)|
++            pages::measure_text(cx, &L::t(key), 13., FontWeight::NORMAL) > 118.) { 2 } else { 4 };
++        let width = 680. / columns as f32;
++        let height = 16. + (4 / columns) as f32 * 40.;
++        let mut help = desk::card(*top, height);
++        for (index, (glyph, key, path)) in links.into_iter().enumerate() {
++            let col = index % columns;
++            let x = 8. + col as f32 * width;
++            let y = 8. + (index / columns) as f32 * 40.;
++            if col > 0 {
++                help = help.child(at(x, y + 11., 1., 18.).bg(rgb(EDGE)));
++            }
++            let entry = at(x + 4., y + 2., width - 8., 36.)
++                .rounded(px(8.)).flex().items_center().justify_center().gap(px(8.))
++                .hover(|s|s.bg(rgb(TINT)))
++                .child(div().relative().size(px(16.)).flex_shrink_0()
++                    .child(desk::glyph(glyph,0.,0.,16.,TEAL)))
++                .child(label(L::t(key),13.,INK).min_w_0().truncate());
++            help = help.child(link(entry, id, path, cx));
+             id += 1;
+         }
+-        *top += 38.;
++        root = root.child(help);
++        *top += height + 12.;
+         root.h(px(*top + 12.)).flex_shrink_0()
+     }
+ }
+diff --git a/rust/crates/nekodrop-gpui/src/desk.rs b/rust/crates/nekodrop-gpui/src/desk.rs
+index 688e6b8e1ba5febba5fd641d16c2e339ecc380de..f297b11c54d03abc897bed94e61faabf5e6aa8d8 100644
+--- a/rust/crates/nekodrop-gpui/src/desk.rs
++++ b/rust/crates/nekodrop-gpui/src/desk.rs
+@@ -664,10 +664,23 @@ impl Ui {
+         let x=rail+((area-WIDTH)*0.5).max(0.).floor();
+         let view=self.current_view();
+         let title=view.label(tabs.iter().find(|t|self.nav.tab==Some(t.0)).map(|t|t.2.as_str()).unwrap_or(""));
+-        let mut page=div().relative().w(px(WIDTH)).h(px(height)).flex_shrink_0()
+-            .child(at(20.,37.,if self.nav.tab.is_none(){355.}else{683.},37.)
+-                .flex().items_center().overflow_hidden()
+-                .child(label(title,24.,INK).font_weight(FontWeight::BOLD).truncate()));
++        let mut heading=at(20.,37.,if self.nav.tab.is_none(){355.}else{683.},37.)
++            .flex().items_center().gap(px(12.)).overflow_hidden()
++            .child(label(title,24.,INK).font_weight(FontWeight::BOLD).min_w_0().truncate());
++        if let Some(editor) = &self.nav.editor {
++            let target = editor.read(cx).unsaved_target(cx);
++            if let Some(tab) = target.filter(|i| Some(*i) != self.nav.tab) {
++                let notice=div().flex().items_center().flex_shrink_0().gap(px(6.))
++                    .h(px(26.)).px(px(10.)).rounded(px(8.))
++                    .bg(tone(0xfff1d7,0x463a28)).hover(|s|s.bg(tone(0xffe8bd,0x57462b)))
++                    .child(div().size(px(6.)).rounded_full().bg(tone(0xb26708,0xf0b963)))
++                    .child(label(tr("设置未保存","Unsaved settings"),12.,INK));
++                heading=heading.child(press(notice,112108,cx,move |s,w,cx|{
++                    s.navigate(Some(tab),w,cx);
++                }));
++            }
++        }
++        let mut page=div().relative().w(px(WIDTH)).h(px(height)).flex_shrink_0().child(heading);
+         let mut fade=1.;
+         if !self.still && let Some(t)=self.desk.transition {
+             let p=(t.elapsed().as_secs_f32()/0.18).min(1.);
+diff --git a/rust/crates/nekodrop-gpui/src/main.rs b/rust/crates/nekodrop-gpui/src/main.rs
+index bd16b37451e38fbfadd792ce421cc5d1b7f0fcbf..b04c8ff8f03c3f85bc2cf85158cae1f79b36ea59 100644
+--- a/rust/crates/nekodrop-gpui/src/main.rs
++++ b/rust/crates/nekodrop-gpui/src/main.rs
+@@ -417,6 +417,10 @@ impl Ui {
+             if has("--empty") { ui.state.devices.clear(); ui.state.files.clear(); }
+             ui.state.wifi = wireless::example();
+             if has("--demand-demo") {ui.state.wifi["mode"] = serde_json::json!("ondemand");}
++            if has("--no-service-demo") {
++                ui.state.wifi = serde_json::json!({"radio":"service_stopped"});
++                ui.state.error = L::t("status.noService");
++            }
+             if has("--notice-panel") {
+                 ui.state.bars = vec![serde_json::json!({
+                     "pluginId":"plugin:demo.notice", "pluginName":"iPhone 通知互联", "tone":"warn",
+diff --git a/rust/crates/nekodrop-gpui/src/pages.rs b/rust/crates/nekodrop-gpui/src/pages.rs
+index 9e46071777352d4f85ca8d67908ad7f53af97ac3..83fc3b1d3e7a4ab818af4b0fbe4f23780ed4e5bf 100644
+--- a/rust/crates/nekodrop-gpui/src/pages.rs
++++ b/rust/crates/nekodrop-gpui/src/pages.rs
+@@ -887,6 +887,13 @@ impl Ui {
+                     }
+                     return;
+                 }
++                if s.prefs.busy || s.prefs.save_feedback.field_writes != 0 { return; }
++                if let Some(other) = s.unsaved_target(cx).filter(|&tab| tab != s.tab) {
++                    // The editor has a shared draft. Return to the flagged page
++                    // instead of discarding changes made in a different pane.
++                    s.navigate(Some(other), w, cx);
++                    return;
++                }
+                 s.flush_fields(cx);
+                 s.finish_editor(w,cx)
+             },
+@@ -900,10 +907,8 @@ impl Ui {
+                     s.apply_modules(w, cx);
+                     return;
+                 }
+-                if s.demo || s.live.is_some() && !s.options.is_empty() {
+-                    s.flush_fields(cx);
+-                    s.save(w, cx);
+-                }
++                s.flush_fields(cx);
++                s.save(w, cx);
+             },
+         ));
+         if self.tab == 0 {
+diff --git a/rust/crates/nekodrop-gpui/src/preferences.rs b/rust/crates/nekodrop-gpui/src/preferences.rs
+index 628aafc36f150f9f6ad05dca323ec107f850a9b5..14462d28ffefd4af45a76effd8b5abfd7606c401 100644
+--- a/rust/crates/nekodrop-gpui/src/preferences.rs
++++ b/rust/crates/nekodrop-gpui/src/preferences.rs
+@@ -95,10 +95,25 @@ pub(super) fn text_height(t: &str, w: f32, size: f32, line: f32) -> f32 {
+     lines as f32 * line
+ }
+ 
++struct SaveDraft {
++    patch: serde_json::Value,
++    commands: Vec<serde_json::Value>,
++    source: String,
++    relay: RelayDraft,
++}
++impl SaveDraft {
++    fn changed(&self) -> bool {
++        !self.commands.is_empty() || self.patch != json!({})
++    }
++}
++
+ // The editor stays mounted after Save. Plugin fields use independent requests
+ // on focus loss, so wait for those replies as well as the main save request.
+ #[derive(Clone, Default)]
+ pub(super) struct SaveFeedback {
++    draft_tab: Option<usize>,
++    immediate_in_flight: bool,
++    save_after_switch: bool,
+     pub field_writes: usize,
+     queued: Option<String>,
+     pub shown: Option<(Instant, String)>,
+@@ -140,22 +155,17 @@ impl Ui {
+         }).detach();
+     }
+ 
+-    pub fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+-        if self.prefs.busy { return; }
+-        self.prefs.save_feedback.clear();
+-        self.prefs.message.clear();
+-        // Saving commits the recorded draft, so leave the recorder idle even
+-        // when the save request fails and the settings window stays open.
+-        self.prefs.general.recording = false;
++    // Navigation and Save must agree, including validated text fields, network
++    // commands, plugin-provided options and the separately held relay draft.
++    fn settings_changes(&self, cx: &App) -> Result<SaveDraft, String> {
+         let mut patch = json!({});
+         self.prefs.general.patch(&self.state,&mut patch);
+         if let Some(radius)=self.prefs.general.radius {
+             if radius!=self.state.card_radius{patch["CardRadius"]=json!(radius)}
+         }
+         if self.edit.text != self.name && !cast_receive::valid_name(&self.edit.text) {
+-            self.prefs.message = desk::tr("设备名称需为 1 至 64 个字符，不能包含控制字符。",
+-                "Enter 1 to 64 characters without control characters.").to_owned();
+-            return;
++            return Err(desk::tr("设备名称需为 1 至 64 个字符，不能包含控制字符。",
++                "Enter 1 to 64 characters without control characters.").to_owned());
+         }
+         if let Some(serde_json::Value::Object(name)) = cast_receive::name_patch(&self.name, &self.edit.text) {
+             patch.as_object_mut().unwrap().extend(name);
+@@ -222,8 +232,7 @@ impl Ui {
+             let info = info.read(cx).text.trim();
+             let agent = agent.read(cx).text.trim();
+             if info.chars().count() > 256 || agent.chars().count() > 256 {
+-                self.prefs.message = L::t("aid.headerTooLong");
+-                return;
++                return Err(L::t("aid.headerTooLong"));
+             }
+             if info != self.state.client_info {
+                 patch["AppleIdClientInfo"] = json!(info)
+@@ -235,10 +244,7 @@ impl Ui {
+         if !self.options.get(10).copied().unwrap_or(false) && self.state.contacts {
+             patch["Receive"] = json!("everyone");
+         }
+-        let mut commands=match self.prefs.hardware.commands(&self.state.wifi){
+-            Ok(v)=>v,
+-            Err(e)=>{self.prefs.message=e;return}
+-        };
++        let mut commands = self.prefs.hardware.commands(&self.state.wifi)?;
+         self.prefs.network.collect(&self.state,&mut patch,&mut commands);
+         let relay = with_relay(self, |d| d.clone());
+         {
+@@ -254,17 +260,63 @@ impl Ui {
+                 }
+             }
+         }
+-        let has_patch = patch != json!({});
+-        if (!has_patch && commands.is_empty()) || self.demo {
++        Ok(SaveDraft { patch, commands, source, relay })
++    }
++
++    pub(super) fn remember_unsaved(&mut self, cx: &App) {
++        // Keep the first page with pending edits, even across multiple hops.
++        // An invalid field is also an edit. Never dismiss it on navigation.
++        let previous = self.prefs.save_feedback.draft_tab;
++        self.prefs.save_feedback.draft_tab = self.has_uncommitted_settings(cx)
++            .then_some(previous.unwrap_or(self.tab));
++    }
++
++    fn has_uncommitted_settings(&self, cx: &App) -> bool {
++        self.settings_changes(cx).map_or(true, |draft| draft.changed())
++    }
++
++    pub(super) fn unsaved_target(&self, cx: &App) -> Option<usize> {
++        if self.pending_modules().is_some() { return Some(4); }
++        // A successful reply can precede its snapshot by one poll. Recheck
++        // only flagged drafts, avoiding a stale badge after a quick switch.
++        self.prefs.save_feedback.draft_tab.filter(|_| self.has_uncommitted_settings(cx))
++    }
++
++    pub fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
++        if self.prefs.busy {
++            if self.prefs.save_feedback.immediate_in_flight {
++                self.prefs.save_feedback.save_after_switch = true;
++            }
++            return;
++        }
++        self.prefs.save_feedback.clear();
++        // Saving commits the recorded draft, so leave the recorder idle even
++        // when the save request fails and the settings window stays open.
++        self.prefs.general.recording = false;
++        let draft = match self.settings_changes(cx) {
++            Ok(draft) => draft,
++            Err(message) => {
++                self.prefs.message = message;
++                return;
++            }
++        };
++        if !self.demo && (self.live.is_none() || self.options.is_empty()) {
++            self.prefs.message = L::t("err.backgroundStopped");
++            return;
++        }
++        if self.demo || !draft.changed() {
+             if self.demo { self.preview_saved_geometry(cx); }
+-            self.prefs.save_feedback.queued = Some(if self.demo || self.prefs.save_feedback.field_writes != 0 {
+-                L::t("set.saved")
+-            } else {
+-                desk::tr("没有待保存的更改", "No changes to save").to_owned()
+-            });
++            // Some switches write immediately. A matching snapshot already
++            // confirms those values. Do not replace a failed write with success.
++            if !self.prefs.message.is_empty() { return; }
++            self.prefs.save_feedback.draft_tab = None;
++            self.prefs.save_feedback.queued = Some(L::t("set.saved"));
+             self.show_save_feedback(cx);
+             return;
+         }
++        self.prefs.message.clear();
++        let SaveDraft { patch, commands, source, relay } = draft;
++        let has_patch = patch != json!({});
+         let Some(l) = self.live.clone() else {
+             self.prefs.message = L::t("err.backgroundStopped");
+             return;
+@@ -312,6 +364,7 @@ impl Ui {
+                         ui.prefs.hardware.acknowledge(&hardware);
+                         if ui.prefs.network == network { ui.prefs.network = Default::default(); }
+                         if ui.tab == tab {
++                            ui.prefs.save_feedback.draft_tab = None;
+                             ui.prefs.save_feedback.queued = Some(if has_patch {
+                                 L::t("set.saved")
+                             } else {
+@@ -368,19 +421,33 @@ impl Ui {
+             return;
+         };
+         let key = KEYS[index];
++        let tab = self.tab;
++        self.prefs.save_feedback.clear();
++        self.prefs.message.clear();
+         self.options[index] = !old;
+         self.prefs.busy = true;
++        self.prefs.save_feedback.immediate_in_flight = true;
+         cx.notify();
+         cx.spawn_in(w, async move |weak, cx| {
+             let result = live.request("save", json!({key: !old})).await;
+-            let _ = weak.update_in(cx, |ui, _, cx| {
++            let _ = weak.update_in(cx, |ui, win, cx| {
+                 ui.prefs.busy = false;
++                ui.prefs.save_feedback.immediate_in_flight = false;
++                let requested = std::mem::take(&mut ui.prefs.save_feedback.save_after_switch);
+                 match result {
+                     Ok(_) => {
+                         if let Some(v) = ui.state.options.get_mut(index) {
+                             *v = !old;
+                         }
+                         ui.read_existing(cx);
++                        if requested {
++                            ui.save(win, cx);
++                        } else if ui.tab == tab && ui.pending_modules().is_none()
++                            && !ui.has_uncommitted_settings(cx)
++                        {
++                            ui.prefs.save_feedback.queued = Some(L::t("set.saved"));
++                            ui.show_save_feedback(cx);
++                        }
+                     }
+                     Err(error) => {
+                         ui.options[index] = old;
+@@ -1377,3 +1444,20 @@ fn save_notice_waits_for_plugin_fields_and_cancels_on_error() {
+     assert_eq!(f.ready().as_deref(), Some("saved"));
+     assert_eq!(f.ready(), None);
+ }
++
++#[cfg(test)]
++#[::core::prelude::v1::test]
++fn pending_draft_includes_hardware_only_changes_and_keeps_navigation_origin() {
++    let mut draft = SaveDraft {
++        patch: json!({}), commands: vec![], source: "auto".into(), relay: RelayDraft::default(),
++    };
++    assert!(!draft.changed());
++    draft.commands.push(json!({"do":"mode","mode":"off"}));
++    assert!(draft.changed());
++    draft.commands.clear();
++    draft.patch["PreviewUpdates"] = json!(false);
++    assert!(draft.changed());
++    let mut feedback = SaveFeedback { draft_tab: Some(1), ..Default::default() };
++    feedback.clear();
++    assert_eq!(feedback.draft_tab, Some(1));
++}
+diff --git a/rust/crates/nekodrop-gpui/src/shell.rs b/rust/crates/nekodrop-gpui/src/shell.rs
+index a9c9598416b1c29dcf5255d1bfbf2d3525f01723..f7166ee6ec6d09290846f3882ac19002e13aae5a 100644
+--- a/rust/crates/nekodrop-gpui/src/shell.rs
++++ b/rust/crates/nekodrop-gpui/src/shell.rs
+@@ -277,6 +277,19 @@ fn install_opened(action: &'static str, path: String, cx: &mut App) {
+     }).detach();
+ }
+ 
++#[derive(Debug, PartialEq, Eq)]
++enum FloatRoute { Stage, OpenSend, Devices }
++
++// A drop always carries items. The empty pair is an explicit click on
++// the staged summary, including when there are more files than visible chips.
++fn float_route(items: &[String], targets: &[String]) -> FloatRoute {
++    match (items, targets) {
++        ([], []) => FloatRoute::OpenSend,
++        (_, []) => FloatRoute::Stage,
++        _ => FloatRoute::Devices,
++    }
++}
++
+ async fn drive(
+     cx: &mut AsyncApp,
+     mut ui: Ui,
+@@ -377,20 +390,29 @@ async fn drive(
+  }
+  E::DragFloatPlacementChanged{dock,anchor,x,y}=>l.send(Action::Settings(json!({"DragFloatDock":dock,"DragFloatAnchor":anchor,"DragFloatX":x,"DragFloatY":y}))),
+  E::DragFloatCancelDevice(id)=>l.send(Action::Transfer("arm_or_cancel_transfer",json!({"deviceId":id}))),
+- E::DragFloatSend{items,target_ids}=>{
+- if target_ids.is_empty() {
+-     // Without a chosen device a drop goes on in the same send window as the
+-     // Explorer menu. A pinned panel keeps collecting files in place.
+-     if items.is_empty() || !settings.drag_float_pinned { open=Some(Send) }
+-     if !items.is_empty() { ui.stage_files(items) }
+- }
+- else if linked::is_group_drop(&ui.state.links,&ui.state.raw_peers,&target_ids){
+-     ui.float_links(&target_ids,items);
+-     open=Some(Send);
+- }
+- else{l.send(Action::Transfer("send_to_devices",json!({"deviceIds":target_ids,"files":if items.is_empty(){serde_json::Value::Null}else{json!(items)}})))}
++ E::DragFloatSend{items,target_ids}=>match float_route(&items, &target_ids) {
++     FloatRoute::Stage => ui.stage_files(items),
++     FloatRoute::OpenSend => open=Some(Send),
++     FloatRoute::Devices if linked::is_group_drop(&ui.state.links,&ui.state.raw_peers,&target_ids) => {
++         ui.float_links(&target_ids,items);
++         open=Some(Send);
++     }
++     FloatRoute::Devices => l.send(Action::Transfer("send_to_devices",json!({
++         "deviceIds": target_ids,
++         "files": if items.is_empty(){serde_json::Value::Null}else{json!(items)}
++     }))),
++ },
++ E::DragFloatAddFiles=>{
++     let live = l.clone();
++     host.pick_for_float(move || {
++         if let Some(paths) = rfd::FileDialog::new().pick_files() {
++             if !paths.is_empty() {
++                 live.send(Action::Stage(paths.into_iter()
++                     .map(|p| p.to_string_lossy().into_owned()).collect()));
++             }
++         }
++     });
+  }
+- E::DragFloatAddFiles=>ui.pick(None),
+  E::HotkeyTriggered{selected_files}=>{
+  if selected_files.is_empty(){open=Some(Main)}else{
+     l.send(Action::Explorer(selected_files.iter().map(|p|p.to_string_lossy().into_owned()).collect(),true));
+@@ -588,6 +610,18 @@ fn hex_digit(c: u8) -> Option<u8> {
+ mod transfer_tests {
+     use super::{Settings, Snapshot, json, snapshot};
+     use nekodrop_win_shell::tray::{TrayReceiveState::*, tray_receive_status};
++    #[test]
++    fn dropping_files_stays_in_the_picker_until_explicitly_opened() {
++        use super::{float_route, FloatRoute::*};
++        let files: Vec<_> = (0..20).map(|n| format!("file-{n}.txt")).collect();
++        let peers = ["phone".to_string(), "tablet".to_string()];
++        assert_eq!(float_route(&files[..1], &[]), Stage);
++        assert_eq!(float_route(&files, &[]), Stage);
++        assert_eq!(float_route(&[], &[]), OpenSend);
++        assert_eq!(float_route(&files, &peers[..1]), Devices);
++        assert_eq!(float_route(&[], &peers), Devices);
++    }
++
+     #[test]
+     fn settings_do_not_hold_the_radio_but_returning_to_radar_does() {
+         use super::{Page::*, discovery_panel, navigation};
+diff --git a/rust/crates/nekodrop-gpui/src/wireless.rs b/rust/crates/nekodrop-gpui/src/wireless.rs
+index ea3a3f491533f09d6a684650619d9570ad1386da..29dd3c18dce70fc2bb39854438300e17d8492be4 100644
+--- a/rust/crates/nekodrop-gpui/src/wireless.rs
++++ b/rust/crates/nekodrop-gpui/src/wireless.rs
+@@ -1,5 +1,5 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+-// QingDrop, modified 2026-12-28 for the full-width Wi-Fi editor and signal indicators. See GPUI.md.
++// QingDrop, modified 2026-12-28 for Wi-Fi layout, signals and opt-in service recovery. See GPUI.md.
+ use super::*;
+ use live::Action;
+ use serde_json::json;
+@@ -170,6 +170,114 @@ fn para(x: f32, y: f32, w: f32, lines: Vec<String>, size: f32, color: u32) -> Di
+ // The sign-in page the reference opens when the service reports none of its own
+ // (ui/src/views/WifiView.ts openPortal, app/client/WifiWindow.xaml.cs PortalUrl).
+ const PORTAL_FALLBACK: &str = "http://www.msftconnecttest.com/redirect";
++
++fn needs_service(wifi: &Value) -> bool {
++    wifi.is_null() || (wifi["lanOnly"] != true && wifi["radio"] == "service_stopped")
++}
++
++#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
++enum Repair {
++    #[default]
++    Idle,
++    Busy,
++    Reconnecting,
++    Cancelled,
++    Shared,
++    NoAdapter,
++    Restart,
++    Disabled,
++    Reopen,
++    Pending,
++    Running,
++    Incomplete,
++    Failed,
++}
++impl Repair {
++    fn result(code: std::io::Result<Option<i32>>) -> Self {
++        match code {
++            Ok(Some(0)) => Self::Reconnecting,
++            Ok(Some(10)) => Self::Shared,
++            Ok(Some(11)) => Self::NoAdapter,
++            Ok(Some(12 | 3010)) => Self::Restart,
++            Ok(Some(13)) => Self::Disabled,
++            Ok(Some(15)) => Self::Pending,
++            Ok(Some(16)) => Self::Running,
++            Err(e) if e.raw_os_error() == Some(1223) => Self::Cancelled,
++            _ => Self::Failed,
++        }
++    }
++    fn message(self) -> &'static str {
++        let (zh, hant, en) = match self {
++            Self::Idle => return radar::service_hint(),
++            Self::Busy => ("正在检查服务，请完成 Windows 授权。", "正在檢查服務，請完成 Windows 授權。", "Checking the service. Approve the Windows prompt to continue."),
++            Self::Reconnecting => ("服务已启动，正在等待连接。若一直无法连接，请检查版本兼容性。", "服務已啟動，正在等待連線。若一直無法連線，請檢查版本相容性。", "Service started. If it does not connect, check version compatibility."),
++            Self::Cancelled => ("已取消授权，未执行修复。", "已取消授權，未執行修復。", "Administrator approval cancelled. No repair was performed."),
++            Self::Shared => ("检测到其他安装或无法确认服务归属。未覆盖共享服务，请使用原版安装器修复。", "偵測到其他安裝或無法確認服務歸屬。未覆寫共用服務，請使用原版安裝程式修復。", "Service ownership could not be verified. Use the original installer to repair the shared service."),
++            Self::NoAdapter => ("未检测到支持 AirDrop 的网卡。仍可使用局域网传输。", "未偵測到支援 AirDrop 的網路卡。仍可使用區域網路傳輸。", "No compatible AirDrop adapter found. LAN transfers remain available."),
++            Self::Restart => ("请重新启动 Windows 后再试。", "請重新啟動 Windows 後再試。", "Restart Windows and try again."),
++            Self::Disabled => ("服务已被禁用。如需启用，请在 Windows 服务中检查 NekoDropService。", "服務已停用。如需啟用，請在 Windows 服務中檢查 NekoDropService。", "The service is disabled. Review NekoDropService in Windows Services."),
++            Self::Reopen => ("服务已就绪，请退出并重新打开轻传。", "服務已就緒，請結束並重新開啟輕傳。", "The service is ready. Quit and reopen QingDrop."),
++            Self::Pending => ("安装或服务切换正在进行，请稍后重试。", "正在安裝或切換服務，請稍後再試。", "Setup or service transition is in progress. Try again shortly."),
++            Self::Running => ("服务正在运行，但轻传暂未连接。请稍候，或检查共享服务版本是否兼容。", "服務正在執行，但輕傳尚未連線。請稍候，或檢查共用服務版本是否相容。", "The service is running but not connected. Wait briefly or check service compatibility."),
++            Self::Incomplete => ("未找到完整的修复组件，请重新运行轻传安装程序。", "未找到完整的修復元件，請重新執行輕傳安裝程式。", "Repair components are unavailable. Run the QingDrop installer again."),
++            Self::Failed => ("服务未能恢复。请检查网络连接，或重新运行轻传安装程序。", "服務未能恢復。請檢查網路連線，或重新執行輕傳安裝程式。", "Could not restore the service. Check your Internet connection or run the QingDrop installer again."),
++        };
++        match L::code() { "zh" => zh, "zh-Hant" => hant, _ => en }
++    }
++}
++
++// Only the installed copy may request a repair. Never take an elevated
++// executable, script path or arguments from the service, PATH or a plugin.
++fn repair_paths() -> Option<(std::path::PathBuf, String)> {
++    use std::os::windows::{ffi::OsStringExt, fs::MetadataExt};
++    use std::path::PathBuf;
++    use windows_sys::Win32::{
++        Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT,
++        System::{Registry::*, SystemInformation::GetSystemDirectoryW},
++    };
++    let mut system = [0u16; 260];
++    let n = unsafe { GetSystemDirectoryW(system.as_mut_ptr(), system.len() as u32) } as usize;
++    if n == 0 || n >= system.len() { return None; }
++    let shell = PathBuf::from(std::ffi::OsString::from_wide(&system[..n]))
++        .join(r"WindowsPowerShell\v1.0\powershell.exe");
++    let mut registered = [0u16; 1024];
++    let mut bytes = std::mem::size_of_val(&registered) as u32;
++    let key: Vec<_> = r"SOFTWARE\QingDropDesktop".encode_utf16().chain([0]).collect();
++    let value: Vec<_> = "Path".encode_utf16().chain([0]).collect();
++    let rc = unsafe {
++        RegGetValueW(
++            HKEY_LOCAL_MACHINE,
++            key.as_ptr(), value.as_ptr(),
++            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
++            std::ptr::null_mut(), registered.as_mut_ptr().cast(), &mut bytes,
++        )
++    };
++    if rc != 0 { return None; }
++    let end = registered.iter().position(|&v| v == 0)?;
++    let dir = PathBuf::from(std::ffi::OsString::from_wide(&registered[..end]));
++    let exe = std::env::current_exe().ok()?;
++    if !dir.is_absolute() || !dir.to_str()?.eq_ignore_ascii_case(exe.parent()?.to_str()?) {
++        return None;
++    }
++    let script = dir.join("RepairService.ps1");
++    for item in script.ancestors() {
++        if item.symlink_metadata().ok()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
++            return None;
++        }
++    }
++    if !script.is_file() || !shell.is_file() { return None; }
++    Some((shell, script.to_str()?.to_owned()))
++}
++
++fn repair_service() -> Repair {
++    let Some((shell, script)) = repair_paths() else { return Repair::Incomplete };
++    let args = [
++        "-NoProfile".into(), "-NonInteractive".into(), "-ExecutionPolicy".into(),
++        "Bypass".into(), "-File".into(), script,
++    ];
++    Repair::result(nekodrop_win_platform::uac::run_elevated(&shell, &args, true, true))
++}
++
+ #[derive(Clone, Default)]
+ pub struct Form {
+     fields: Option<[Entity<Edit>; 3]>,
+@@ -182,6 +290,7 @@ pub struct Form {
+     portal_copied: bool,
+     category_busy: bool,
+     category_failed: bool,
++    repair: Repair,
+ }
+ pub fn example() -> Value {
+     json!({"radio":"on","mode":"concurrent","wifi":"connected","ssid":"Office-5G","networks":[
+@@ -276,6 +385,9 @@ impl Form {
+         self.expanded = name;
+     }
+     pub fn refresh(&mut self, old: &live::Snapshot, new: &live::Snapshot, cx: &mut App) {
++        if !needs_service(&new.wifi) && new.wifi["lanOnly"] != true && self.repair != Repair::Busy {
++            self.repair = Repair::Idle;
++        }
+         if old.wifi["wifiCategory"]["ticket"] != new.wifi["wifiCategory"]["ticket"] {
+             self.category_failed = false;
+             self.category_busy = false;
+@@ -310,6 +422,58 @@ impl Form {
+     }
+ }
+ impl Ui {
++    fn restore_airdrop(&mut self, cx: &mut Context<Self>) {
++        if self.demo || self.live.is_none() || self.wlan.repair == Repair::Busy
++            || !(needs_service(&self.state.wifi) || self.state.wifi["lanOnly"] == true) {
++            return;
++        }
++        self.wlan.repair = Repair::Busy;
++        cx.notify();
++        cx.spawn(async move |weak, cx| {
++            let status = cx.background_executor().spawn(async { repair_service() }).await;
++            let _ = weak.update(cx, |ui, cx| {
++                ui.wlan.repair = if ui.state.wifi["lanOnly"] == true {
++                    if status == Repair::Reconnecting { Repair::Reopen } else { status }
++                } else if needs_service(&ui.state.wifi) { status } else { Repair::Idle };
++                cx.notify();
++            });
++        }).detach();
++    }
++
++    fn recovery_card(&self, lan: bool, cx: &mut Context<Self>) -> (Div, f32) {
++        let state = self.wlan.repair;
++        let (button_text, note) = match L::code() {
++            "zh" => ("安装或启动服务", "需管理员授权，安装时 Wi-Fi 可能短暂断开。不会覆盖原版服务。"),
++            "zh-Hant" => ("安裝或啟動服務", "需系統管理員授權，安裝時 Wi-Fi 可能短暫中斷。不會覆寫原版服務。"),
++            _ => ("Install or start service", "Requires administrator approval. Wi-Fi may disconnect briefly. The original service will not be replaced."),
++        };
++        let title = L::t(if lan { "lan.network" } else { "lan.noAir" });
++        let status = if lan && state == Repair::Idle { L::t("lan.hint") } else { state.message().to_owned() };
++        let disabled = matches!(state, Repair::Busy | Repair::Reopen | Repair::Restart);
++        let failed = matches!(state, Repair::Incomplete | Repair::Failed | Repair::Shared | Repair::Disabled);
++        let width = (pages::measure_text(cx, button_text, 13., FontWeight::MEDIUM) + 36.).clamp(128., 242.);
++        let x = PAD + 48.;
++        let lines = wrap(cx, &status, RIGHT - x - 20., 13.);
++        let hints = wrap(cx, note, INNER - width - 24., 12.);
++        let footer = 70. + 20. * lines.len() as f32;
++        let row = BTN.max(hints.len() as f32 * 18.);
++        let height = footer + row + PAD;
++        let mut card = forms::sheet(0., height)
++            .child(radar::disc(PAD + 16., 37., 17., TINT))
++            .child(desk::glyph("shield", PAD + 6., 27., 20., TEAL))
++            .child(strong(txt(x, 33., RIGHT - x, title, 15., INK)))
++            .child(para(x, 50., RIGHT - x, lines, 13., if failed { RED } else { SUB }))
++            .child(at(PAD, footer - 12., INNER, 1.).bg(rgb(EDGE)))
++            .child(para(PAD, footer + (row - hints.len() as f32 * 18.) / 2., INNER - width - 16., hints, 12., SUB));
++        let action = button(RIGHT - width, footer + (row - BTN) / 2., width, BTN, button_text, true);
++        card = if disabled || self.demo || self.live.is_none() {
++            card.child(action.opacity(0.5))
++        } else {
++            card.child(click(action, 9931, cx, |s, _, cx| s.restore_airdrop(cx)))
++        };
++        (card, height)
++    }
++
+     fn change_category(&mut self, ticket: String, mode: &'static str, cx: &mut Context<Self>) {
+         if self.wlan.category_busy || self.state.wifi["wifiCategory"]["ticket"] != ticket {
+             return;
+@@ -381,11 +545,9 @@ impl Ui {
+         let viewport = (f32::from(w.viewport_size().height) - desk::BODY_INSET).max(1.);
+         let mut d = at(0., 0., PAGE_W, viewport);
+         let wifi = &self.state.wifi;
+-        if wifi["lanOnly"] == true {
+-            let card = forms::sheet(0., 124.)
+-                .child(strong(center(CARD_W/2., 45., INNER, L::t("lan.network"), 15., INK)))
+-                .child(center(CARD_W/2., 78., INNER, L::t("lan.hint"), 13., SUB));
+-            return self.wireless_scroll(root, d.child(card), 124., viewport, cx);
++        if wifi["lanOnly"] == true || needs_service(wifi) {
++            let (card, height) = self.recovery_card(wifi["lanOnly"] == true, cx);
++            return self.wireless_scroll(root, d.child(card), height, viewport, cx);
+         }
+         let ssid = wifi["ssid"].as_str().unwrap_or_default();
+         let connected = wifi["wifi"] == "connected";
+@@ -396,13 +558,6 @@ impl Ui {
+                 .as_str()
+                 .unwrap_or_default()
+                 .is_empty();
+-        if wifi.is_null() {
+-            let card = forms::sheet(0., 138.)
+-                .child(strong(center(CARD_W/2., 42., INNER, L::t("lan.noAir"), 15., INK)))
+-                .child(at(PAD, 65., INNER, 60.).text_size(px(13.)).line_height(px(19.))
+-                    .text_center().text_color(rgb(SUB)).child(radar::service_hint()));
+-            return self.wireless_scroll(root, d.child(card), 138., viewport, cx);
+-        }
+         let dedicated = wifi["mode"] == "dedicated";
+         if !retained && (wifi["mode"] != "concurrent" || cannot) {
+             let note = if dedicated {
+@@ -832,6 +987,25 @@ fn localize_wifi_error(raw: &str) -> String {
+ mod tests {
+     use super::{example, join, json, title};
+ 
++    #[test]
++    fn service_repair_only_for_offline_snapshots() {
++        use super::{needs_service, Repair};
++        assert!(needs_service(&json!(null)));
++        assert!(needs_service(&json!({"radio":"service_stopped"})));
++        assert!(!needs_service(&json!({"radio":"off","mode":"off"})));
++        assert!(!needs_service(&example()));
++        assert!(!needs_service(&json!({"lanOnly":true,"radio":"service_stopped"})));
++        for (code, status) in [
++            (0, Repair::Reconnecting), (10, Repair::Shared), (11, Repair::NoAdapter),
++            (12, Repair::Restart), (13, Repair::Disabled), (15, Repair::Pending),
++            (16, Repair::Running), (3010, Repair::Restart), (1, Repair::Failed),
++        ] {
++            assert_eq!(Repair::result(Ok(Some(code))), status);
++        }
++        assert_eq!(Repair::result(Err(std::io::Error::from_raw_os_error(1223))), Repair::Cancelled);
++        assert_eq!(Repair::result(Ok(None)), Repair::Failed);
++    }
++
+     #[test]
+     fn known_actions_do_not_share_a_hit_area() {
+         for (connect, forget) in [(45., 42.), (89., 73.), (190., 210.)] {
+diff --git a/rust/crates/nekodrop-win-shell/src/host.rs b/rust/crates/nekodrop-win-shell/src/host.rs
+index 60550dcfcfa371adb3ae4fa64f7e9093c4cfb1e1..c5f1b639be012088c0f601cc742086cf65d919ff 100644
+--- a/rust/crates/nekodrop-win-shell/src/host.rs
++++ b/rust/crates/nekodrop-win-shell/src/host.rs
+@@ -158,6 +158,7 @@ const EXPAND: u32 = WM_APP + 213;
+ const END_DRAG: u32 = WM_APP + 214;
+ const STAGED: u32 = WM_APP + 215;
+ const STOP: u32 = WM_APP + 216;
++const PICKER_DONE: u32 = WM_APP + 220;
+ 
+ pub struct NativeHost {
+     probe: mpsc::Sender<Sample>,
+@@ -215,6 +216,15 @@ impl NativeHost {
+             post(self.hwnd, UPDATE);
+         }
+     }
++    /// The GPUI file picker runs off the STA. A cancel must release the
++    /// temporary outside-click guard just like a successful selection.
++    pub fn pick_for_float(&self, pick: impl FnOnce() + Send + 'static) {
++        let hwnd = self.hwnd;
++        std::thread::spawn(move || {
++            pick();
++            post(hwnd, PICKER_DONE);
++        });
++    }
+     /// Called only on an isolated diagnostic host; timings include the STA queue,
+     /// registration, layered submission and the nonactivating ShowWindow call.
+     pub fn measure_panels(&self) -> Result<Vec<(&'static str, u128, bool)>, String> {
+@@ -272,14 +282,11 @@ impl DropCallback for Target {
+             return DROPEFFECT_NONE;
+         }
+         let target_ids = targets_at(&self.2.lock().unwrap(), pt);
+-        let loose = target_ids.is_empty();
+         (self.1)(ShellEvent::DragFloatSend {
+             target_ids,
+             items: data.items,
+         });
+-        unsafe {
+-            let _ = PostMessageW(HWND(self.0 as _), STAGED, WPARAM(loose as usize), LPARAM(0));
+-        }
++        post(self.0, STAGED);
+         DROPEFFECT_COPY
+     }
+ }
+@@ -313,7 +320,9 @@ enum Panel {
+ // Expose active destinations when a drag approaches the quick-send pill. It
+ // remains the entry point for configured defaults and discovery on demand.
+ fn drag_entry(snap: &ShellUiSnapshot) -> Panel {
+-    if snap.default_targets.is_empty() && snap.devices.iter().take(10).any(|d| !d.is_busy()) {
++    if !snap.staged.is_empty() {
++        Panel::Staged
++    } else if snap.default_targets.is_empty() && snap.devices.iter().take(10).any(|d| !d.is_busy()) {
+         Panel::Expand
+     } else {
+         Panel::Pill
+@@ -548,7 +557,7 @@ impl Popup {
+             .filter_map(|(i, d)| {
+                 let (x, y, w, h) = match self.kind {
+                     Panel::Expand | Panel::Staged => self.cell(i),
+-                    Panel::Pill if d.is_default => (0., 0., self.width, self.height),
++                    Panel::Pill if self.snap.staged.is_empty() && d.is_default => (0., 0., self.width, self.height),
+                     _ => return None,
+                 };
+                 Some((RECT {
+@@ -1317,6 +1326,7 @@ fn run(
+         let mut registered = false;
+         let mut panel: Option<Popup> = None;
+         let mut selected = Vec::<String>::new();
++        let mut picker_open = false;
+         let mut msg = MSG::default();
+         let started = std::time::Instant::now();
+         let mut shown = started;
+@@ -1375,6 +1385,9 @@ fn run(
+                             {
+                                 staged_cache = None;
+                             }
++                            if snap.staged.is_empty() && !snapshot.staged.is_empty() {
++                                selected.clear();
++                            }
+                             snapshot = snap;
+                             SetTimer(hwnd, 2, 150, None);
+                             if let Some(p) = panel
+@@ -1382,7 +1395,8 @@ fn run(
+                                 .filter(|p| !matches!(p.kind, Panel::Menu | Panel::Modes))
+                             {
+                                 if moving.is_none() {
+-                                    show = Some(p.kind);
++                                    show = Some(if matches!(p.kind, Panel::Pill | Panel::Expand)
++                                        && !snapshot.staged.is_empty() { Panel::Staged } else { p.kind });
+                                 }
+                             }
+                         }
+@@ -1410,25 +1424,23 @@ fn run(
+                     }
+                     PILL if settings.drag_float_window
+                         && any_drag_button_down()
+-                        && !snapshot.drop_windows.iter().any(|w| mostly_visible(*w)) =>
++                        && (!snapshot.staged.is_empty()
++                            || !snapshot.drop_windows.iter().any(|w| mostly_visible(*w))) =>
+                     {
+                         if panel.is_none() {
+                             emit(ShellEvent::DragFloatLookingChanged(true));
+-                            show = Some(Panel::Pill);
++                            // Resume a pending batch immediately, before looking at
++                            // default destinations. This window never takes focus.
++                            show = Some(if snapshot.staged.is_empty() { Panel::Pill } else { Panel::Staged });
+                         }
+                     }
+                     EXPAND if !panel.as_ref().is_some_and(|p| p.kind == Panel::Staged) => {
+-                        show = Some(Panel::Expand)
+-                    }
+-                    // Files dropped without a device continue in the same send
+-                    // window as the Explorer menu; the app opens it.
+-                    STAGED if system_menu
+-                        && msg.wParam.0 == 1
+-                        && !settings.drag_float_pinned =>
+-                    {
+-                        hide = true
++                        show = Some(if snapshot.staged.is_empty() { Panel::Expand } else { Panel::Staged })
+                     }
++                    // Keep the picker (or direct-send progress) through END_DRAG.
++                    // Pinning only controls dismissal on a later outside click.
+                     STAGED => show = Some(Panel::Staged),
++                    PICKER_DONE => picker_open = false,
+                     END_DRAG => {
+                         hide = panel
+                             .as_ref()
+@@ -1552,7 +1564,11 @@ fn run(
+                                 (Panel::Staged, Some(24)) => emit(ShellEvent::TrayOpenMain),
+                                 (Panel::Staged, Some(26 | 27)) => show = Some(Panel::Staged),
+                                 (Panel::Staged, Some(28)) => {
+-                                    emit(ShellEvent::DragFloatAddFiles);
++                                    if !picker_open {
++                                        // Only the GPUI host sends PICKER_DONE.
++                                        picker_open = system_menu;
++                                        emit(ShellEvent::DragFloatAddFiles);
++                                    }
+                                     show = Some(Panel::Staged);
+                                 }
+                                 (Panel::Staged, Some(29)) => emit(ShellEvent::DragFloatClear),
+@@ -1655,7 +1671,9 @@ fn run(
+                                     && left_button_down()
+                                     && (matches!(p.kind, Panel::Menu | Panel::Modes)
+                                         || p.kind == Panel::Staged
++                                            && !p.picking()
+                                             && !settings.drag_float_pinned
++                                            && !picker_open
+                                             && !watcher.needs_poll()))
+                                 || (matches!(p.kind, Panel::Menu | Panel::Modes)
+                                     && shown.elapsed().as_secs() > 30);
+@@ -1756,7 +1774,8 @@ fn run(
+                     .is_some_and(|p| !matches!(p.kind, Panel::Menu | Panel::Modes))
+                 {
+                     emit(ShellEvent::DragFloatLookingChanged(false));
+-                    selected.clear();
++                    // Closing a card does not discard its batch or chosen peers.
++                    if snapshot.staged.is_empty() { selected.clear(); }
+                 }
+                 panel = None;
+                 if registered {
+@@ -1974,7 +1993,7 @@ impl<'a> TrayMenu<'a> {
+             ] {
+                 append(sub, id, title, check(snapshot.mode == mode))?;
+             }
+-            append(menu, 7, &t.wifi_tray, MF_STRING)?;
++            append(menu, 7, t.wifi_tray.trim_end_matches(['.', '…']), MF_STRING)?;
+             for group in &snapshot.plugin_tray_menus {
+                 if group.items.is_empty() { continue; }
+                 AppendMenuW(menu, MF_SEPARATOR, 0, None).ok()?;
+@@ -1987,8 +2006,8 @@ impl<'a> TrayMenu<'a> {
+                 }
+             }
+             AppendMenuW(menu, MF_SEPARATOR, 0, None).ok()?;
+-            append(menu, 8, &t.tray_settings, MF_STRING)?;
+-            append(menu, 10, &t.tray_report, MF_STRING)?;
++            append(menu, 8, t.tray_settings.trim_end_matches(['.', '…']), MF_STRING)?;
++            append(menu, 10, t.tray_report.trim_end_matches(['.', '…']), MF_STRING)?;
+             AppendMenuW(menu, MF_SEPARATOR, 0, None).ok()?;
+             append(menu, 9, panel[4], MF_STRING)?;
+             Some(result)
+@@ -2068,17 +2087,46 @@ impl<'a> TrayMenu<'a> {
+     }
+ }
+ 
++fn tray_anchor(pt: POINT, work: PixelRect, scale: f64) -> (POINT, u32) {
++    // Anchor to the usable area of the *tray* monitor, including monitors
++    // with negative coordinates and taskbars docked on the left or top.
++    let inset = (10. * scale).ceil() as i32;
++    let dx = inset.min((work.width() / 2).max(0));
++    let dy = inset.min((work.height() / 2).max(0));
++    let at = POINT {
++        x: pt.x.clamp(work.left + dx, work.right - dx),
++        y: pt.y.clamp(work.top + dy, work.bottom - dy),
++    };
++    let mut flags = (TPM_RETURNCMD | TPM_RIGHTBUTTON).0;
++    if at.x - work.left > work.width() / 2 { flags |= TPM_RIGHTALIGN.0; }
++    if at.y - work.top > work.height() / 2 { flags |= TPM_BOTTOMALIGN.0; }
++    (at, flags)
++}
++
+ fn native_menu(hwnd: HWND, snapshot: &ShellUiSnapshot) -> Option<ShellEvent> {
+     let mut menu = TrayMenu::build(snapshot)?;
+     dark_menus(snapshot.theme.dark);
+     let mut pt = POINT::default();
+     unsafe { GetCursorPos(&mut pt).ok()?; }
+-    if let Err(e) = menu.roomy(dpi_scale_at(pt, hwnd)) {
++    let scale = dpi_scale_at(pt, hwnd);
++    let work = monitor_rects_at(pt).1;
++    let (pt, flags) = tray_anchor(pt, work, scale);
++    // The native scroll arrows keep plugin commands reachable even at high DPI.
++    let max_height = (work.height() - (24. * scale).ceil() as i32).max(1) as u32;
++    unsafe {
++        let _ = SetMenuInfo(menu.handle, &MENUINFO {
++            cbSize: size_of::<MENUINFO>() as u32,
++            fMask: MIM_MAXHEIGHT | MIM_APPLYTOSUBMENUS,
++            cyMax: max_height,
++            ..Default::default()
++        });
++    }
++    if let Err(e) = menu.roomy(scale) {
+         tracing::debug!("tray menu spacing: {e}");
+     }
+     unsafe {
+         let _ = SetForegroundWindow(hwnd);
+-        let cmd = TrackPopupMenuEx(menu.handle, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0,
++        let cmd = TrackPopupMenuEx(menu.handle, flags,
+             pt.x, pt.y, hwnd, None).0;
+         let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+         menu.event(snapshot, cmd)
+@@ -2107,6 +2155,27 @@ mod menu_tests {
+         assert_eq!(targets_at(&pill.hotspots(), POINT { x: pill.x + 4, y: pill.y + 4 }), vec!["peer".to_string()]);
+     }
+ 
++    #[test]
++    fn staged_batch_takes_precedence_over_default_devices() {
++        let mut snap = ShellUiSnapshot::default();
++        snap.staged.push("document.pdf".into());
++        assert!(drag_entry(&snap) == Panel::Staged);
++        snap.devices.push(crate::contract::ShellPeerCard {
++            id: "peer".into(), is_default: true, ..Default::default()
++        });
++        snap.default_targets.push(crate::contract::ShellDefaultTarget {
++            name: "phone".into(), protocol: "airdrop".into(), key: "fixture".into()
++        });
++        assert!(drag_entry(&snap) == Panel::Staged);
++        let popup = |kind| Popup::new(HWND::default(), kind, &Settings::default(), &snap);
++        assert!(popup(Panel::Pill).hotspots().is_empty());
++        let p = popup(Panel::Staged);
++        assert!(p.picking());
++        assert_eq!(p.hotspots().len(), 1);
++        assert!(targets_at(&p.hotspots(), POINT { x: p.x + 2, y: p.y + 2 }).is_empty());
++        snap.staged.clear();
++        assert!(drag_entry(&snap) == Panel::Pill);
++    }
+     #[test]
+     fn drop_targets_match_visible_cards_at_fractional_dpi() {
+         let mut snap = ShellUiSnapshot::default();
+@@ -2294,6 +2363,17 @@ mod menu_tests {
+         L::use_lang(old_lang);
+     }
+ 
++    #[test]
++    fn tray_anchor_avoids_taskbar_and_works_on_secondary_monitors() {
++        let work = PixelRect { left: -1920, top: 60, right: 0, bottom: 1020 };
++        let (p, flags) = tray_anchor(POINT { x: -2, y: 1050 }, work, 1.5);
++        assert_eq!((p.x, p.y), (-15, 1005));
++        assert_ne!(flags & TPM_BOTTOMALIGN.0, 0);
++        assert_ne!(flags & TPM_RIGHTALIGN.0, 0);
++        let (p, flags) = tray_anchor(POINT { x: -1950, y: 10 }, work, 2.);
++        assert_eq!((p.x, p.y), (-1900, 80));
++        assert_eq!(flags & (TPM_BOTTOMALIGN.0 | TPM_RIGHTALIGN.0), 0);
++    }
+     #[test]
+     fn tray_menu_spacing_is_independent_of_check_state() {
+         let mut snap = ShellUiSnapshot::default();

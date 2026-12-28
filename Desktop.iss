@@ -1,9 +1,9 @@
 ﻿; QingDrop distribution overlay, 2026-12-27. Based on NekoDrop setup, GPL-2.0-only.
 #define AppVersion "@VERSION@"
 #ifdef Fixture
-  #define Home FixtureRoot + "\QingDropDesktop"
+  #define Home FixtureRoot + "\QingDrop"
 #else
-  #define Home "{autopf}\QingDropDesktop"
+  #define Home "{autopf}\QingDrop"
 #endif
 
 [Setup]
@@ -19,6 +19,7 @@ SetupMutex=Global\QingDropDesktopInstaller
 #endif
 AppName=轻传 QingDrop
 AppVersion={#AppVersion}
+AppVerName=轻传 QingDrop {#AppVersion}
 VersionInfoVersion={#AppVersion}.0
 AppPublisher=QingDrop (unofficial NekoDrop UI)
 AppPublisherURL=https://github.com/HakunaMatata-CN/qingdrop-releases
@@ -35,6 +36,10 @@ OutputBaseFilename=nekodrop-{#AppVersion}-setup
 OutputDir=..\build
 SolidCompression=yes
 WizardStyle=modern
+WizardImageFile=..\..\QingDropWizard.bmp
+WizardSmallImageFile=..\..\QingDropHeader.bmp
+WizardImageStretch=yes
+WizardSizePercent=112,106
 SetupIconFile=../app/assets/nekodrop.ico
 UninstallDisplayIcon={app}\nekodrop-gpui.exe
 CloseApplications=no
@@ -42,6 +47,25 @@ RestartApplications=no
 ShowLanguageDialog=no
 
 @LANGUAGES@
+[Messages]
+zh.SetupWindowTitle=%1  ·  安装向导
+zh.WizardSelectDir=安装位置
+zh.SelectDirDesc=选择轻传的安装文件夹
+zh.SelectDirLabel3=轻传将在此目录中保存应用程序和服务修复文件。
+zh.SelectDirBrowseLabel=使用默认位置，或点击「浏览」更换文件夹。
+zh.WizardSelectTasks=安装选项
+zh.SelectTasksDesc=选择要启用的功能和快捷方式
+zh.SelectTasksLabel2=轻传已包含文件传输和附近设备发现。以下选项可按需勾选。
+zh.WizardReady=确认安装
+zh.ReadyLabel1=请确认轻传的安装位置和所选功能。
+zh.ReadyLabel2a=点击「安装」开始，或返回上一步调整选项。
+zh.ReadyLabel2b=点击「安装」开始。
+zh.WizardInstalling=正在安装轻传
+zh.InstallingLabel=正在准备应用和传输组件，请稍候。
+zh.FinishedHeadingLabel=轻传已安装
+zh.FinishedLabel=打开轻传，即可选择附近设备或将文件拖至屏幕右下角。
+zh.FinishedLabelNoIcons=你可以从安装目录打开轻传。
+
 [Tasks]
 Name: "mcp"; Description: "{cm:Mcp}"; Flags: unchecked
 Name: "desktop"; Description: "{cm:Desktop}"
@@ -56,15 +80,21 @@ Source: "..\build\stage\nekodrop.exe"; DestDir: "{app}"; DestName: "nekodrop-gpu
 Source: "..\build\stage\nekodrop-engine.exe"; DestDir: "{app}"; DestName: "qingdrop-engine.exe"; Flags: ignoreversion
 Source: "..\build\stage\nekodrop-mcp.exe"; DestDir: "{app}"; Tasks: mcp; Flags: ignoreversion
 Source: "..\build\stage\*"; Excludes: "\nekodrop.exe,\nekodrop-engine.exe,\nekodrop-mcp.exe,\install.ps1,\shell\*,\nekodrop-shell.dll,\tap-windows.exe,\driver\*,\radio\*,\awdl\*,\setup-tap.ps1,\restore.ps1,\restore.cmd,\uninstall.ps1"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
-; The machine-wide components are installed only when the original has not claimed them.
-Source: "..\build\stage\nekodrop-engine.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: OwnPlatform
-Source: "..\build\stage\uninstall.ps1"; DestDir: "{app}"; Flags: ignoreversion; Check: OwnPlatform
-Source: "..\build\stage\setup-tap.ps1"; DestDir: "{app}"; Flags: ignoreversion; Check: OwnPlatform
-Source: "..\build\stage\restore.ps1"; DestDir: "{app}"; Flags: ignoreversion; Check: OwnPlatform
-Source: "..\build\stage\restore.cmd"; DestDir: "{app}"; Flags: ignoreversion; Check: OwnPlatform
-Source: "..\build\stage\driver\*"; DestDir: "{app}\driver"; Flags: ignoreversion recursesubdirs; Check: OwnPlatform
-Source: "..\build\stage\radio\*"; DestDir: "{app}\radio"; Flags: ignoreversion recursesubdirs; Check: OwnPlatform
-Source: "..\build\stage\awdl\*"; DestDir: "{app}\awdl"; Flags: ignoreversion recursesubdirs; Check: OwnPlatform
+; Keep a local, ACL-protected repair source even if NekoDrop currently owns the service.
+; Only the guarded postinstall step or an explicit, elevated repair registers a service.
+Source: "..\..\RepairService.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\stage\install.ps1"; DestDir: "{app}\repair"; Flags: ignoreversion
+Source: "..\build\stage\tap-windows.exe"; DestDir: "{app}\repair"; Flags: ignoreversion
+Source: "..\build\stage\driver\*"; DestDir: "{app}\repair\driver"; Flags: ignoreversion recursesubdirs
+Source: "..\build\stage\shell\*"; DestDir: "{app}\repair\shell"; Flags: ignoreversion recursesubdirs
+Source: "..\build\stage\nekodrop-engine.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\stage\uninstall.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\stage\setup-tap.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\stage\restore.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\stage\restore.cmd"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\build\stage\driver\*"; DestDir: "{app}\driver"; Flags: ignoreversion recursesubdirs
+Source: "..\build\stage\radio\*"; DestDir: "{app}\radio"; Flags: ignoreversion recursesubdirs
+Source: "..\build\stage\awdl\*"; DestDir: "{app}\awdl"; Flags: ignoreversion recursesubdirs
 #ifndef Fixture
 Source: "..\build\stage\*"; DestDir: "{tmp}\nekodrop-stage"; Flags: recursesubdirs ignoreversion deleteafterinstall; Check: OwnPlatform
 #endif
@@ -146,6 +176,14 @@ end;
 
 { Use Windows checkboxes instead of the owner-drawn checklist glyph.
   Setup's actual task and run lists retain their normal persistence and effects. }
+procedure InitializeWizard;
+begin
+  WizardForm.PageNameLabel.Font.Color := $894B17;
+  WizardForm.PageDescriptionLabel.Font.Color := $73583D;
+  WizardForm.FinishedHeadingLabel.Font.Color := $894B17;
+  WizardForm.DirEdit.Font.Color := $522F17;
+end;
+
 procedure ChoiceChanged(Sender: TObject);
 begin
   if Syncing then Exit;
@@ -162,7 +200,7 @@ begin
   Result := TNewCheckBox.Create(WizardForm);
   Result.Parent := List.Parent;
   Result.Caption := Text;
-  Result.SetBounds(List.Left + ScaleX(8), List.Top + ScaleY(2 + Row * 32),
+  Result.SetBounds(List.Left + ScaleX(8), List.Top + ScaleY(6 + Row * 36),
     List.Width - ScaleX(16), ScaleY(28));
   Result.TabStop := True;
   Result.OnClick := @ChoiceChanged;
@@ -177,7 +215,10 @@ begin
       WizardForm.DirEdit.Text := Known;
       WizardForm.DirEdit.Enabled := False;
       WizardForm.DirBrowseButton.Enabled := False;
-      WizardForm.PageDescriptionLabel.Caption := '本次更新将沿用原安装位置。更换目录请先卸载轻传。';
+      if ActiveLanguage = 'zh' then begin
+        WizardForm.PageDescriptionLabel.Caption := '本次更新将沿用已安装的位置。';
+        WizardForm.SelectDirBrowseLabel.Caption := '如需更换安装位置，请先卸载轻传。';
+      end;
     end;
   end else if CurPageID = wpSelectTasks then begin
     Syncing := True;
