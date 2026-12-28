@@ -1,0 +1,816 @@
+diff --git a/rust/crates/nekodrop-win-shell/src/host.rs b/rust/crates/nekodrop-win-shell/src/host.rs
+index 538f975f415c36dccae7e56061909d202852c033..a75159795d0a854a4f470dfe2908158df37f0350 100644
+--- a/rust/crates/nekodrop-win-shell/src/host.rs
++++ b/rust/crates/nekodrop-win-shell/src/host.rs
+@@ -1,5 +1,5 @@
+ // QingDrop: fixed device grid, staging area and native controls, 2026-12-28.
+-// QingDrop: DPI-aware, inset native menu selection, 2026-12-29. See GPUI.md.
++// QingDrop: one DPI-aware tray surface and automatic staging, 2026-12-29. See GPUI.md.
+ // QingDrop: Windows control panel and transfer shortcuts, 2026-12-27. See GPUI.md.
+ // QingDrop, modified 2026-12-27 for separate Windows registration and startup. See GPUI.md.
+ //! Dedicated STA: tray, native layered panels and OLE stay alive without any WebView.
+@@ -314,12 +314,6 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
+         }
+         return LRESULT(0);
+     }
+-    if (msg == WM_MEASUREITEM || msg == WM_DRAWITEM) && wp.0 == 0 && lp.0 != 0 {
+-        let drawn = ACTIVE_TRAY.with(|slot| slot.try_borrow().is_ok_and(|value| {
+-            value.as_ref().is_some_and(|skin| unsafe { skin.message(msg, lp) })
+-        }));
+-        if drawn { return LRESULT(1); }
+-    }
+     if msg == WM_MOUSEACTIVATE {
+         return LRESULT(MA_NOACTIVATE as isize);
+     }
+@@ -1409,7 +1403,18 @@ fn run(
+             SetTimer(hwnd, TRAY_RETRY_TIMER, 3000, None);
+         }
+         let _ = ready.send(Ok(raw));
++        let mut flyout: Option<TrayFlyout> = None;
+         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
++            if let Some(fly) = flyout.as_mut().filter(|f| f.hwnd == msg.hwnd) {
++                if let Some(id) = fly.input(&msg,&env) {
++                    let event = fly.menu.event(&snapshot,id);
++                    flyout = None;
++                    if let Some(e) = event { emit(e); }
++                } else if !matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) {
++                    DispatchMessageW(&msg);
++                }
++                continue;
++            }
+             let mut probe = None;
+             let mut hide = false;
+             let mut show = None;
+@@ -1469,8 +1474,11 @@ fn run(
+                         }
+                         Some(TrayClick::Right) if system_menu => {
+                             hide = !panel.as_ref().is_some_and(|p| p.kind == Panel::Staged && hold_card(&snapshot));
+-                            if let Some(e) = native_menu(hwnd, &snapshot, &env) {
+-                                emit(e);
++                            if flyout.is_none() {
++                                flyout = TrayFlyout::open(hwnd,&snapshot,&env);
++                                if flyout.is_none() {
++                                    if let Some(e) = native_menu(hwnd,&snapshot) { emit(e); }
++                                }
+                             }
+                         }
+                         Some(TrayClick::Right) => show = Some(Panel::Menu),
+@@ -1866,6 +1874,7 @@ fn run(
+         if registered {
+             let _ = RevokeDragDrop(hwnd);
+         }
++        drop(flyout);
+         drop(watcher);
+         drop(tray);
+         keys.unregister();
+@@ -1965,153 +1974,398 @@ fn panel_preview(
+     env.encode_wic_png(&bmp)
+ }
+ 
+-// Windows still owns navigation, scroll arrows, submenu placement and commands.
+-// Use the same physical row for measurement and paint instead of a transparent
+-// bitmap: native themes can crop their selection background to the image gutter.
++// Both windows are one premultiplied Direct2D surface. Windows never paints
++// separator gutters, a second submenu arrow, or an unthemed non-client frame.
++// Rows are collected while building the native accessibility/overflow fallback.
++const MENU_MODES: i32 = -1;
++const MENU_DISMISS: u32 = WM_APP + 244;
++const TRAY_TEXT_DIP: f32 = 12.;
++const TRAY_ROW_DIP: f32 = 32.;
++const INSET: f32 = 6.;
++const SHADOW: f32 = 10.;
+ struct TrayLabel {
+-    parent: HMENU,
+-    pos: u32,
++    id: i32,
+     text: String,
+-    default: bool,
+-    name: windows::Win32::UI::Accessibility::MSAAMENUINFO,
+-    _wide: Vec<u16>,
+-}
+-
+-impl TrayLabel {
+-    fn new(parent: HMENU, pos: u32, text: &str, default: bool) -> Self {
+-        use windows::Win32::UI::Accessibility::{MSAAMENUINFO, MSAA_MENU_SIG};
+-        let mut wide: Vec<_> = text.encode_utf16().chain([0]).collect();
+-        let name = MSAAMENUINFO {
+-            dwMSAASignature: MSAA_MENU_SIG as u32,
+-            cchWText: (wide.len() - 1) as u32,
+-            pszWText: windows::core::PWSTR(wide.as_mut_ptr()),
+-        };
+-        Self { parent, pos, text: text.to_owned(), default, name, _wide: wide }
+-    }
+-    fn data(&self) -> usize {
+-        // Expose the original label to screen readers, including literal '&'.
+-        &self.name as *const _ as usize
+-    }
++    sub: bool,
++    enabled: bool,
++    checked: bool,
++    pos: u32,
+ }
+ 
+-fn tray_high_contrast() -> bool {
++fn native_navigation_needed() -> bool {
+     use windows::Win32::UI::Accessibility::{HIGHCONTRASTW, HCF_HIGHCONTRASTON};
+     let mut hc = HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
++    let mut reader = BOOL(0);
+     unsafe {
+         SystemParametersInfoW(SPI_GETHIGHCONTRAST, hc.cbSize, Some(std::ptr::addr_of_mut!(hc).cast()), Default::default()).is_err()
+             || hc.dwFlags.0 & HCF_HIGHCONTRASTON.0 != 0
++            || SystemParametersInfoW(SPI_GETSCREENREADER, 0, Some(std::ptr::addr_of_mut!(reader).cast()), Default::default()).is_err()
++            || reader.as_bool()
+     }
+ }
+ 
+-struct TrayPaint {
+-    rows: std::rc::Rc<[TrayLabel]>,
+-    dc: windows::Win32::Graphics::Direct2D::ID2D1DCRenderTarget,
+-    normal: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+-    bold: windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+-    widths: Vec<u32>,
+-    scale: f32,
+-    dark: bool,
+-}
++type TrayFont = windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
++type TrayTarget = windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
++type TrayColor = crate::contract::RgbaColor;
+ 
+-thread_local! {
+-    // The tray has its own STA. Keep callbacks scoped to TrackPopupMenuEx.
+-    static ACTIVE_TRAY: std::cell::RefCell<Option<TrayPaint>> = const { std::cell::RefCell::new(None) };
++struct TrayLayout {
++    normal: TrayFont,
++    medium: TrayFont,
++    scale: f32,
++    // First point of the layered window, in physical desktop pixels.
++    x: i32, y: i32,
++    main: FloatRect, sub: FloatRect,
++    boxes: Vec<FloatRect>,
++    rules: Vec<f32>,
++    left: bool,
++    width: i32, height: i32,
+ }
+-
+-impl TrayPaint {
+-    fn new(menu: &TrayMenu<'_>, env: &D2dEnv, scale: f32, limit: i32, dark: bool) -> windows::core::Result<Self> {
++impl TrayLayout {
++    fn new(menu: &TrayMenu, env: &D2dEnv, scale: f32, pt: POINT, work: PixelRect) -> Option<Self> {
+         let family = match L::code() {
+             "zh" => "Microsoft YaHei UI",
+             "zh-Hant" => "Microsoft JhengHei UI",
+             _ => "",
+         };
+-        let font = |weight| env.text_format(family, 13., weight, align_left(), valign_center(), false);
++        let font = |weight| env.text_format(family, TRAY_TEXT_DIP, weight, align_left(), valign_center(), false).ok();
+         let normal = font(weight_normal())?;
+-        let bold = font(weight_semibold())?;
+-        let dc = env.create_dc_target(96. * scale)?;
+-        let max = (limit as f32 * 0.8).max(1.);
+-        let widths = menu.rows.iter().map(|row| {
+-            let fmt = if row.default { &bold } else { &normal };
+-            let (w, _) = env.measure_text(&row.text, fmt, max / scale, 34.);
+-            ((w + 60.).max(158.) * scale).ceil().min(max) as u32
+-        }).collect();
+-        for row in menu.rows.iter() {
+-            unsafe {
+-                SetMenuItemInfoW(row.parent, row.pos, true, &MENUITEMINFOW {
+-                    cbSize: size_of::<MENUITEMINFOW>() as u32,
+-                    fMask: MIIM_FTYPE | MIIM_DATA,
+-                    fType: MFT_OWNERDRAW,
+-                    dwItemData: row.data(),
+-                    ..Default::default()
+-                })?;
++        let medium = font(weight_medium())?;
++        let (mut mw, mut sw) = (198_f32, 207_f32);
++        let mut rules = Vec::new();
++        let mut boxes = Vec::with_capacity(menu.rows.len());
++        let mut main_y = SHADOW + INSET;
++        let mut sub_y = INSET;
++        let mut parent_y = 0.;
++        let mut next = 0;
++        for row in &menu.rows {
++            let f = if row.id == 1 { &medium } else { &normal };
++            let width = env.measure_text(&row.text, f, 4096., TRAY_ROW_DIP).0.ceil();
++            if row.sub {
++                sw = sw.max(width + 59.);
++                boxes.push((0., sub_y, 0., TRAY_ROW_DIP));
++                sub_y += TRAY_ROW_DIP;
++            } else {
++                // A gap in the native positions denotes a separator. This also
++                // handles dynamically supplied plugin groups, without blank rows.
++                if row.pos != next {
++                    rules.push(main_y + 5.);
++                    main_y += 11.;
++                }
++                next = row.pos + 1;
++                if row.id == MENU_MODES { parent_y = main_y; }
++                let end = match row.id { 2 | 3 => 53., MENU_MODES => 39., _ => 18. };
++                mw = mw.max(width + 42. + end);
++                let h = if row.id == 1 { 35. } else { TRAY_ROW_DIP };
++                boxes.push((0., main_y, 0., h));
++                main_y += h;
+             }
+         }
+-        Ok(Self { rows: menu.rows.clone(), dc, normal, bold, widths, scale, dark })
+-    }
+-
+-    fn paint(&self, row: &TrayLabel, item: &windows::Win32::UI::Controls::DRAWITEMSTRUCT) -> windows::core::Result<()> {
+-        use crate::contract::RgbaColor as Color;
+-        use windows::Win32::UI::Controls::{ODS_CHECKED, ODS_DISABLED, ODS_GRAYED, ODS_SELECTED};
+-        use windows::core::Interface;
+-        let rc = item.rcItem;
+-        let k = self.scale;
+-        let (w, h) = ((rc.right - rc.left) as f32 / k, (rc.bottom - rc.top) as f32 / k);
+-        if w < 16. || h < 8. { return Ok(()); }
+-        let disabled = item.itemState.0 & (ODS_DISABLED.0 | ODS_GRAYED.0) != 0;
+-        let hot = !disabled && item.itemState.0 & ODS_SELECTED.0 != 0;
+-        let (base, hover, fg, muted) = if self.dark {
+-            (0xff2b2b2b, 0xff354b61, 0xfff5f7fa, 0xffa3acb7)
+-        } else {
+-            (0xfff9f9f9, 0xffe2eefb, 0xff192333, 0xff78808a)
++        let mh = main_y + INSET - SHADOW;
++        let sh = sub_y + INSET;
++        let px = |v: f32| (v * scale).ceil() as i32;
++        let width = px(mw + sw + 6. + SHADOW * 2.);
++        let height = px(mh + SHADOW * 2.);
++        if width > work.width() || height > work.height() || sh > mh { return None; }
++        let left = pt.x - work.left > work.width() / 2;
++        let bottom = pt.y - work.top > work.height() / 2;
++        let x = (pt.x - if left { width } else { 0 }).clamp(work.left,work.right - width);
++        let y = (pt.y - if bottom { height } else { 0 }).clamp(work.top,work.bottom - height);
++        let mx = SHADOW + if left { sw + 6. } else { 0. };
++        let sx = SHADOW + if left { 0. } else { mw + 6. };
++        let sy = (parent_y - INSET).clamp(SHADOW, SHADOW + mh - sh);
++        for (b, row) in boxes.iter_mut().zip(&menu.rows) {
++            b.0 = INSET + if row.sub { sx } else { mx };
++            b.1 += if row.sub { sy } else { 0. };
++            b.2 = (if row.sub { sw } else { mw }) - 2. * INSET;
++        }
++        Some(Self { normal, medium, scale, x, y, main:(mx,SHADOW,mw,mh), sub:(sx,sy,sw,sh),
++            boxes, rules, left, width, height })
++    }
++    fn hit(&self, menu: &TrayMenu, expanded: bool, x: f32, y: f32) -> Option<usize> {
++        self.boxes.iter().zip(&menu.rows).position(|(&r,row)|
++            row.enabled && (expanded || !row.sub) && contains_point(r,x,y))
++    }
++    fn draw(&self, env: &D2dEnv, rt: &TrayTarget, menu: &TrayMenu, dark: bool, expanded: bool, hot: Option<usize>) -> windows::core::Result<()> {
++        use windows::Win32::Graphics::Direct2D::D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
++        let c = |night, day| TrayColor::from_argb(if dark { night } else { day });
++        let bg = c(0xff202c39,0xfff9fbfe);
++        let edge = c(0xff405062,0xffd5e1ee);
++        let fg = c(0xffedf4fc,0xff1c2d40);
++        let muted = c(0xffafc1d3,0xff536980);
++        let accent = c(0xff97ccff,0xff155fa4);
++        let on = c(0xff102d47,0xffffffff);
++        let hover = c(0xff35485c,0xffe8eff8);
++        let rule = c(0xff36414c,0xffdbe3ec);
++        let unit = 1. / self.scale;
++        let snap = |v: f32| (v * self.scale).round() * unit;
++        let fill = |x,y,w,h,r,color| -> windows::core::Result<()> {
++            let b = brush(rt,color)?;
++            unsafe { rt.FillRoundedRectangle(&rrect(x,y,w,h,r),&b); }
++            Ok(())
+         };
+-        let ink = Color::from_argb(if disabled { muted } else { fg });
+-        let fmt = if row.default { &self.bold } else { &self.normal };
+-        unsafe {
+-            // BindDC translates the real item origin to (0, 0) and clips the
+-            // complete repaint, including selection removal, to this row.
+-            self.dc.BindDC(item.hDC, &rc)?;
+-            let rt: windows::Win32::Graphics::Direct2D::ID2D1RenderTarget = self.dc.cast()?;
+-            let wash = brush(&rt, Color::from_argb(hover))?;
+-            let pen = brush(&rt, ink)?;
+-            rt.BeginDraw();
+-            rt.Clear(Some(&d2d_color(Color::from_argb(base))));
+-            if hot {
+-                // Inset both sides so a flyout opening left or right cannot
+-                // cover the parent's rounded ends. Snap in device pixels.
+-                let x = (6. * k).round() / k;
+-                let y = (2. * k).round() / k;
+-                rt.FillRoundedRectangle(&rrect(x, y, w - 2.*x, h - 2.*y, 5.), &wash);
++        for &(x,y,w,h) in [self.main,self.sub].iter().take(if expanded {2} else {1}) {
++            draw_shadow_box(rt,x,y,w,h,12.,0.9);
++            fill(x,y,w,h,12.,edge)?;
++            fill(x+unit,y+unit,w-2.*unit,h-2.*unit,12.-unit,bg)?;
++        }
++        for &y in &self.rules {
++            fill(snap(self.main.0+16.),snap(y),snap(self.main.2-32.),unit,0.,rule)?;
++        }
++        for (i,row) in menu.rows.iter().enumerate() {
++            if row.sub && !expanded { continue; }
++            let (x,y,w,h) = self.boxes[i];
++            let lit = row.enabled && (hot == Some(i) || (row.id == MENU_MODES && expanded));
++            if lit { fill(snap(x),snap(y),snap(x+w)-snap(x),snap(y+h)-snap(y),6.,hover)?; }
++            let cy = y + h / 2.;
++            let cx = x + 17.5;
++            let ink = if lit {accent} else {muted};
++            let mut right = 12.;
++            match row.id {
++                1 => {
++                    let z = snap(17.);
++                    if let Some(map) = brand_frame((z*self.scale).round() as u32)
++                        .and_then(|png| env.decode_bitmap_from_bytes(rt,png)) {
++                        unsafe { rt.DrawBitmap(&map,Some(&rect_f(snap(cx-z/2.),snap(cy-z/2.),z,z)),1.,
++                            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,None); }
++                    }
++                }
++                n if row.checked && (row.sub || n >= 100) => {
++                    draw_checkmark(env,rt,cx,cy,14.,1.55,accent);
++                }
++                8 => draw_card_mark(env,rt,CardMark::Gear,cx,cy,16.,ink)?,
++                _ => tray_icon(env,rt,row.id,cx,cy,ink)?,
+             }
+-            if item.itemState.0 & ODS_CHECKED.0 != 0 {
+-                use windows::Win32::Graphics::Direct2D::Common::D2D_POINT_2F;
+-                let p = |x: f32, y: f32| D2D_POINT_2F { x, y: h / 2. + y };
+-                rt.DrawLine(p(13., 0.), p(16.5, 3.5), &pen, 1.6, None);
+-                rt.DrawLine(p(15.5, 3.5), p(23., -4.), &pen, 1.6, None);
++            match row.id {
++                2 | 3 => {
++                    right = 47.;
++                    let l = x + w - 37.;
++                    fill(l,cy-7.,27.,14.,7.,if row.checked {accent} else {muted})?;
++                    if !row.checked { fill(l+unit,cy-7.+unit,27.-unit*2.,14.-unit*2.,7.-unit,if lit {hover} else {bg})?; }
++                    fill(l + if row.checked {16.} else {3.},cy-4.,8.,8.,4.,if row.checked {on} else {muted})?;
++                }
++                MENU_MODES => {
++                    right = 33.;
++                    tray_icon(env,rt,if self.left {-2} else {-3},x+w-16.5,cy,ink)?;
++                }
++                _ => {}
+             }
+-            // Leave the native submenu arrow its own gutter.
+-            draw_text(&rt, &row.text, fmt, rect_f(32., 0., (w - 58.).max(1.), h), ink);
+-            rt.EndDraw(None, None)?;
++            let dx = if row.sub {34.} else {36.};
++            let fmt = if row.id==1 {&self.medium} else {&self.normal};
++            draw_text(rt,&row.text,fmt,rect_f(x+dx,y,w-dx-right,h),if row.enabled {fg} else {muted});
+         }
+         Ok(())
+     }
++}
++
++// Scale the line art with Direct2D; no dependency on optional Windows icon fonts.
++fn tray_icon(env: &D2dEnv, rt: &TrayTarget, id: i32, x: f32, y: f32, color: TrayColor) -> windows::core::Result<()> {
++    use windows::Win32::Graphics::Direct2D::Common::D2D_POINT_2F;
++    let pen = brush(rt,color)?;
++    let style = env.round_cap_stroke(false)?;
++    let p = |(u,v): (f32,f32)| D2D_POINT_2F { x:x+u*0.65, y:y+v*0.65 };
++    let line = |a,b| unsafe { rt.DrawLine(p(a),p(b),&pen,1.2,Some(&style)); };
++    let path = |points: &[(f32,f32)]| for pair in points.windows(2) { line(pair[0],pair[1]); };
++    let arc = |rx:f32,ry:f32,dy:f32,a:f32,b:f32| {
++        let pt = |n: usize| {
++            let (s,c) = (a+(b-a)*(n as f32)/32.).to_radians().sin_cos();
++            (rx*c,dy+ry*s)
++        };
++        for n in 0..32 { line(pt(n),pt(n+1)); }
++    };
++    match id {
++        MENU_SEND => path(&[(9.,-9.),(-9.,-1.5),(-1.5,1.5),(1.5,9.),(9.,-9.),(-1.5,1.5)]),
++        MENU_RECEIVE => {
++            line((0.,-9.),(0.,3.)); path(&[(-5.,-2.),(0.,3.),(5.,-2.)]);
++            path(&[(-8.,2.),(-8.,7.),(-7.,8.),(7.,8.),(8.,7.),(8.,2.)]);
++        }
++        MENU_HISTORY => {
++            arc(9.,9.,0.,180.,500.);
++            path(&[(-9.,-7.),(-9.,-1.),(-4.,-1.)]);
++            path(&[(0.,-5.),(0.,0.),(3.,2.)]);
++        }
++        2 => {
++            arc(9.,9.,-1.,133.,407.); arc(5.,5.,-1.,137.,403.);
++            path(&[(0.,0.),(-3.,9.),(3.,9.),(0.,0.)]);
++        }
++        3 => {
++            path(&[(0.,-10.),(-8.,-7.),(-8.,-1.),(-7.,3.),(-4.,7.),(0.,10.),(4.,7.),(7.,3.),(8.,-1.),(8.,-7.),(0.,-10.)]);
++            path(&[(-3.5,0.),(-1.,2.5),(3.8,-2.5)]);
++        }
++        MENU_MODES => {
++            arc(9.,9.,0.,0.,360.);arc(3.7,9.,0.,0.,360.);line((-9.,0.),(9.,0.));
++        }
++        -2 => path(&[(2.6,-4.8),(-2.2,0.),(2.6,4.8)]),
++        -3 => path(&[(-2.6,-4.8),(2.2,0.),(-2.6,4.8)]),
++        7 => {
++            for r in [15.,10.,5.] { arc(r,r,8.,228.,312.); }
++            line((-0.35,7.5),(0.35,7.5));
++        }
++        9 => { arc(8.5,8.5,0.,-54.,234.); line((0.,-9.),(0.,0.)); }
++        10 => {
++            path(&[(-4.,-7.),(-8.,-7.),(-8.,9.),(8.,9.),(8.,-7.),(4.,-7.)]);
++            path(&[(-4.,-9.),(4.,-9.),(4.,-5.),(-4.,-5.),(-4.,-9.)]);
++            for (dx,dy) in [(-3.5,2.),(0.,-1.),(3.5,1.)] { line((dx,dy),(dx,5.)); }
++        }
++        _ => {}
++    }
++    Ok(())
++}
+ 
+-    unsafe fn message(&self, msg: u32, lp: LPARAM) -> bool {
+-        use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODT_MENU};
+-        // Only handle our registered item data. Never dereference an itemData
+-        // pointer supplied by another menu or a stale Windows notification.
+-        if msg == WM_MEASUREITEM {
+-            let m = unsafe { &mut *(lp.0 as *mut MEASUREITEMSTRUCT) };
+-            if m.CtlType != ODT_MENU { return false; }
+-            let Some(i) = self.rows.iter().position(|r| r.data() == m.itemData) else { return false };
+-            m.itemWidth = self.widths[i];
+-            m.itemHeight = (34. * self.scale).round() as u32;
+-            true
+-        } else if msg == WM_DRAWITEM {
+-            let d = unsafe { &*(lp.0 as *const DRAWITEMSTRUCT) };
+-            if d.CtlType != ODT_MENU { return false; }
+-            let Some(row) = self.rows.iter().find(|r| r.data() == d.itemData) else { return false };
+-            self.paint(row, d).is_ok()
+-        } else { false }
++unsafe extern "system" fn flyout_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
++    if msg == WM_CLOSE || msg == WM_CANCELMODE || msg == WM_DISPLAYCHANGE || msg == WM_DPICHANGED
++        || (msg == WM_ACTIVATE && wp.0 & 0xffff == 0) {
++        // Defer destruction to the STA loop, including synchronously sent events.
++        unsafe { let _ = PostMessageW(hwnd, MENU_DISMISS, WPARAM(0), LPARAM(0)); }
++        return LRESULT(0);
++    }
++    unsafe { DefWindowProcW(hwnd,msg,wp,lp) }
++}
++
++struct TrayFlyout {
++    hwnd: HWND,
++    menu: TrayMenu,
++    layout: TrayLayout,
++    dark: bool,
++    hot: Option<usize>,
++    expanded: bool,
++    pressed: Option<usize>,
++    pending: bool,
++}
++impl Drop for TrayFlyout {
++    fn drop(&mut self) {
++        unsafe {
++            let _ = KillTimer(self.hwnd,1);
++            let _ = DestroyWindow(self.hwnd);
++        }
++    }
++}
++impl TrayFlyout {
++    fn open(owner: HWND, snap: &ShellUiSnapshot, env: &D2dEnv) -> Option<Self> {
++        if native_navigation_needed() { return None; }
++        let menu = TrayMenu::build(snap)?;
++        let pt = cursor_position();
++        let k = dpi_scale_at(pt,owner) as f32;
++        let layout = TrayLayout::new(&menu,env,k,pt,monitor_rects_at(pt).1)?;
++        let class = HSTRING::from("QingDrop.Tray.Flyout");
++        static REGISTERED: std::sync::Once = std::sync::Once::new();
++        REGISTERED.call_once(||register_window_class_hstring(&class,Some(flyout_proc)));
++        unsafe {
++            let hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
++                &class,w!("轻传 QingDrop"),WS_POPUP,layout.x,layout.y,layout.width,layout.height,
++                None,None,GetModuleHandleW(None).ok()?,None).ok()?;
++            let fly = Self { hwnd, menu, layout, dark:snap.theme.dark, hot:None,
++                expanded:false, pressed:None, pending:false };
++            fly.render(env).ok()?;
++            let _ = ShowWindow(hwnd,SW_SHOW);
++            if !SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() != hwnd { return None; }
++            Some(fly)
++        }
++    }
++    fn render(&self, env: &D2dEnv) -> windows::core::Result<()> {
++        let l = &self.layout;
++        let mut result = Ok(());
++        let surface = LayeredSurface::render(env,l.width,l.height,96.*l.scale,|rt|{
++            result = l.draw(env,rt,&self.menu,self.dark,self.expanded,self.hot);
++        })?;
++        result?;
++        surface.present(self.hwnd,l.x,l.y)
++    }
++    fn under_cursor(&self) -> Option<usize> {
++        let p = cursor_position();
++        let l = &self.layout;
++        l.hit(&self.menu,self.expanded,(p.x-l.x) as f32/l.scale,(p.y-l.y) as f32/l.scale)
++    }
++    fn enter_modes(&mut self) {
++        self.expanded = true;
++        self.hot = self.menu.rows.iter().position(|r| r.sub && r.checked)
++            .or_else(||self.menu.rows.iter().position(|r| r.sub));
++    }
++    fn back(&mut self) {
++        self.expanded = false;
++        self.hot = self.menu.rows.iter().position(|r|r.id==MENU_MODES);
++    }
++    fn move_by_key(&mut self, key: usize) {
++        let sub = self.hot.is_some_and(|i| self.menu.rows[i].sub);
++        let list: Vec<_> = self.menu.rows.iter().enumerate().filter(|(_,r)|r.sub==sub && r.enabled)
++            .map(|(i,_)|i).collect();
++        if list.is_empty() { return; }
++        let index = list.iter().position(|i|Some(*i)==self.hot);
++        let n = list.len();
++        self.hot = Some(list[match key {
++            36 => 0, 35 => n-1,
++            38 => (index.unwrap_or(0)+n-1)%n,
++            _ => index.map_or(0,|j|(j+1)%n),
++        }]);
++        self.expanded = sub;
++    }
++    // Return None to keep tracking, zero to dismiss and a command id to invoke.
++    // Never consume the host's STOP, discovery or OLE messages in a modal loop.
++    fn input(&mut self, msg: &MSG, env: &D2dEnv) -> Option<i32> {
++        let was = (self.hot,self.expanded);
++        match msg.message {
++            MENU_DISMISS | WM_SYSKEYDOWN | WM_MBUTTONDOWN => return Some(0),
++            WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
++                self.pending = false;
++                self.pressed = self.under_cursor();
++                if self.pressed.is_none() { return Some(0); }
++            }
++            WM_LBUTTONUP | WM_RBUTTONUP => {
++                let index = self.pressed.take()?;
++                if self.under_cursor() != Some(index) { return Some(0); }
++                let id = self.menu.rows[index].id;
++                if id != MENU_MODES { return Some(id); }
++                self.hot = Some(index);
++                self.expanded = true;
++            }
++            WM_MOUSEMOVE | WM_TIMER => {
++                if msg.message == WM_TIMER {
++                    unsafe { let _ = KillTimer(self.hwnd,1); }
++                    if !std::mem::take(&mut self.pending) { return None; }
++                }
++                let hit = self.under_cursor();
++                let in_modes = hit.is_some_and(|i| {
++                    let r = &self.menu.rows[i];
++                    r.sub || r.id == MENU_MODES
++                });
++                if self.expanded && !in_modes && msg.message == WM_MOUSEMOVE {
++                    // Allow diagonal movement from the parent row to either
++                    // end of the submenu without closing it mid-crossing.
++                    if !self.pending && unsafe { SetTimer(self.hwnd,1,210,None) } != 0 {
++                        self.pending = true;
++                    }
++                    if self.pending { return None; }
++                }
++                self.pending = false;
++                self.hot = hit;
++                self.expanded = in_modes;
++            }
++            WM_KEYDOWN => {
++                self.pending = false;
++                let key = msg.wParam.0;
++                match key {
++                    9 => return Some(0),
++                    27 if !self.expanded => return Some(0),
++                    27 => self.back(),
++                    37 | 39 => {
++                        if (key == 37) == self.layout.left {
++                            if self.hot.is_some_and(|i|self.menu.rows[i].id == MENU_MODES) {
++                                self.enter_modes();
++                            }
++                        } else if self.expanded { self.back(); }
++                    }
++                    35 | 36 | 38 | 40 => self.move_by_key(key),
++                    13 | 32 => {
++                        let row = &self.menu.rows[self.hot?];
++                        if row.id == MENU_MODES { self.enter_modes(); }
++                        else if row.enabled { return Some(row.id); }
++                    }
++                    _ => {}
++                }
++            }
++            _ => {}
++        }
++        if was != (self.hot,self.expanded) && self.render(env).is_err() { return Some(0); }
++        None
+     }
+ }
+ 
+@@ -2141,13 +2395,13 @@ const MENU_SEND: i32 = 21;
+ const MENU_RECEIVE: i32 = 22;
+ const MENU_HISTORY: i32 = 23;
+ 
+-struct TrayMenu<'a> {
++struct TrayMenu {
+     handle: HMENU,
+-    actions: Vec<(&'a String, &'a crate::contract::ShellPluginMenuItem)>,
+-    rows: std::rc::Rc<[TrayLabel]>,
++    actions: Vec<(String, crate::contract::ShellPluginMenuItem)>,
++    rows: Vec<TrayLabel>,
+ }
+ 
+-impl Drop for TrayMenu<'_> {
++impl Drop for TrayMenu {
+     fn drop(&mut self) {
+         unsafe {
+             let _ = DestroyMenu(self.handle);
+@@ -2155,20 +2409,25 @@ impl Drop for TrayMenu<'_> {
+     }
+ }
+ 
+-impl<'a> TrayMenu<'a> {
+-    fn build(snapshot: &'a ShellUiSnapshot) -> Option<Self> {
++impl TrayMenu {
++    fn build(snapshot: &ShellUiSnapshot) -> Option<Self> {
+         let t = &snapshot.strings;
+         let mut rows = Vec::new();
+-        let mut append = |menu, id, label: &str, flags| unsafe {
++        let menu = unsafe { CreatePopupMenu().ok()? };
++        let mut append = |parent: HMENU, id: usize, label: &str, flags: MENU_ITEM_FLAGS| unsafe {
+             let text = HSTRING::from(label.replace('&', "&&").as_str());
+-            let pos = u32::try_from(GetMenuItemCount(menu)).ok()?;
+-            AppendMenuW(menu, flags, id, &text).ok()?;
+-            rows.push(TrayLabel::new(menu, pos, label, id == 1));
++            let pos = u32::try_from(GetMenuItemCount(parent)).ok()?;
++            AppendMenuW(parent, flags, id, &text).ok()?;
++            rows.push(TrayLabel {
++                id: if flags.0 & MF_POPUP.0 != 0 { MENU_MODES } else { id as i32 },
++                text:label.to_owned(), sub:parent!=menu, pos,
++                enabled:flags.0 & (MF_GRAYED.0 | MF_DISABLED.0) == 0,
++                checked:flags.0 & MF_CHECKED.0 != 0,
++            });
+             Some(())
+         };
+         let check = |on| if on { MF_CHECKED } else { MF_STRING };
+         unsafe {
+-            let menu = CreatePopupMenu().ok()?;
+             let mut result = Self { handle: menu, actions: Vec::new(), rows: Default::default() };
+             let panel = match L::code() {
+                 "zh" => ["打开轻传", "发送文件", "接收文件", "传输记录", "退出轻传"],
+@@ -2207,7 +2466,7 @@ impl<'a> TrayMenu<'a> {
+                     let mut flags = check(item.checked);
+                     if !item.enabled { flags |= MF_GRAYED; }
+                     append(menu, 100 + result.actions.len(), &item.label, flags)?;
+-                    result.actions.push((&group.plugin_id, item));
++                    result.actions.push((group.plugin_id.clone(), item.clone()));
+                 }
+             }
+             AppendMenuW(menu, MF_SEPARATOR, 0, None).ok()?;
+@@ -2215,7 +2474,7 @@ impl<'a> TrayMenu<'a> {
+             append(menu, 10, t.tray_report.trim_end_matches(['.', '…']), MF_STRING)?;
+             AppendMenuW(menu, MF_SEPARATOR, 0, None).ok()?;
+             append(menu, 9, panel[4], MF_STRING)?;
+-            result.rows = rows.into();
++            result.rows = rows;
+             Some(result)
+         }
+     }
+@@ -2262,26 +2521,14 @@ fn tray_anchor(pt: POINT, work: PixelRect, scale: f64) -> (POINT, u32) {
+     (at, flags)
+ }
+ 
+-fn native_menu(hwnd: HWND, snapshot: &ShellUiSnapshot, env: &D2dEnv) -> Option<ShellEvent> {
+-    let mut menu = TrayMenu::build(snapshot)?;
+-    let high_contrast = tray_high_contrast();
+-    if !high_contrast { dark_menus(snapshot.theme.dark); }
++fn native_menu(hwnd: HWND, snapshot: &ShellUiSnapshot) -> Option<ShellEvent> {
++    let menu = TrayMenu::build(snapshot)?;
++    if !native_navigation_needed() { dark_menus(snapshot.theme.dark); }
+     let mut pt = POINT::default();
+     unsafe { GetCursorPos(&mut pt).ok()?; }
+     let scale = dpi_scale_at(pt, hwnd);
+     let work = monitor_rects_at(pt).1;
+     let (pt, flags) = tray_anchor(pt, work, scale);
+-    let paint = if high_contrast { None } else {
+-        match TrayPaint::new(&menu, env, scale as f32, work.width(), snapshot.theme.dark) {
+-            Ok(paint) => Some(paint),
+-            Err(e) => {
+-                // Discard partially styled rows; retain a complete native menu.
+-                tracing::debug!("tray menu drawing unavailable: {e}");
+-                menu = TrayMenu::build(snapshot)?;
+-                None
+-            }
+-        }
+-    };
+     // The native scroll arrows keep plugin commands reachable even at high DPI.
+     let max_height = (work.height() - (24. * scale).ceil() as i32).max(1) as u32;
+     unsafe {
+@@ -2294,10 +2541,7 @@ fn native_menu(hwnd: HWND, snapshot: &ShellUiSnapshot, env: &D2dEnv) -> Option<S
+     }
+     unsafe {
+         let _ = SetForegroundWindow(hwnd);
+-        let previous = ACTIVE_TRAY.with(|slot| slot.replace(paint));
+-        let cmd = TrackPopupMenuEx(menu.handle, flags,
+-            pt.x, pt.y, hwnd, None).0;
+-        let _ = ACTIVE_TRAY.with(|slot| slot.replace(previous));
++        let cmd = TrackPopupMenuEx(menu.handle, flags, pt.x, pt.y, hwnd, None).0;
+         let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
+         menu.event(snapshot, cmd)
+     }
+@@ -2578,9 +2822,8 @@ mod menu_tests {
+         assert_eq!(flags & (TPM_BOTTOMALIGN.0 | TPM_RIGHTALIGN.0), 0);
+     }
+     #[test]
+-    fn native_tray_checks_submenus_and_plugins_share_inset_selection() {
+-        use windows::Win32::{Graphics::Gdi::GetPixel,
+-            UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODT_MENU, ODS_SELECTED, ODS_DISABLED, ODS_CHECKED, ODS_FLAGS}};
++    fn tray_surface_keeps_full_highlight_and_one_pixel_separators() {
++        use windows::Win32::Graphics::Gdi::GetPixel;
+         let mut snap = ShellUiSnapshot::default();
+         snap.strings = crate::contract::ShellLocalizedStrings::from_core_l10n();
+         snap.mode = "concurrent".into();
+@@ -2593,64 +2836,55 @@ mod menu_tests {
+             ..Default::default()
+         });
+         let env = D2dEnv::new().unwrap();
+-        let frame = LayeredSurface::render(&env, 640, 120, 96., |_| {}).unwrap();
+-        let pixel = |x, y| unsafe { GetPixel(frame.mem_dc, x, y).0 };
+-        for (k, dark) in [(1., false), (1.25, true), (1.5, false), (1.75, true), (2., false), (2.5, true)] {
+-            let menu = TrayMenu::build(&snap).unwrap();
+-            let paint = TrayPaint::new(&menu, &env, k, 1920, dark).unwrap();
+-            assert_eq!(menu.rows.len(), 17); // 11 commands + 4 modes + 2 plugin rows
+-            let mut submenu_rows = 0;
+-            for row in menu.rows.iter() {
+-                if row.parent != menu.handle { submenu_rows += 1; }
+-                let mut info = MENUITEMINFOW {
+-                    cbSize: size_of::<MENUITEMINFOW>() as u32,
+-                    fMask: MIIM_FTYPE | MIIM_BITMAP | MIIM_DATA,
+-                    ..Default::default()
+-                };
+-                unsafe { GetMenuItemInfoW(row.parent, row.pos, true, &mut info).unwrap(); }
+-                assert_ne!(info.fType.0 & MFT_OWNERDRAW.0, 0);
+-                assert!(info.hbmpItem.is_invalid());
+-                assert_eq!(info.dwItemData, row.data());
+-                assert_eq!(row.name.cchWText as usize, row.text.encode_utf16().count());
+-                let mut m = MEASUREITEMSTRUCT { CtlType: ODT_MENU, itemData: info.dwItemData, ..Default::default() };
+-                unsafe { assert!(paint.message(WM_MEASUREITEM, LPARAM(std::ptr::addr_of_mut!(m) as isize))); }
+-                assert_eq!(m.itemHeight, (34. * k).round() as u32);
+-                assert!(m.itemWidth >= (158. * k) as u32);
++        let menu = TrayMenu::build(&snap).unwrap();
++        assert_eq!(menu.rows.len(),17);
++        assert_eq!(menu.rows.iter().filter(|r|r.sub).count(),4);
++        assert_eq!(TRAY_TEXT_DIP,12.);
++        assert!(menu.rows.iter().any(|r| r.id==100 && r.checked && r.enabled));
++        let modes = menu.rows.iter().position(|r|r.id==MENU_MODES).unwrap();
++        let work = PixelRect { left:-2800, top:-200, right:-100, bottom:1660 };
++        let pt = POINT {x:-105,y:1659};
++        for (k,dark) in [(1.,false),(1.25,true),(1.5,false),(1.75,true),(2.,false),(2.5,true)] {
++            let l = TrayLayout::new(&menu,&env,k,pt,work).unwrap();
++            assert!(l.left && l.x>=work.left && l.y>=work.top);
++            assert!(l.x+l.width<=work.right && l.y+l.height<=work.bottom);
++            assert!(l.sub.0+l.sub.2<l.main.0 && l.sub.1+l.sub.3<=l.main.1+l.main.3);
++            assert_eq!(l.rules.len(),5);
++            for (i,&(x,y,w,h)) in l.boxes.iter().enumerate() {
++                let row = &menu.rows[i];
++                assert_eq!(h, if row.id==1 {35.} else {32.});
++                assert_eq!(l.hit(&menu,true,x+w/2.,y+h/2.),row.enabled.then_some(i));
++                if row.sub {assert!(l.hit(&menu,false,x+1.,y+1.).is_none());}
+             }
+-            assert_eq!(submenu_rows, 4);
+-            // Nonzero origin and odd widths expose whole-window or DPI errors.
+-            let rc = RECT { left: 9, top: 7, right: 9 + (202. * k).round() as i32 + 1, bottom: 7 + (34. * k).round() as i32 };
+-            let (x, y) = (rc.right - (14. * k).round() as i32, (rc.top + rc.bottom) / 2);
+-            for row in menu.rows.iter().filter(|r| r.parent != menu.handle || r.pos == 8) {
+-                let mut d = DRAWITEMSTRUCT {
+-                    CtlType: ODT_MENU, hDC: frame.mem_dc, rcItem: rc, itemData: row.data(), ..Default::default()
+-                };
+-                let draw = |item: &DRAWITEMSTRUCT| unsafe {
+-                    assert!(paint.message(WM_DRAWITEM, LPARAM(item as *const _ as isize)));
+-                };
+-                draw(&d);
+-                let base = pixel(x, y);
+-                d.itemState = ODS_SELECTED;
+-                draw(&d);
+-                let hover = pixel(x, y);
+-                assert_ne!(base, hover);
+-                assert_eq!(pixel(rc.left + (9. * k).round() as i32, y), hover);
+-                for edge in [pixel(rc.left, y), pixel(rc.right - 1, y), pixel(x, rc.top), pixel(x, rc.bottom - 1)] {
+-                    assert_eq!(edge, base);
+-                }
+-                d.itemState = ODS_FLAGS(ODS_SELECTED.0 | ODS_CHECKED.0);
+-                draw(&d);
+-                let tick = rc.left + (19. * k).round() as i32;
+-                assert!((y-2..=y+2).any(|line| pixel(tick, line) != hover));
+-                d.itemState = ODS_FLAGS(ODS_DISABLED.0 | ODS_SELECTED.0);
+-                draw(&d);
+-                assert_eq!(pixel(x, y), base);
+-                assert_eq!(pixel(tick, y), base);
+-                d.itemState = Default::default();
+-                draw(&d);
+-                assert_eq!(pixel(x, y), base);
++            let base = if dark {0x392c20} else {0xfefbf9};
++            let rule = if dark {0x4c4136} else {0xece3db};
++            let lit = if dark {0x5c4835} else {0xf8efe8};
++            let surface = LayeredSurface::render(&env,l.width,l.height,96.*k,|rt|{
++                l.draw(&env,rt,&menu,dark,true,Some(modes)).unwrap();
++            }).unwrap();
++            let px = |v:f32| (v*k).round() as i32;
++            let pixel = |x,y| unsafe {GetPixel(surface.mem_dc,x,y).0 & 0xffffff};
++            for &y in &l.rules {
++                let x = px(l.main.0+42.);
++                assert_eq!(pixel(x,px(y)),rule);
++                assert_eq!(pixel(x,px(y)-1),base);
++                assert_eq!(pixel(x,px(y)+1),base);
++                assert_eq!(pixel(px(l.main.0+10.),px(y)),base);
+             }
++            let (x,y,w,h) = l.boxes[modes];
++            let mid = px(y+h/2.);
++            for pos in [x+4.,x+w-4.] {assert_eq!(pixel(px(pos),mid),lit);}
++            for pos in [x-2.,x+w+2.] {assert_eq!(pixel(px(pos),mid),base);}
++            let active = menu.rows.iter().position(|r|r.sub && r.checked).unwrap();
++            let (sx,sy,_,sh) = l.boxes[active];
++            assert!((px(sx+10.)..px(sx+25.)).any(|tx|
++                (px(sy+sh/2.-5.)..px(sy+sh/2.+5.)).any(|ty|pixel(tx,ty)!=base)));
++            let (ax,ay,aw,ah) = l.boxes[menu.rows.iter().position(|r| r.id==2).unwrap()];
++            assert_ne!(pixel(px(ax+aw-30.),px(ay+ah/2.)),base);
+         }
++        let right = TrayLayout::new(&menu,&env,1.25,POINT{x:-2750,y:-100},work).unwrap();
++        assert!(!right.left && right.main.0+right.main.2 < right.sub.0);
++        assert!(TrayLayout::new(&menu,&env,2.,pt,PixelRect{bottom:300,..work}).is_none());
+     }
+     #[test]
+     fn taskbar_restart_requires_a_registered_message() {

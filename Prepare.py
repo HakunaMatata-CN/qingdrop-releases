@@ -297,9 +297,9 @@ def integrate(revision=0):
     extras = [updater,gp+'about.rs']
     patch = checked('revision.patch',extras)
     zh = '轻传维护更新\n' + '\n'.join('- ' + s for s in UI_NOTES)
-    en = ('QingDrop maintenance\n- Improved Apple sign-in feedback and spacing.\n'
-          '- Refined tray menu selection, unsaved settings indicators and update messages.\n'
-          '- Reuse verified network drivers and preserve standard user privileges after installation.')
+    en = ('QingDrop maintenance\n- Redrew tray menus with 12 DIP labels, fine separators and full-row highlights.\n'
+          '- Removed the pin button. Staging files or sending keeps the drop window open.\n'
+          '- Added files stay below the devices. Closing the drop window keeps the staged files.')
     for key, value in [(b'@REVISION@', floor), (b'@REVISION_ZH@',zh), (b'@REVISION_EN@',en)]:
         require(patch.count(key) == 1, 'Review revision marker')
         if isinstance(value, str):
@@ -308,6 +308,8 @@ def integrate(revision=0):
     apply_ui(patch)
     detail = [gp+'identity.rs',host]+[gp+s+'.rs' for s in ('about','desk','live','radar')]
     apply_ui(checked('interface.patch',detail))
+    apply_ui(checked('popup.patch',[gp+'shell.rs',host]))
+    apply_ui(checked('flyout.patch',[host]))
     settings = [gp+s+'.rs' for s in ('general','network','pages','preferences')]
     apply_ui(checked('highlight-gpui3.patch' if gpui3 else 'highlight-gpui2.patch',settings))
     return set(choices)|UI|additional|fixes|review|{f.decode() for f in files+paths}|set(extras+detail+settings)

@@ -12,13 +12,12 @@ VERSION = re.compile(rf'{PRODUCT.pattern}(?:\.[1-9][0-9]{{0,4}})?')
 # cannot pick an older release. Always select the newest eligible Windows
 # release in each channel first. A new upstream release starts at revision 0.
 MAINTENANCE = {
-    '3.7.4': (2, '1568720919816cc937c892ef412ea119bde37ee6'),
+    '3.7.4': (3, '1568720919816cc937c892ef412ea119bde37ee6'),
 }
 UI_NOTES = (
-    '调整 Apple 账号登录进度条和接收范围选项的间距，补充登录错误说明。',
-    '优化托盘菜单高亮，返回设置时用小圆点标出未保存的更改。',
-    '更新检查成功且没有新版本时显示“已是最新版本”。',
-    '安装时复用已核验的网络驱动，安装完成后优先以普通权限打开轻传。',
+    '托盘右键菜单改为 12 号字，统一图标和行高，修复深色模式下的白条和高亮截断。',
+    '拖拽小窗取消置顶按钮，有暂存文件或正在发送时自动保持显示。',
+    '设备在上，暂存文件在下。再次拖入可追加文件，收起小窗后保留暂存内容。',
 )
 
 def product(version):
