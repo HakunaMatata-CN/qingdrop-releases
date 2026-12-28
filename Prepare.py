@@ -285,7 +285,12 @@ def integrate():
     files = [b'scripts/build-installer.ps1']
     require(re.findall(br'^diff --git a/(\S+) b/\1$',handoff,flags=re.M)==files,'Review firmware staging target')
     subprocess.run([*cmd,'-'],input=handoff,check=True)
-    return set(choices)|UI|design|fixes|review|{'scripts/build-installer.ps1'}
+    # QingDrop: device labels, plugin actions, independent author notes.
+    handoff = (ROOT/'review9.patch').read_bytes().replace(b'\r\n',b'\n')
+    files = [b'rust/crates/nekodrop-core/src/updater.rs', b'rust/crates/nekodrop-gpui/src/about.rs', b'rust/crates/nekodrop-gpui/src/identity.rs', b'rust/crates/nekodrop-gpui/src/live.rs', b'rust/crates/nekodrop-gpui/src/live/upstream.rs', b'rust/crates/nekodrop-gpui/src/nearby.rs', b'rust/crates/nekodrop-gpui/src/preferences.rs', b'rust/crates/nekodrop-gpui/src/radar.rs', b'rust/crates/nekodrop-gpui/src/shop.rs']
+    require(re.findall(br'^diff --git a/(\S+) b/\1$',handoff,flags=re.M)==files,'Review desktop update targets')
+    subprocess.run([*cmd,'-'],input=handoff,check=True)
+    return set(choices)|UI|design|fixes|review|{f.decode() for f in files}|{'scripts/build-installer.ps1'}
 
 def snapshot():
     with zipfile.ZipFile('source.zip','w',zipfile.ZIP_DEFLATED) as z:

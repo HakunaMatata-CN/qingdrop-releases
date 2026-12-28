@@ -1,0 +1,905 @@
+diff --git a/rust/crates/nekodrop-core/src/updater.rs b/rust/crates/nekodrop-core/src/updater.rs
+index 43f3e8b2b6e00572f42c52259f5b887e37a6c575..feae1acf89cc3a112cf06c8011d0bcf06173155a 100644
+--- a/rust/crates/nekodrop-core/src/updater.rs
++++ b/rust/crates/nekodrop-core/src/updater.rs
+@@ -659,6 +659,9 @@ fn parse_releases_with_prefix(
+ fn installed_floor(version: &str) -> NumericVersion {
+     let (base, prerelease) = version.split_once('-').unwrap_or((version, ""));
+     let mut v = NumericVersion::parse(base).expect("invalid product version");
++    // A single in-place UI distribution refresh. Product and installer
++    // versions stay upstream; older clients must see the fourth tag component.
++    if version == "3.7.4" { v.revision = Some(1); }
+     if !prerelease.is_empty() {
+         // Previous representable numeric version, including four-part tags.
+         let (major,minor,patch,revision) = v.key();
+diff --git a/rust/crates/nekodrop-gpui/src/about.rs b/rust/crates/nekodrop-gpui/src/about.rs
+index 3639aacdd776011c21d4029baf8ff976a7229116..43f5f9bd21638265458de8436c1a3eb306e29124 100644
+--- a/rust/crates/nekodrop-gpui/src/about.rs
++++ b/rust/crates/nekodrop-gpui/src/about.rs
+@@ -250,6 +250,25 @@ fn local_release_notes_use_exact_version_and_language() {
+     assert!(!version_log(include_str!("../../../../CHANGELOG.md"), nekodrop_core::APP_VERSION).is_empty());
+ }
+ 
++// Render links as plain labels. Only a fixed GitHub tag URL can be opened.
++fn notes_text(mut src:&str)->String {
++    let mut out=String::new();
++    while let Some((before,rest))=src.split_once('[') {
++        out.push_str(before);
++        let Some((label,url))=rest.split_once("](") else { out.push('[');out.push_str(rest);return out; };
++        let Some((_,tail))=url.split_once(')') else { out.push('[');out.push_str(rest);return out; };
++        out.push_str(label);
++        src=tail;
++    }
++    out.push_str(src);
++    out
++}
++
++#[::core::prelude::v1::test]
++fn release_body_cannot_supply_a_download_link() {
++    assert_eq!(notes_text("查看[说明](https://example.org/)及[项目](https://example.org/path)"),"查看说明及项目");
++}
++
+ fn button_width(cx: &App, label: &str) -> f32 {
+     forms::grid(pages::measure_text(cx, label, 13., FontWeight::SEMIBOLD) + 20.).clamp(100., 156.)
+ }
+@@ -267,10 +286,18 @@ impl Ui {
+             "store.checkUpdates"
+         });
+         let w = (button_width(cx, &title) + 12.).max(116.);
+-        let status = forms::wrap_hint(cx, self.state.update_status.clone(), 380.);
++        let mut status = self.state.update_status.clone();
++        if self.state.author_unavailable && self.state.download.is_none() {
++            if !status.is_empty() { status.push('\n'); }
++            status.push_str(desk::tr("未能读取 NekoDrop 的版本信息，请稍后重试。","Could not check NekoDrop releases. Try again later."));
++        }
++        let status = forms::wrap_hint(cx, status, 380.);
+         let extra = if status.is_empty() {0.} else {forms::height(cx, &status, 380.) + 6.};
+         let mid = 48. + extra * 0.5;
+-        let (logo, action) = if let Some(d) = &self.state.download {
++        let (logo, action) = if self.state.checking_client {
++            (desk::logo(21.,mid-30.,60.,win), desk::disabled(672.-w, mid-17., w,
++                desk::tr("检查中…","Checking…").to_owned()).into_any_element())
++        } else if let Some(d) = &self.state.download {
+             (download_logo(21., mid-30., 60., d, self.still, win),
+              desk::disabled(672.-w, mid-17., w, title).into_any_element())
+         } else {
+@@ -324,6 +351,66 @@ impl Ui {
+                 .child(forms::note(23.,55.,648.,detail,text)));
+             *top += detail + 76. + forms::GAP;
+         }
++        self.author_notices(root,top,cx)
++    }
++
++    // These are read-only notes, never an Action::Update or an executable URL.
++    fn author_notices(&self, mut root:Div, top:&mut f32, cx:&mut Context<Self>)->Div {
++        use desk::tr;
++        let available = self.state.update_tag.as_deref().and_then(nekodrop_core::updater::NumericVersion::parse);
++        let visible = self.state.author_releases.iter()
++            .filter(|r| available.is_none_or(|v| r.version>v) &&
++                (!r.preview || self.options.get(8).copied().unwrap_or(false)))
++            .collect::<Vec<_>>();
++        let Some(newest)=visible.first() else {return root};
++        let open=self.prefs.author_expanded;
++        let channel = |preview| if preview {tr("预览版","Preview")} else {tr("正式版","Stable")};
++        let title=format!("NekoDrop {}  ·  {}",newest.version,channel(newest.preview));
++        let hint=tr("原作者已发布。这里可查看更新说明，安装请以轻传版本为准。",
++                    "Release notes from the original project. Only QingDrop updates can be installed.");
++        let row=at(0.,0.,694.,68.).rounded(px(12.)).hover(|s|s.bg(rgb(TINT)))
++            .child(desk::glyph("history",23.,24.,20.,TEAL))
++            .child(strong(txt(58.,22.,566.,title,14.,INK)))
++            .child(txt(58.,46.,583.,hint,12.,SUB))
++            .child(desk::glyph(if open {"chev_up"}else{"chev_down"},653.,25.,18.,SUB));
++        let group=forms::sheet(*top,70.).overflow_hidden().child(press(row,926_110,cx,|s,_,_| {
++            s.prefs.author_expanded ^= true;
++            s.prefs.author_index=0;
++        }));
++        root=root.child(group);
++        *top+=70.+forms::GAP;
++        if !open { return root; }
++        let index=self.prefs.author_index.min(visible.len()-1);
++        let chosen=visible[index];
++        let mut y=12.;
++        let mut x=20.;
++        let mut tabs=div();
++        for (i,row) in visible.iter().enumerate() {
++            let text=row.version.to_string();
++            let w=(pages::measure_text(cx,&text,13.,FontWeight::MEDIUM)+26.).ceil().max(72.);
++            if x+w>674. {x=20.; y+=38.;}
++            let tab=at(x,y,w,32.).rounded(px(7.)).hover(|s|s.bg(rgb(TINT)))
++                .when(i==index,|d|d.bg(rgb(TINT)))
++                .child(center(w/2.,16.,w-8.,text,13.,if i==index {TEAL}else{SUB}));
++            tabs=tabs.child(press(tab,926_120+i,cx,move|s,_,_|s.prefs.author_index=i));
++            x+=w+6.;
++        }
++        y+=50.;
++        let raw=readable_notes(&chosen.body,L::code().starts_with("zh"));
++        let text=if raw.is_empty() { tr("暂无更新说明。","No release notes available.").to_owned() }
++            else { forms::wrap_hint(cx,notes_text(&raw),648.) };
++        let detail=forms::height(cx,&text,648.);
++        let head=format!("NekoDrop {}  ·  {}",chosen.version,channel(chosen.preview));
++        let link=tr("查看原文","View original");
++        let w=button_width(cx,link);
++        let page=format!("{REPO}/releases/tag/v{}",chosen.version);
++        let h=y+detail+66.;
++        root=root.child(forms::sheet(*top,h).overflow_hidden().child(tabs)
++            .child(forms::rule(23.,y-8.).w(px(648.)))
++            .child(strong(txt(23.,y+14.,610.-w,head,14.,INK)))
++            .child(click(button(671.-w,y,w,30.,link,false),926_141,cx,move|_,_,cx|cx.open_url(&page)))
++            .child(forms::note(23.,y+43.,648.,detail,text)));
++        *top+=h+forms::GAP;
+         root
+     }
+ 
+diff --git a/rust/crates/nekodrop-gpui/src/identity.rs b/rust/crates/nekodrop-gpui/src/identity.rs
+index 0bd2d5ea681ab6fa15f29cb3ee802ffe0a9c2e06..713a8e832b5efa6ca928532c97cdddca0a31b4d0 100644
+--- a/rust/crates/nekodrop-gpui/src/identity.rs
++++ b/rust/crates/nekodrop-gpui/src/identity.rs
+@@ -8,6 +8,8 @@ use serde_json::{Value, json};
+ pub struct Profile {
+     pub updates_expanded: bool,
+     pub notes_expanded: bool,
++    pub author_expanded: bool,
++    pub author_index: usize,
+     pub general: general::General,
+     pub advanced_headers: bool,
+     pub network: network::Preferences,
+diff --git a/rust/crates/nekodrop-gpui/src/live.rs b/rust/crates/nekodrop-gpui/src/live.rs
+index 9116b8769241f13a28e440d8aa1e9e13809e0845..9f427a6b0e57e0b45ef8f04708c3af19f3423b5b 100644
+--- a/rust/crates/nekodrop-gpui/src/live.rs
++++ b/rust/crates/nekodrop-gpui/src/live.rs
+@@ -29,6 +29,7 @@ mod plugin_tests;
+ mod skins;
+ mod theme_edit;
+ mod renewal;
++pub(crate) mod upstream;
+ 
+ pub(super) fn plugin_cli(args: &[String]) -> Result<i32, String> {
+     catalog::cli(args)
+@@ -168,6 +169,9 @@ pub struct Snapshot {
+     pub download: Option<crate::motion::Download>,
+     pub update_tag: Option<String>,
+     pub update_notes: String,
++    pub author_releases: Arc<Vec<upstream::Notice>>,
++    pub author_unavailable: bool,
++    pub checking_client: bool,
+     pub exit_for_update: bool,
+     pub saved: u64,
+ }
+@@ -1079,6 +1083,8 @@ async fn run(
+     let mut pending: Option<updater::Release> = None;
+     let mut updating = false;
+     let mut checked_preview = settings.preview_updates;
++    let mut generation = 0u64;
++    let mut recheck = false;
+     let mut timer = tokio::time::interval_at(
+         tokio::time::Instant::now() + Duration::from_secs(10),
+         Duration::from_secs(3600),
+@@ -1091,6 +1097,7 @@ async fn run(
+     enum Input {
+         Identity(bool,bool,bool),
+         Updated(String, Option<updater::Release>),
++        Notices(u64, bool, Option<Vec<upstream::Notice>>),
+         Downloaded(updater::Release, Result<std::path::PathBuf, String>),
+         Progress(updater::DownloadProgress),
+         Command(Option<Action>),
+@@ -1210,7 +1217,18 @@ async fn run(
+                     }
+                 }
+             }
++            Input::Notices(id, channel, rows) => {
++                if generation==id && channel==settings.preview_updates {
++                    s.author_unavailable = rows.is_none();
++                    s.author_releases = Arc::new(rows.unwrap_or_default());
++                    dirty = true;
++                }
++            }
+             Input::Updated(msg, r) => {
++                s.checking_client = false;
++                if std::mem::take(&mut recheck) && checked_preview != settings.preview_updates {
++                    let _=results.send(Input::Command(Some(Action::Update(None))));
++                }
+                 updating = false;
+                 if checked_preview != settings.preview_updates {
+                     s.update_status = L::t("update.channelChanged");
+@@ -1340,6 +1358,9 @@ async fn run(
+                         };
+                         let skipped = settings.skip_version.clone();
+                         if updating {
++                            if !automatic && tag.is_none() && checked_preview!=settings.preview_updates {
++                                recheck = true;
++                            }
+                             continue;
+                         }
+                         let tx = results.clone();
+@@ -1379,6 +1400,16 @@ async fn run(
+                             s.update_status = L::t("update.checking");
+                             let preview = settings.preview_updates;
+                             checked_preview = preview;
++                            s.checking_client = true;
++                            s.author_unavailable = false;
++                            generation = generation.wrapping_add(1);
++                            let id = generation;
++                            let notify = tx.clone();
++                            // Do not delay a QingDrop install while checking the author's feed.
++                            tokio::spawn(async move {
++                                let rows=upstream::check(preview).await;
++                                let _=notify.send(Input::Notices(id,preview,rows));
++                            });
+                             tokio::spawn(async move {
+                                 let result = updater::check_updates(
+                                     preview,
+@@ -1396,7 +1427,8 @@ async fn run(
+                                         (L::f(key, &[&r.version]), Some(r))
+                                     }
+                                     (updater::CheckStatus::UpToDate, _) => {
+-                                        (L::t("update.none"), None)
++                                        ((if L::code().starts_with("zh") { "轻传暂无可安装的更新" }
++                                            else { "No QingDrop update available" }).to_owned(), None)
+                                     }
+                                     (updater::CheckStatus::RateLimited, _) => {
+                                         (L::t("update.rateLimited"), None)
+@@ -1809,6 +1841,11 @@ async fn run(
+                             pending = None;
+                             s.update_tag = None;
+                             s.update_notes.clear();
++                            if settings.preview_updates != updated.preview_updates {
++                                generation = generation.wrapping_add(1);
++                                s.author_releases = Arc::default();
++                                s.author_unavailable = false;
++                            }
+                             s.update_status = L::t("update.channelChanged");
+                             if updated.check_updates { timer.reset_immediately(); }
+                         }
+diff --git a/rust/crates/nekodrop-gpui/src/live/upstream.rs b/rust/crates/nekodrop-gpui/src/live/upstream.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..407fcc2d7d88b7b3818e7e8b0d5b2851f808f584
+--- /dev/null
++++ b/rust/crates/nekodrop-gpui/src/live/upstream.rs
+@@ -0,0 +1,95 @@
++// SPDX-License-Identifier: GPL-2.0-only
++// QingDrop: read-only release information. This type has no URL, digest,
++// or installer fields and can never be handed to the download path.
++use nekodrop_core::updater::{NumericVersion,build_http_client};
++use serde_json::Value;
++use std::time::Duration;
++
++#[derive(Clone, Debug)]
++pub(crate) struct Notice {
++    pub version: NumericVersion,
++    pub preview: bool,
++    pub body: String,
++}
++
++fn parse(data: &Value, installed: &str, previews: bool) -> Option<Vec<Notice>> {
++    let current=NumericVersion::parse(installed.split('-').next()?)?;
++    let mut rows: Vec<_> = data.as_array()?.iter().filter_map(|r| {
++        if r["draft"] != false { return None; }
++        let preview = r["prerelease"].as_bool()?;
++        let tag=r["tag_name"].as_str()?;
++        let version=NumericVersion::parse(tag)?;
++        if (preview && !previews) || version<=current || tag!=format!("v{version}") { return None; }
++        let name=format!("nekodrop-{version}-setup.exe");
++        if !r["assets"].as_array()?.iter().any(|a| a["name"].as_str()==Some(name.as_str())
++            && a["state"]=="uploaded" && a["size"].as_u64().unwrap_or_default()>0) { return None; }
++        let body = r["body"].as_str().unwrap_or_default().chars()
++            .filter(|c| *c=='\n' || (!c.is_control() && !matches!(*c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')))
++            .take(12000).collect();
++        Some(Notice {version,preview,body})
++    }).collect();
++    rows.sort_by(|a,b| b.version.cmp(&a.version).then(a.preview.cmp(&b.preview)));
++    rows.dedup_by_key(|r|r.version);
++    rows.truncate(12);
++    Some(rows)
++}
++
++// Same proxy and trust settings as the client. No use of a third-party
++// mirror, no persistent device identifiers, no sharing of the updater cache.
++pub(super) async fn check(previews:bool) -> Option<Vec<Notice>> {
++    let http = build_http_client(Duration::from_secs(10), "QingDrop-release-notes").ok()?;
++    let mut response = http.get("https://api.github.com/repos/zheznanohana/nekodrop/releases?per_page=50")
++        .header("Accept","application/vnd.github+json").send().await.ok()?.error_for_status().ok()?;
++    let mut data = Vec::new();
++    while let Some(chunk) = response.chunk().await.ok()? {
++        if data.len()+chunk.len()>4*1024*1024 {return None;}
++        data.extend_from_slice(&chunk);
++    }
++    parse(&serde_json::from_slice(&data).ok()?,nekodrop_core::APP_VERSION,previews)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use serde_json::json;
++    fn row(version:&str,preview:bool)->Value {
++        json!({"tag_name":format!("v{version}"),"prerelease":preview,"draft":false,
++            "body":"更新内容","assets":[{"name":format!("nekodrop-{version}-setup.exe"),"size":101,"state":"uploaded"}]})
++    }
++    #[test]
++    fn preview_feed_tracks_each_newer_windows_version_without_offering_installers() {
++        let data=json!([row("3.8.1",true),row("3.7.4",false),row("3.8.3",true),row("3.8.2",true),
++            row("3.8.0",true),row("3.8.2",true)]);
++        assert!(parse(&data,"3.7.4",false).unwrap().is_empty());
++        let list=parse(&data,"3.7.4",true).unwrap();
++        assert_eq!(list.iter().map(|r|r.version.to_string()).collect::<Vec<_>>(),["3.8.3","3.8.2","3.8.1","3.8.0"]);
++        assert!(list.iter().all(|r|r.preview && r.body=="更新内容"));
++        assert!(parse(&data,"3.8.3",true).unwrap().is_empty());
++    }
++    #[test]
++    fn stable_only_excludes_drafts_unreleased_tags_and_other_assets() {
++        let mut draft=row("3.10.1",false); draft["draft"]=json!(true);
++        let mut missing=row("3.11.0",false); missing["assets"]=json!([]);
++        let data=json!([draft,missing,row("3.12.0-beta",false),row("3.10.0",false),row("3.9.0",false),row("3.11.0",true)]);
++        let list=parse(&data,"3.8.3",false).unwrap();
++        assert_eq!(list.len(),2);
++        assert_eq!(list[0].version.to_string(),"3.10.0");
++        assert!(parse(&json!({"message":"rate limit"}),"3.7.4",true).is_none());
++    }
++}
++
++#[cfg(test)]
++#[test]
++fn one_time_refresh_is_visible_only_to_older_builds() {
++    use nekodrop_core::updater::{parse_releases,DOWNLOAD_URL_PREFIX};
++    let file="QingDrop_Windows_3.7.4.1.exe";
++    let body=serde_json::json!([{"tag_name":"v3.7.4.1","prerelease":false,"draft":false,
++        "assets":[{"name":file,"digest":format!("sha256:{}", "a".repeat(64)),
++        "browser_download_url":format!("{DOWNLOAD_URL_PREFIX}v3.7.4.1/{file}")}]}]).to_string();
++    let old=NumericVersion::parse("3.7.4").unwrap();
++    let fresh=NumericVersion::parse("3.7.4.1").unwrap();
++    let seen=parse_releases(&body,old,false).unwrap().unwrap();
++    assert_eq!(seen.version,fresh);
++    assert!(parse_releases(&body,fresh,true).unwrap().is_none());
++    assert!(fresh<NumericVersion::parse("3.7.5").unwrap());
++}
+diff --git a/rust/crates/nekodrop-gpui/src/nearby.rs b/rust/crates/nekodrop-gpui/src/nearby.rs
+index 1b9c2692d17aa62d30cd7376f08ceaf53342aeb9..14ba50ac31cd23622da1a84526a907964228f772 100644
+--- a/rust/crates/nekodrop-gpui/src/nearby.rs
++++ b/rust/crates/nekodrop-gpui/src/nearby.rs
+@@ -162,6 +162,71 @@ fn split_name(full: &str, middle: usize) -> Option<(&str, &str)> {
+     Some(full.split_at(cut))
+ }
+ 
++// Some discovery packets already contain a literal "..." or "…". An
++// attached incoming request can supply the complete name. Never guess by
++// matching prefixes across nearby devices or overwrite a user-named group.
++fn advertised_prefix(name: &str) -> Option<&str> {
++    let name = name.trim_end();
++    name.strip_suffix("...").or_else(|| name.strip_suffix('…'))
++        .map(str::trim_end).filter(|s| !s.is_empty())
++}
++
++pub(super) fn radar_label(peer: &serde_json::Value) -> &str {
++    let name = field(peer, "name");
++    if peer["group"].is_string() { return name; }
++    let Some(prefix) = advertised_prefix(name) else { return name };
++    let ask = &peer["ask"];
++    let sender = field(ask,"sender").trim();
++    let id = field(ask,"peerId");
++    let address = field(ask,"peerAddress");
++    let same = (!id.is_empty() && id == field(peer,"id"))
++        || (id.is_empty() && !address.is_empty() && address == field(peer,"address"));
++    if same && !field(ask,"id").is_empty() && sender.starts_with(prefix)
++        && sender.len() > prefix.len() && advertised_prefix(sender).is_none() {
++        sender
++    } else {
++        name
++    }
++}
++
++#[::core::prelude::v1::test]
++fn radar_uses_only_names_received_for_the_same_device() {
++    use serde_json::json;
++    let full = "会议室的一加 15 · 互传设备";
++    let mut p = json!({"id":"p","name":full});
++    assert_eq!(radar_label(&p), full);
++    for reported in ["会议室的...", "会议室的…"] {
++        p = json!({"id":"p","name":reported});
++        assert_eq!(radar_label(&p), reported);
++        p["ask"] = json!({"id":"job","sender":full,"peerId":"other"});
++        assert_eq!(radar_label(&p), reported);
++        p["ask"]["peerId"] = json!("p");
++        assert_eq!(radar_label(&p), full);
++        p["group"] = json!("linked");
++        assert_eq!(radar_label(&p), reported);
++    }
++}
++
++// The general center() helper uses a shrinking flex label with automatic
++// ellipsizing. Let the shaped line retain its intrinsic width at any DPI.
++// Only the stationary scrolling viewport is allowed to clip the name.
++fn name_line(left: f32, top: f32, width: f32, height: f32, text: &str) -> Div {
++    at(left, top, width, height).flex().items_center().justify_center()
++        .child(label(text.to_owned(), NAME_SIZE, INK)
++            .font_weight(FontWeight::MEDIUM).line_height(px(height)).flex_none())
++}
++
++fn name_tip(caption: Stateful<Div>, full: String, from_source: bool) -> Stateful<Div> {
++    caption.tooltip(move |_,cx| {
++        let mut text = thai::reflow(&full, |s| pages::measure_text(cx,s,12.,FontWeight::NORMAL) <= 298.);
++        if from_source {
++            text.push('\n');
++            text.push_str(desk::tr("收到的设备名称已包含省略号。","This device advertised a name ending in an ellipsis."));
++        }
++        cx.new(|_|plugin_views::BarTip(text)).into()
++    })
++}
++
+ fn radar_name(win: &Window, index: usize, x: f32, width: f32, name: &str,
+               alone: bool, still: bool, preview_end: Option<bool>) -> (Stateful<Div>, f32) {
+     let full = name.replace(['\r','\n','\t'], " ");
+@@ -175,31 +240,36 @@ fn radar_name(win: &Window, index: usize, x: f32, width: f32, name: &str,
+     let natural = f32::from(line.width).ceil();
+     let inner = (width - NAME_PAD * 2.).max(1.);
+     let id = ("nearby-name", index);
++    let from_source = advertised_prefix(&full).is_some();
+     if natural <= inner {
+-        return (center(x,67.,width,full,NAME_SIZE,INK).font_weight(FontWeight::MEDIUM).id(id), 85.);
++        let span = natural + NAME_PAD * 2.;
++        let row = name_line(x-span/2.,57.,span,20.,&full).id(id);
++        let row = if from_source { name_tip(row,full,true) } else { row };
++        return (row, 85.);
+     }
+     if alone && size <= 13. && natural <= 2. * inner
+         && let Some(mid) = line.index_for_x(px(natural * 0.5))
+         && let Some((a,b)) = split_name(&full, mid)
+         && shape(a).width <= px(inner) && shape(b).width <= px(inner) {
+-        let row = |top, s: &str| at(0.,top,width,15.).flex().items_center().justify_center()
+-            .child(label(s.to_owned(),NAME_SIZE,INK).font_weight(FontWeight::MEDIUM).line_height(px(15.)));
+-        return (at(x-width/2.,56.,width,30.).id(id)
+-            .child(row(0.,a)).child(row(15.,b)), 93.);
++        let row = at(x-width/2.,56.,width,30.).id(id)
++            .child(name_line(0.,0.,width,15.,a)).child(name_line(0.,15.,width,15.,b));
++        let row = if from_source { name_tip(row,full,true) } else { row };
++        return (row, 93.);
+     }
++    let viewport = at(x-width/2.,57.,width,20.).id(id);
+     let caption = if still && preview_end.is_none() {
+-        let text = wireless::fit(win, &full, inner, size, FontWeight::MEDIUM);
+-        center(x,67.,width,text,NAME_SIZE,INK).font_weight(FontWeight::MEDIUM)
++        // Respect reduced motion without replacing the end of a name.
++        let span = natural + NAME_PAD * 2.;
++        viewport.overflow_x_scroll().child(
++            div().relative().w(px(span)).h(px(20.)).flex_none()
++                .child(name_line(0.,0.,span,20.,&full)))
+     } else {
+-        at(x-width/2.,57.,width,20.).overflow_hidden().child(ScrollingName {
++        viewport.overflow_hidden().child(ScrollingName {
+             index, name: full.clone(), line_width: natural + NAME_PAD,
+             travel: natural-inner, preview_end,
+         })
+     };
+-    (caption.id(id).tooltip(move |_,cx| {
+-        let text = thai::reflow(&full, |s| pages::measure_text(cx,s,12.,FontWeight::NORMAL) <= 298.);
+-        cx.new(|_|plugin_views::BarTip(text)).into()
+-    }), 85.)
++    (name_tip(caption, full, from_source), 85.)
+ }
+ 
+ #[cfg(test)]
+@@ -305,7 +375,7 @@ impl Ui {
+             let rid = field(ask, "id");
+             let incoming = !rid.is_empty();
+             let waiting = incoming && ask["receiving"] != true;
+-            let name = field(p, "name").to_owned();
++            let name = (if radar { radar_label(p) } else { field(p,"name") }).to_owned();
+             let glyph = match field(p, "deviceKind") {
+                 "laptop" => "\u{e7f8}",
+                 "desktop" => "\u{e7f4}",
+diff --git a/rust/crates/nekodrop-gpui/src/preferences.rs b/rust/crates/nekodrop-gpui/src/preferences.rs
+index 06e3837fe9870efbea78bba36d93f4ab4bf8612e..af2b008e90a08eb6d40b4fe7a1e6bfe18d7cb2ea 100644
+--- a/rust/crates/nekodrop-gpui/src/preferences.rs
++++ b/rust/crates/nekodrop-gpui/src/preferences.rs
+@@ -822,7 +822,7 @@ impl Ui {
+                 let mut checks = forms::Group::wide();
+                 for (i, title, hint) in [
+                     (7, desk::tr("自动检查更新","Check for updates automatically"), desk::tr("发现新版本时提醒，确认后再安装。","Notify before installing a new version.")),
+-                    (8, desk::tr("包括预览版","Include previews"),desk::tr("同时检查正式版与预发布版。","Check for both releases and prereleases.")),
++                    (8, desk::tr("包括预览版","Include previews"),desk::tr("同时查看轻传与 NekoDrop 的预发布动态，仅安装轻传版本。","Show previews from both projects. Only QingDrop can be installed.")),
+                 ] {
+                     let cy=checks.row(cx,title.to_owned(),hint.to_owned(),44.,false);
+                     checks.child(self.switch(i,cy-10.,cx));
+diff --git a/rust/crates/nekodrop-gpui/src/radar.rs b/rust/crates/nekodrop-gpui/src/radar.rs
+index e2188d0f8a078e656b72cfba8f4f623fd5198db8..7232e60116c7610659ef8a49f1458d44b96322dd 100644
+--- a/rust/crates/nekodrop-gpui/src/radar.rs
++++ b/rust/crates/nekodrop-gpui/src/radar.rs
+@@ -98,7 +98,7 @@ pub(super) fn caption_width(dx: f32, dy: f32, w: f32, n: usize, r: f32) -> f32 {
+     // The desktop radar is wider than the original compact panel. Use the extra
+     // room on sparse orbits, keeping the central glyph clear of side captions.
+     let room = w * 0.5 - side - 8.;
+-    let mut half = if n == 3 || n == 4 {
++    let mut half = if n >= 3 {
+         if side < 1. { room.min(196.) } else {
+             let middle = if dy + 66. > -32. && dy + 28. < 56. { 39. } else { 6. };
+             room.min(side - middle).min(164.)
+@@ -109,9 +109,12 @@ pub(super) fn caption_width(dx: f32, dy: f32, w: f32, n: usize, r: f32) -> f32 {
+     if n >= 4 && side > 1. {
+         half = half.min(side - 4.);
+     }
+-    if n >= 7 {
++    if n >= 5 {
+         for j in 0..n {
+             let (x, y) = node(j, n, r);
++            if (y-dy).abs() < 40. && (x-dx).abs() > 1. {
++                half = half.min((x-dx).abs()*0.5 - 4.);
++            }
+             // The two baselines are +38 and +56, with 9 px of text on either side.
+             let gap = (dy + 29. - y).max(y - dy - 65.).max(0.);
+             if y > dy + 1. && gap < 29. {
+@@ -152,6 +155,30 @@ fn sparse_desktop_captions_fill_available_space_without_touching() {
+     assert_eq!(caption_box(0.,radius,662.,1,radius),(0.,638.));
+ }
+ 
++#[::core::prelude::v1::test]
++fn desktop_radar_names_use_free_space_and_leave_avatar_gaps() {
++    let r = orbit(662., 452.);
++    for n in 1..=8 {
++        for i in 0..n {
++            let (dx,dy) = node(i,n,r);
++            let (x,width) = caption_box(dx,dy,662.,n,r);
++            assert!(x.abs() + width/2. <= 323.01);
++            assert!(width >= 120., "n={n}, i={i}, width={width}");
++            for j in 0..n {
++                if i == j { continue; }
++                let (other,y) = node(j,n,r);
++                let gap_x = ((x-other).abs()-width/2.).max(0.);
++                let gap_y = (dy+29.-y).max(y-dy-65.).max(0.);
++                assert!(gap_x.hypot(gap_y) >= 28.9);
++                if (y-dy).abs() < 40. {
++                    let (next,span) = caption_box(other,y,662.,n,r);
++                    assert!((x-next).abs() >= (width+span)/2.+7.9);
++                }
++            }
++        }
++    }
++}
++
+ pub(super) fn compact_routes(count:&str,labels:&[serde_json::Value],fits:impl Fn(&str)->bool)->String{
+     let mut shown=String::new();
+     let mut best=count.to_owned();
+@@ -338,7 +365,7 @@ impl Ui {
+                 let half=pages::measure_text(cx,label,size,weight).min(max)*0.5+5.;
+                 labels.push(Caption{x,y:dy+y,half});
+             };
+-            reserve(nearby::field(p,"name"),12.5,FontWeight::MEDIUM,limit,38.);
++            reserve(nearby::radar_label(p),12.5,FontWeight::MEDIUM,limit,38.);
+             if nearby::field(&p["ask"],"id").is_empty() || p["ask"]["receiving"]==true {
+                 reserve(&radar_status(p,limit,cx),11.5,FontWeight::NORMAL,limit,56.);
+             }
+diff --git a/rust/crates/nekodrop-gpui/src/shop.rs b/rust/crates/nekodrop-gpui/src/shop.rs
+index fd456ecfdedba4dbceac3825866f7538d76a02ab..1acec0e08734ab9f788a0b7c997ea8c27a3541fb 100644
+--- a/rust/crates/nekodrop-gpui/src/shop.rs
++++ b/rust/crates/nekodrop-gpui/src/shop.rs
+@@ -130,6 +130,54 @@ fn catalog_install(cx: &App, y: f32) -> Div {
+ fn button_w(cx: &App, t: &str) -> f32 {
+     forms::grid(pages::measure_text(cx, t, 13., FontWeight::NORMAL) + 28.).clamp(76., 212.)
+ }
++// Keep the header actions together, accounting for the actual typeface,
++// language and text scale. Long groups get another row inside the card.
++const TOOL_TOP: f32 = 14.;
++const TOOL_MID: f32 = TOOL_TOP + BUTTON_H / 2.;
++#[derive(Clone, Copy, Default)]
++struct ToolSlot {
++    x: f32,
++    y: f32,
++    width: f32,
++}
++impl ToolSlot {
++    fn render(self, glyph: &str, title: String, primary: bool) -> Div {
++        let face = controls::button_face(self.x, self.y, self.width, BUTTON_H, primary, true);
++        controls::with_icon(face, glyph, title, 13., if primary { ON_ACCENT } else { TEAL })
++    }
++}
++
++fn toolbar(leading: f32, widths: [f32; 3]) -> ([ToolSlot; 3], f32) {
++    let mut slots = [ToolSlot::default(); 3];
++    let mut y = TOOL_TOP;
++    let mut left = LEFT + leading + 18.;
++    let group = widths.iter().filter(|&&w| w > 0.).map(|w| *w + SPACE).sum::<f32>() - SPACE;
++    if group <= BODY && left + group > RIGHT {
++        left = LEFT;
++        y += BUTTON_H + SPACE;
++    }
++    for (i, width) in widths.into_iter().enumerate() {
++        if width == 0. { continue; }
++        if left + width > RIGHT {
++            y += BUTTON_H + SPACE;
++            left = LEFT;
++        }
++        // Right-align each row as a group without reversing the tab order.
++        for slot in &mut slots[..i] {
++            if slot.y == y { slot.x -= width + SPACE; }
++        }
++        slots[i] = ToolSlot { x: RIGHT - width, y, width };
++        left += width + SPACE;
++    }
++    (slots, y + BUTTON_H)
++}
++
++fn tool_width(cx: &App, title: &str) -> f32 {
++    if title.is_empty() { return 0.; }
++    // 16 px glyph, 8 px gap, 12 px padding on each side.
++    forms::grid(pages::measure_text(cx, title, 13., FontWeight::MEDIUM) + 48.).clamp(ACTION, BODY)
++}
++
+ /// Category chips, wrapping when a language needs the room. Returns where the list starts.
+ fn category_row(
+     mut d: Div, mut y: f32, cx: &mut Context<Ui>, titles: &[&str], selected: usize, id: usize,
+@@ -288,59 +336,103 @@ impl Ui {
+         });
+     }
+ 
++    fn shop_header(&self, cx: &mut Context<Self>, online: bool) -> (Div, f32) {
++        let title = L::t(if online { "store.title" } else { "store.installedTitle" });
++        let title_w = forms::grid(pages::measure_text(cx, &title, 14., FontWeight::SEMIBOLD) + 5.);
++        let source = L::t("store.source.title");
++        let source_w = forms::grid(pages::measure_text(cx, &source, 13., FontWeight::MEDIUM) + 40.);
++        let leading = if online { title_w + 8. + source_w } else { title_w };
++
++        let from_file = L::t("store.fromFile");
++        let has_plugins = !items(&self.prefs.installed["plugins"]).is_empty();
++        let refresh = if online { L::t("store.refresh") }
++            else if has_plugins { L::t("store.checkUpdates") } else { String::new() };
++        let updates: Vec<_> = items(&self.prefs.shop.catalog["plugins"]).iter()
++            .filter(|v| !online && has_plugins && v["update"] == true).cloned().collect();
++        let update = if updates.is_empty() { String::new() }
++            else { L::f("store.updateAll", &[&updates.len()]) };
++        let ([file_slot, check_slot, update_slot], end) = toolbar(leading, [
++            tool_width(cx, &from_file), tool_width(cx, &refresh), tool_width(cx, &update),
++        ]);
++
++        let hint = forms::wrap_hint(cx, L::t(if online { "store.online.hint" } else { "store.hint" }), BODY);
++        let hint_y = end + 10.;
++        let hint_h = forms::height(cx, &hint, BODY);
++        let mut bottom = hint_y + hint_h;
++        let mut body = at(0., 0., forms::WIDE, 0.)
++            .child(strong(txt(LEFT, TOOL_MID, title_w, title, 14., INK)))
++            .child(forms::note(LEFT, hint_y, BODY, hint_h, hint))
++            .child(click(file_slot.render("folder", from_file, false),
++                if online { 2250 } else { 2200 }, cx, |s, w, cx| s.package_file(w, cx)));
++        if !refresh.is_empty() {
++            body = body.child(click(check_slot.render("refresh", refresh, false),
++                if online { 2251 } else { 2350 }, cx, |s, _, cx| s.fetch(cx)));
++        }
++        if !updates.is_empty() {
++            body = body.child(click(update_slot.render("recv", update, true), 2351, cx,
++                move |_s, w, cx| {
++                    let ask = format!(
++                        "{}\n\n{}",
++                        L::f("store.updateAsk", &[&updates.len()]),
++                        updates.iter().map(describe).collect::<Vec<_>>().join("\n\n")
++                    );
++                    let entries = json!({"entries":updates});
++                    confirm::open(cx, w, ask, L::t("store.updateNow"), move |s, cx| {
++                        s.perform("update_all_plugins", entries, cx)
++                    });
++                }));
++        }
++        if online {
++            let open = self.prefs.shop.sources_open;
++            let disclosure = at(LEFT + title_w + 8., TOOL_MID - 15., source_w, 30.)
++                .rounded(px(7.)).flex().items_center().justify_center().gap(px(6.))
++                .when(open, |d| d.bg(rgb(TINT))).hover(|s| s.bg(rgb(TINT)))
++                .child(label(source, 13., TEAL).font_weight(FontWeight::MEDIUM))
++                .child(div().relative().size(px(14.)).flex_none()
++                    .child(desk::glyph(if open { "chev_up" } else { "chev_down" }, 0., 0., 14., TEAL)));
++            body = body.child(press(disclosure, 128811, cx, |s, _, _| {
++                s.prefs.shop.sources_open ^= true;
++            }).active(|s| s.bg(rgb(EDGE))));
++
++            let docs = match L::code() {
++                "zh"=>"开发文档", "zh-Hant"=>"開發文件", "ja"=>"開発ガイド", "ko"=>"개발 문서",
++                "es"=>"Guía de API", "fr"=>"Guide API", "ru"=>"API плагинов", "uk"=>"API плагінів",
++                "th"=>"เอกสารนักพัฒนา", _=>"Developer docs",
++            };
++            let docs_w = forms::grid(pages::measure_text(cx, docs, 12., FontWeight::MEDIUM) + 44.);
++            let status = self.store_status();
++            let status_w = forms::grid(pages::measure_text(cx, &status, 12., FontWeight::NORMAL) + 4.);
++            let mut docs_x = LEFT - 8.;
++            bottom += 6.;
++            if !status.is_empty() && !status.contains('\n') && status_w + 20. + docs_w <= BODY {
++                body = body
++                    .child(txt(LEFT, bottom + 15., status_w, status, 12., SUB))
++                    .child(at(LEFT + status_w + 10., bottom + 8., 1., 14.).bg(rgb(EDGE)));
++                docs_x = LEFT + status_w + 16.;
++            } else if !status.is_empty() {
++                // A repository error can be several lines. Never lose its
++                // tail underneath the documentation link.
++                let wrapped = forms::wrap_hint(cx, status, BODY);
++                let h = forms::height(cx, &wrapped, BODY);
++                body = body.child(forms::note(LEFT, bottom, BODY, h, wrapped));
++                bottom += h + 4.;
++            }
++            let link = at(docs_x, bottom, docs_w, 30.).rounded(px(7.)).hover(|s|s.bg(rgb(TINT)));
++            body = body.child(press(controls::with_icon(link, "code", docs, 12., TEAL),
++                128810, cx, |_, _, cx| cx.open_url("https://github.com/zheznanohana/nekodrop-store/blob/main/DEVELOPERS.md"))
++                .active(|s| s.bg(rgb(EDGE))));
++            bottom += 30.;
++        }
++        let h = forms::grid(bottom + if online { 10. } else { 14. });
++        (div().relative().w_full().child(forms::surface(0., h)).child(body.h(px(h))), h + GAP)
++    }
++
+     pub fn modules(&self, cx: &mut Context<Self>) -> Div {
+         let installed = &self.prefs.installed;
+         let plugins = items(&installed["plugins"]);
+         let orig = strings(&installed["modules"]);
+         let want = self.prefs.shop.pending.as_ref().unwrap_or(&orig);
+-        let hint = thai::wrap(cx, L::t("store.hint"), BODY, 12.);
+-        let hint_h=forms::height(cx,&hint,BODY);
+-        let header_h=58.+hint_h;
+-        let mut d=div().relative().w_full()
+-            .child(forms::surface(0.,header_h))
+-            .child(strong(txt(LEFT,25.,BODY,L::t("store.installedTitle"),14.,INK)))
+-            .child(forms::note(LEFT,41.,BODY,hint_h,hint));
+-        let mut y=header_h+GAP;
+-        if !plugins.is_empty() {
+-            let updates = items(&self.prefs.shop.catalog["plugins"])
+-                .iter()
+-                .filter(|v| v["update"] == true)
+-                .cloned()
+-                .collect::<Vec<_>>();
+-            let check_label = L::t("store.checkUpdates");
+-            let check_w = button_w(cx, &check_label);
+-            d = d.child(click(
+-                button(20., y, check_w, BUTTON_H, check_label, false),
+-                2350,
+-                cx,
+-                |s, _, cx| s.fetch(cx),
+-            ));
+-            if !updates.is_empty() {
+-                let update_label = L::f("store.updateAll", &[&updates.len()]);
+-                let update_w = button_w(cx, &update_label);
+-                d = d.child(click(
+-                    button(20. + check_w + SPACE, y, update_w, BUTTON_H, update_label, true),
+-                    2351,
+-                    cx,
+-                    move |_s, w, cx| {
+-                        let ask = format!(
+-                            "{}\n\n{}",
+-                            L::f("store.updateAsk", &[&updates.len()]),
+-                            updates
+-                                .iter()
+-                                .map(describe)
+-                                .collect::<Vec<_>>()
+-                                .join("\n\n")
+-                        );
+-                        let entries = json!({"entries":updates});
+-                        confirm::open(cx, w, ask, L::t("store.updateNow"), move |s, cx| {
+-                            s.perform("update_all_plugins", entries, cx)
+-                        });
+-                    },
+-                ));
+-            }
+-            y += BUTTON_H + GAP;
+-        }
++        let (mut d, mut y) = self.shop_header(cx, false);
+         (d,y)=category_row(d,y,cx,&CATS.map(|(_,key)|key),self.prefs.shop.category,2000,|shop,i|shop.category=i);
+         let cat = CATS[self.prefs.shop.category].0;
+         if installed.is_null(){
+@@ -509,14 +601,7 @@ impl Ui {
+                 y += height + GAP;
+             }
+         }
+-        let from_file=L::t("store.fromFile");
+-        d.child(click(
+-            button(20., y, button_w(cx, &from_file), BUTTON_H, from_file, false),
+-            2200,
+-            cx,
+-            |s, w, cx| s.package_file(w, cx),
+-        ))
+-        .h(px(y + 55.))
++        d.h(px(y + 15.))
+     }
+     // 商店状态行：来源错误、目录里共几个模块和主题、操作是否还在跑。对齐 SettingsWindow 的 OnlineStatus。
+     fn store_status(&self) -> String {
+@@ -557,73 +642,7 @@ impl Ui {
+         }
+     }
+     pub fn store(&self, cx: &mut Context<Self>) -> Div {
+-        let hint = thai::wrap(cx, L::t("store.online.hint"), BODY, 12.);
+-        let hint_h = forms::height(cx,&hint,BODY);
+-        let store_title = L::t("store.title");
+-        let title_w = pages::measure_text(cx, &store_title, 14., FontWeight::BOLD).ceil() + 8.;
+-        let source_title = L::t("store.source.title");
+-        let sources_w = button_w(cx, &source_title);
+-        let refresh = L::t("store.refresh");
+-        let refresh_w = button_w(cx, &refresh);
+-        let refresh_x = RIGHT - refresh_w;
+-        let from_file = L::t("store.fromFile");
+-        let from_file_w = button_w(cx, &from_file);
+-        let from_file_x = refresh_x - SPACE - from_file_w;
+-        let docs = match L::code() {"zh"=>"开发文档","zh-Hant"=>"開發文件","ja"=>"開発ガイド","ko"=>"개발 문서","es"=>"Guía de API","fr"=>"Guide API","ru"=>"API плагинов","uk"=>"API плагінів","th"=>"เอกสารนักพัฒนา",_=>"Developer docs"};
+-        let docs_w = button_w(cx, docs);
+-        let under = LEFT + title_w + SPACE + sources_w + SPACE > from_file_x;
+-        let extra = if under { BUTTON_H + SPACE } else { 0. };
+-        let header_h = 108. + hint_h + extra;
+-        let sx = if under { LEFT } else { LEFT + title_w + SPACE };
+-        let mut d = div()
+-            .relative()
+-            .w_full()
+-            .child(forms::surface(0., header_h))
+-            .child(strong(txt(
+-                LEFT,
+-                30.,
+-                if under { from_file_x - LEFT - 12. } else { title_w },
+-                store_title,
+-                14.,
+-                INK,
+-            )))
+-            .child(click(
+-                button(sx, 13. + extra, sources_w, BUTTON_H, source_title, self.prefs.shop.sources_open),
+-                128811, cx, |s, _, cx| {
+-                    s.prefs.shop.sources_open = !s.prefs.shop.sources_open;
+-                    cx.notify();
+-                },
+-            ))
+-            .child(click(
+-                button(from_file_x, 13., from_file_w, BUTTON_H, from_file, false),
+-                2250,
+-                cx,
+-                |s, w, cx| s.package_file(w, cx),
+-            ))
+-            .child(click(
+-                button(refresh_x, 13., refresh_w, BUTTON_H, refresh, false),
+-                2251,
+-                cx,
+-                |s, _, cx| s.fetch(cx),
+-            ))
+-            .child(
+-                at(LEFT, 54. + extra, BODY, hint_h)
+-                    .text_size(px(12.))
+-                    .line_height(px(17.))
+-                    .text_color(rgb(SUB))
+-                    .child(hint),
+-            )
+-            .child(txt(
+-                LEFT,
+-                79. + hint_h + extra,
+-                BODY - docs_w - 20.,
+-                self.store_status(),
+-                12.,
+-                SUB,
+-            ))
+-            .child(click(button(RIGHT - docs_w, 62. + hint_h + extra, docs_w, BUTTON_H, docs, false),
+-               128810,cx,|_,_,cx|cx.open_url("https://github.com/zheznanohana/nekodrop-store/blob/main/DEVELOPERS.md")));
+-        let mut y = header_h + GAP;
++        let (mut d, mut y) = self.shop_header(cx, true);
+         if self.prefs.shop.sources_open {
+             let sources = strings(&self.prefs.installed["sources"]);
+             d = d
+@@ -873,6 +892,35 @@ impl Ui {
+ #[cfg(test)]
+ mod tests {
+     use super::{Ui, json};
++    #[test]
++    fn shop_toolbar_reserves_title_and_keeps_actions_in_the_card() {
++        use super::{toolbar, LEFT, RIGHT, SPACE, BUTTON_H, TOOL_TOP};
++        for (lead, widths) in [
++            (164., [128., 88., 0.]),  // store in Chinese
++            (76., [128., 100., 140.]), // installed modules with an update
++            (272., [208., 0., 0.]), // no plugins
++            (380., [252., 140., 0.]), // wide translations
++            (240., [260., 280., 230.]), // multiple rows
++        ] {
++            let (slots, end) = toolbar(lead, widths);
++            let mut prev: Option<(f32, f32)> = None;
++            for slot in slots.into_iter().filter(|s| s.width > 0.) {
++                assert!(slot.x >= LEFT && slot.x + slot.width <= RIGHT);
++                assert!(slot.y + BUTTON_H <= end);
++                if slot.y == TOOL_TOP { assert!(slot.x >= LEFT + lead + 18.); }
++                if let Some((x, y)) = prev {
++                    if y == slot.y { assert_eq!(slot.x, x + SPACE); }
++                    else { assert_eq!(x, RIGHT); assert_eq!(slot.y, y + BUTTON_H + SPACE); }
++                }
++                prev = Some((slot.x + slot.width, slot.y));
++            }
++            assert_eq!(prev, Some((RIGHT, end - BUTTON_H)));
++        }
++        let (slots, _) = toolbar(380., [252., 140., 0.]);
++        assert_eq!(slots[0].y, slots[1].y);
++        assert!(slots[0].y > TOOL_TOP);
++    }
++
+     #[test]
+     #[ignore = "requires a Windows desktop text system"]
+     fn shop_cards_measure_full_descriptions() {
