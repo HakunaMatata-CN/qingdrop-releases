@@ -5,6 +5,12 @@ on:
   schedule:
     - cron: '13,43 * * * *'
   workflow_dispatch:
+    inputs:
+      include_preview:
+        description: Also check the latest upstream preview in its own channel
+        required: false
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -29,11 +35,12 @@ jobs:
         if: hashFiles('review9.patch', 'review-common.patch') != '' && hashFiles('Firmware.py') != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          INCLUDE_PREVIEW: ${{ inputs.include_preview }}
         run: |
           python3 - <<'PY'
           import json, os
           import Resolve as R
-          rows = R.select()
+          rows = R.select(scheduled=os.getenv('INCLUDE_PREVIEW') == 'true')
           head = R.api(f'{R.UPSTREAM}/git/ref/heads/main')['object']
           if head['type'] != 'commit' or not R.SHA.fullmatch(head['sha']):
               raise ValueError('Invalid upstream main ref')
