@@ -12,11 +12,12 @@ VERSION = re.compile(rf'{PRODUCT.pattern}(?:\.[1-9][0-9]{{0,4}})?')
 # cannot pick an older release. Always select the newest eligible Windows
 # release in each channel first. A new upstream release starts at revision 0.
 MAINTENANCE = {
-    '3.7.4': (4, '1568720919816cc937c892ef412ea119bde37ee6'),
+    '3.7.4': (5, '1568720919816cc937c892ef412ea119bde37ee6'),
 }
 UI_NOTES = (
-    '托盘菜单的“联网方式”优先向右展开，只有右侧空间不足时才向左展开。',
-    '箭头始终朝右。使用键盘时，按右方向键进入子菜单，按左方向键返回。',
+    '微调左上角图标与中英文名称的对齐，优化托盘菜单文字的抗锯齿和高分屏显示。',
+    '新增 OPPO、一加、vivo、三星和 realme 手机插图，优先根据型号和名称识别设备。',
+    '读取 NekoDrop 版本信息时遇到临时网络故障会自动重试，并保留最近一次的结果。',
 )
 
 def product(version):

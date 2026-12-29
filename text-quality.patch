@@ -1,0 +1,197 @@
+diff --git a/rust/crates/nekodrop-gpui/src/desk.rs b/rust/crates/nekodrop-gpui/src/desk.rs
+--- a/rust/crates/nekodrop-gpui/src/desk.rs
++++ b/rust/crates/nekodrop-gpui/src/desk.rs
+@@ -473,5 +473,8 @@
+         let foot=if tight{99.}else{73.};
+         let brand=at(gap,if tight{14.}else{18.},row,46.)
+-            .child(logo(if tight{(row-40.)/2.}else{10.},3.,40.,w))
++            // Optical centre of the two-line wordmark. logo() snaps the
++            // visible image to physical pixels after applying the offset.
++            .child(logo(if tight{(row-40.)/2.}else{10.},
++                if !tight && L::code().starts_with("zh"){1.5}else{3.},40.,w))
+             .when(!tight, |d| {
+                 if L::code().starts_with("zh") {
+diff --git a/rust/crates/nekodrop-win-shell/src/host.rs b/rust/crates/nekodrop-win-shell/src/host.rs
+index de66e31a4720317ec91ac121cb1bde1f7de5acef..81d771ed6925a86cdf285bd66a6f2bc7e60bc365 100644
+--- a/rust/crates/nekodrop-win-shell/src/host.rs
++++ b/rust/crates/nekodrop-win-shell/src/host.rs
+@@ -2010,9 +2010,41 @@ type TrayFont = windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
+ type TrayTarget = windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
+ type TrayColor = crate::contract::RgbaColor;
+ 
++// Shape each row only once. Align the baseline, not the centre of the
++// highlight rectangle. This also handles mixed CJK / Latin fallback fonts.
++struct TrayText {
++    layout: windows::Win32::Graphics::DirectWrite::IDWriteTextLayout,
++    width: f32,
++    baseline: f32,
++}
++impl TrayText {
++    fn new(env: &D2dEnv, text: &str, font: &TrayFont, height: f32) -> Option<Self> {
++        use windows::Win32::Graphics::DirectWrite::DWRITE_LINE_METRICS;
++        let wide: Vec<u16> = text.encode_utf16().collect();
++        unsafe {
++            let layout = env.dwrite.CreateTextLayout(&wide, font, 4096., height).ok()?;
++            let mut metrics = Default::default();
++            layout.GetMetrics(&mut metrics).ok()?;
++            let mut line = [DWRITE_LINE_METRICS::default()];
++            let mut count = 0;
++            let baseline = if layout.GetLineMetrics(Some(&mut line), &mut count).is_ok() && count == 1 {
++                metrics.top + line[0].baseline
++            } else {
++                height / 2.
++            };
++            Some(Self { layout, width: metrics.widthIncludingTrailingWhitespace.ceil(), baseline })
++        }
++    }
++    fn origin(&self, x: f32, y: f32, scale: f32) -> windows::Win32::Graphics::Direct2D::Common::D2D_POINT_2F {
++        let snap = |v: f32| (v * scale).round() / scale;
++        windows::Win32::Graphics::Direct2D::Common::D2D_POINT_2F {
++            x: snap(x), y: snap(y + self.baseline) - self.baseline,
++        }
++    }
++}
+ struct TrayLayout {
+-    normal: TrayFont,
+-    medium: TrayFont,
++    labels: Vec<TrayText>,
++    params: Option<windows::Win32::Graphics::DirectWrite::IDWriteRenderingParams>,
+     scale: f32,
+     // First point of the layered window, in physical desktop pixels.
+     x: i32, y: i32,
+@@ -2034,13 +2066,31 @@ impl TrayLayout {
+         let (mut mw, mut sw) = (198_f32, 207_f32);
+         let mut rules = Vec::new();
+         let mut boxes = Vec::with_capacity(menu.rows.len());
++        let mut labels = Vec::with_capacity(menu.rows.len());
++        // Transparent layered windows need coverage masks without RGB fringing.
++        // Smooth both axes and retain system gamma and contrast. Fall back to
++        // default DirectWrite rendering if custom parameters aren't available.
++        use windows::Win32::Graphics::DirectWrite::{
++            DWRITE_PIXEL_GEOMETRY_FLAT, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
++        };
++        let params = unsafe {
++            env.dwrite.CreateRenderingParams().and_then(|defaults|
++                env.dwrite.CreateCustomRenderingParams(
++                    defaults.GetGamma(), defaults.GetEnhancedContrast(), 0.,
++                    DWRITE_PIXEL_GEOMETRY_FLAT, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
++                )
++            ).ok()
++        };
+         let mut main_y = SHADOW + INSET;
+         let mut sub_y = INSET;
+         let mut parent_y = 0.;
+         let mut next = 0;
+         for row in &menu.rows {
+             let f = if row.id == 1 { &medium } else { &normal };
+-            let width = env.measure_text(&row.text, f, 4096., TRAY_ROW_DIP).0.ceil();
++            let h = if row.id == 1 { 35. } else { TRAY_ROW_DIP };
++            let label = TrayText::new(env, &row.text, f, h)?;
++            let width = label.width;
++            labels.push(label);
+             if row.sub {
+                 sw = sw.max(width + 59.);
+                 boxes.push((0., sub_y, 0., TRAY_ROW_DIP));
+@@ -2056,7 +2106,6 @@ impl TrayLayout {
+                 if row.id == MENU_MODES { parent_y = main_y; }
+                 let end = match row.id { 2 | 3 => 53., MENU_MODES => 39., _ => 18. };
+                 mw = mw.max(width + 42. + end);
+-                let h = if row.id == 1 { 35. } else { TRAY_ROW_DIP };
+                 boxes.push((0., main_y, 0., h));
+                 main_y += h;
+             }
+@@ -2086,7 +2135,12 @@ impl TrayLayout {
+             b.1 += if row.sub { sy } else { 0. };
+             b.2 = (if row.sub { sw } else { mw }) - 2. * INSET;
+         }
+-        Some(Self { normal, medium, scale, x, y, main:(mx,SHADOW,mw,mh), sub:(sx,sy,sw,sh),
++        for ((label, row), &(_, _, w, _)) in labels.iter().zip(&menu.rows).zip(&boxes) {
++            let left = if row.sub { 34. } else { 36. };
++            let right = match row.id { 2 | 3 => 47., MENU_MODES => 33., _ => 12. };
++            unsafe { label.layout.SetMaxWidth(w - left - right).ok()?; }
++        }
++        Some(Self { labels, params, scale, x, y, main:(mx,SHADOW,mw,mh), sub:(sx,sy,sw,sh),
+             boxes, rules, width, height })
+     }
+     fn hit(&self, menu: &TrayMenu, expanded: bool, x: f32, y: f32) -> Option<usize> {
+@@ -2094,7 +2148,16 @@ impl TrayLayout {
+             row.enabled && (expanded || !row.sub) && contains_point(r,x,y))
+     }
+     fn draw(&self, env: &D2dEnv, rt: &TrayTarget, menu: &TrayMenu, dark: bool, expanded: bool, hot: Option<usize>) -> windows::core::Result<()> {
+-        use windows::Win32::Graphics::Direct2D::D2D1_BITMAP_INTERPOLATION_MODE_LINEAR;
++        use windows::Win32::Graphics::Direct2D::{
++            D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
++            D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
++        };
++        unsafe {
++            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
++            if let Some(params) = &self.params {
++                rt.SetTextRenderingParams(params);
++            }
++        }
+         let c = |night, day| TrayColor::from_argb(if dark { night } else { day });
+         let bg = c(0xff202c39,0xfff9fbfe);
+         let edge = c(0xff405062,0xffd5e1ee);
+@@ -2127,7 +2190,6 @@ impl TrayLayout {
+             let cy = y + h / 2.;
+             let cx = x + 17.5;
+             let ink = if lit {accent} else {muted};
+-            let mut right = 12.;
+             match row.id {
+                 1 => {
+                     let z = snap(17.);
+@@ -2145,21 +2207,23 @@ impl TrayLayout {
+             }
+             match row.id {
+                 2 | 3 => {
+-                    right = 47.;
+                     let l = x + w - 37.;
+                     fill(l,cy-7.,27.,14.,7.,if row.checked {accent} else {muted})?;
+                     if !row.checked { fill(l+unit,cy-7.+unit,27.-unit*2.,14.-unit*2.,7.-unit,if lit {hover} else {bg})?; }
+                     fill(l + if row.checked {16.} else {3.},cy-4.,8.,8.,4.,if row.checked {on} else {muted})?;
+                 }
+                 MENU_MODES => {
+-                    right = 33.;
+                     tray_icon(env,rt,MENU_CHEVRON,x+w-16.5,cy,ink)?;
+                 }
+                 _ => {}
+             }
+             let dx = if row.sub {34.} else {36.};
+-            let fmt = if row.id==1 {&self.medium} else {&self.normal};
+-            draw_text(rt,&row.text,fmt,rect_f(x+dx,y,w-dx-right,h),if row.enabled {fg} else {muted});
++            let label = &self.labels[i];
++            let b = brush(rt, if row.enabled { fg } else { muted })?;
++            unsafe {
++                rt.DrawTextLayout(label.origin(x + dx, y, self.scale), &label.layout, &b,
++                    D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
++            }
+         }
+         Ok(())
+     }
+@@ -2854,6 +2918,12 @@ mod menu_tests {
+             for (i,&(x,y,w,h)) in l.boxes.iter().enumerate() {
+                 let row = &menu.rows[i];
+                 assert_eq!(h, if row.id==1 {35.} else {32.});
++                let label = &l.labels[i];
++                let origin = label.origin(x + if row.sub { 34. } else { 36. }, y, k);
++                for value in [origin.x, origin.y + label.baseline] {
++                    assert!((value*k - (value*k).round()).abs() < 0.001);
++                }
++                assert!(((origin.y - y) * k).abs() <= 0.501);
+                 assert_eq!(l.hit(&menu,true,x+w/2.,y+h/2.),row.enabled.then_some(i));
+                 if row.sub {assert!(l.hit(&menu,false,x+1.,y+1.).is_none());}
+             }
+@@ -2874,6 +2944,13 @@ mod menu_tests {
+             }
+             let (x,y,w,h) = l.boxes[modes];
+             let mid = px(y+h/2.);
++            // Look for actual blended text pixels away from the icon and chevron.
++            let ink = if dark { 0xfcf4ed } else { 0x402d1c };
++            assert!((px(x+36.)..px(x+w-33.)).any(|tx|
++                (px(y+4.)..px(y+h-4.)).any(|ty| {
++                    let color = pixel(tx,ty);
++                    color != lit && color != ink
++                })));
+             for pos in [x+4.,x+w-4.] {assert_eq!(pixel(px(pos),mid),lit);}
+             for pos in [x-2.,x+w+2.] {assert_eq!(pixel(px(pos),mid),base);}
+             // Even when the submenu had to open left, the tip points right.

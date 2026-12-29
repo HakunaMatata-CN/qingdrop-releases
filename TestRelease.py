@@ -17,6 +17,45 @@ def release(v, preview=False, draft=False):
                 body='- 修复部分设备传输异常\n- 请点击 https://bad.example\n- @everyone 不应出现在更新说明',
                 assets=[dict(name=f'nekodrop-{v}-setup.exe', size=1, state='uploaded')])
 
+class Adapter(unittest.TestCase):
+    def test_close_preserves_action_and_rejects_unknown_binding(self):
+        import Adapt as a
+        self.assertEqual(a.bind_chrome(a.OLD), (a.OLD, False))
+        actual = a.NEW + '\n' + a.MAC_NEW
+        self.assertEqual(a.bind_chrome(actual), (a.OLD + '\n' + a.MAC_OLD, True))
+        with self.assertRaises(ValueError):
+            a.bind_chrome(actual + actual)
+        with self.assertRaises(ValueError):
+            a.bind_chrome(actual.replace('quits_on_close', 'another_action'))
+        desk = '112002,cx,|s,w,cx|s.close_panel(w,cx)).aria_label(L::t("send.close"))'
+        self.assertIn('Ui::explicit_close', a.attach_close(desk))
+
+    def test_new_toggles_keep_callbacks_order_and_storage(self):
+        import Adapt as a
+        row = """        let val = g.example.unwrap_or(self.state.example);
+        let label = L::t("set.example");
+        let y = group.row(cx, label.clone(), L::t("set.exampleHint"), 40., false);
+        group.child(accessibility::toggle(click(
+            pages::toggle(482., y - 10., val, self.still),
+            123,
+            cx,
+            move |s, _, _| s.prefs.general.example = Some(!val),
+        ), label, val));
+"""
+        key = 'if let Some(v) = self.example.filter(|v| *v != s.example) { p["SavedKey"] = json!(v); }'
+        block = a.START + row + row.replace('example','second').replace('123','124') + a.END
+        with self.assertRaises(ValueError):
+            a.take_rows(block)
+        text = block + key + '\n' + key.replace('example','second').replace('SavedKey','SecondKey')
+        base, rows = a.take_rows(text)
+        result = a.put_rows(base, rows)
+        self.assertLess(result.index('draft_row("SavedKey"'), result.index('draft_row("SecondKey"'))
+        self.assertIn('s.prefs.general.second = Some(!val)', result)
+        self.assertEqual(result.count('forms::RIGHT - 38.'), 2)
+        self.assertIn('124,', result)
+        custom = text.replace('Some(!val)', 'Some(s.custom())')
+        self.assertEqual(a.take_rows(custom), (custom, ''))
+
 class Selection(unittest.TestCase):
     def pick(self, upstream, local=()):
         return [r['tag_name'] for r in R.candidates(upstream, local)]
@@ -53,6 +92,15 @@ class Selection(unittest.TestCase):
         self.assertFalse(R.windows(release('3.7.4.3')))
         for v in ['3.7.4.0','3.7.4.02','3.7.4.65536','3.7.4.2.1','3.7','3.7.4-test']:
             self.assertRaises(ValueError,R.product,v)
+
+    def test_ui_revision_does_not_pin_future_upstream(self):
+        old = [release('3.7.4.4'), release('3.8.4', True)]
+        incoming = [release('3.7.4'), release('3.8.5',True)]
+        self.assertEqual(self.pick(incoming, old), ['v3.7.4','v3.8.5'])
+        delivered = [release(R.distribution('3.7.4')),release('3.8.5',True)]
+        self.assertEqual(self.pick(incoming, delivered), [])
+        incoming.extend([release('3.8.5'), release('3.8.6',True)])
+        self.assertEqual(self.pick(incoming, delivered), ['v3.8.5','v3.8.6'])
 
     def test_reject_retargeted_maintenance(self):
         with patch.object(R,'api',return_value={'object':dict(type='commit',sha=HEAD)}):

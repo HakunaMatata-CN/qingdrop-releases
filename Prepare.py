@@ -5,6 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 UP = ROOT / 'U'
 import os, zipfile
+import Adapt
 from Resolve import VERSION, SHA, UPSTREAM, distribution, product, UI_NOTES
 TARGETS = {
     'app/shellext/shell.cpp',
@@ -102,7 +103,65 @@ def adapters():
     require(all(len(choices[path])==1 for path in UI),'Duplicate panel adapter')
     return choices
 
+# Build all layers in a detached worktree. The checkout that goes to the
+# compiler never contains a partly applied UI or conflict markers.
+class ContextConflict(ValueError):
+    pass
+
 def integrate(revision=0):
+    import tempfile
+    require(not git('status', '--porcelain'), 'Need a clean upstream checkout')
+    head = git('rev-parse', 'HEAD')
+    def apply(delta, merge=False):
+        cmd=['git', '-C', str(UP), 'apply', '--whitespace=error-all', '--index']
+        if merge:
+            cmd.append('--3way')
+        r=subprocess.run([*cmd,'-'], input=delta, capture_output=True)
+        if r.returncode:
+            lines=r.stderr.decode('utf-8','replace').splitlines()
+            info=next((line for line in lines if line.startswith(('U ', 'error:', 'CONFLICT'))), 'patch failed')
+            raise ContextConflict('Upstream changes conflict in '+info.removeprefix('U '))
+    def projection(ref):
+        with tempfile.TemporaryDirectory(prefix='qd-') as tmp:
+            tree=Path(tmp)/'ui'
+            git('worktree','add','-q','--detach',str(tree),ref)
+            try:
+                targets=_compose(tree,revision)
+                delta=subprocess.check_output(['git','-C',str(tree),'diff','--cached','--full-index',
+                                               '--binary','--no-renames','--no-ext-diff','HEAD','--'])
+                return targets,delta
+            finally:
+                git('worktree','remove','--force',str(tree))
+    try:
+        targets,delta=projection(head)
+    except ContextConflict:
+        # A later layer may depend on nearby lines changed by upstream, even
+        # if the final edits don't overlap. Recompose the *entire* UI against
+        # a reviewed base of the same API, then merge only its net changes.
+        # No "ours"/"theirs" resolution. Never build or release the base.
+        ref=Adapt.reference((UP/Adapt.MAIN).read_text('utf-8'))
+        if head == ref:
+            raise
+        ensure_commit(UP,ref)
+        targets,delta=projection(ref)
+        print('Merging complete QingDrop UI delta onto',head,'using base',ref)
+        apply(delta,merge=True)
+    else:
+        apply(delta)
+    require(git('rev-parse','HEAD')==head and not git('ls-files','--unmerged'), 'Unresolved UI merge')
+    Adapt.validate(UP)
+    return targets
+
+def ensure_commit(root, ref):
+    cmd=['git','-C',str(root)]
+    if subprocess.run([*cmd,'cat-file','-e',ref+'^{commit}'],capture_output=True).returncode:
+        origin=subprocess.check_output([*cmd,'remote','get-url','origin'],text=True).strip().removesuffix('.git')
+        require(origin=='https://github.com/'+UPSTREAM, 'Unknown upstream remote')
+        subprocess.check_call([*cmd,'fetch','--no-tags','--depth=1','origin',ref], timeout=120)
+
+def _compose(UP,revision):
+    def git(*args):
+        return subprocess.check_output(['git','-C',str(UP),*args],text=True,encoding='utf-8').strip()
     require(type(revision) is int and 0 <= revision <= 65535, 'Unexpected distribution revision')
     floor = f'Some({revision})'.encode('ascii') if revision else b'None'
     choices=adapters()
@@ -110,6 +169,14 @@ def integrate(revision=0):
     # GPUI 0.3 moved window creation to gpui_platform and changed the focus,
     # scroll and keyboard APIs. Select by the actual upstream interface.
     gpui3='gpui_platform::application(' in (UP/'rust/crates/nekodrop-gpui/src/main.rs').read_text(encoding='utf-8')
+    bind, rows = False, ''
+    if gpui3:
+        main, bind = Adapt.bind_chrome((UP/Adapt.MAIN).read_text('utf-8'))
+        if bind:
+            Adapt.modify(UP, Adapt.MAIN, main, git)
+        general, rows = Adapt.take_rows((UP/Adapt.GENERAL).read_text('utf-8'))
+        if rows:
+            Adapt.modify(UP, Adapt.GENERAL, general, git)
     if 'fn clash_watcher_mutex(' not in (UP/PROTOCOL).read_text(encoding='utf-8'):
         del choices[PROTOCOL]
     staged={line.split('\t',1)[1]:line.split()[1] for line in git('ls-files','--stage').splitlines() if '\t' in line}
@@ -120,7 +187,7 @@ def integrate(revision=0):
         if result.returncode:
             lines = result.stderr.decode('utf-8','replace').splitlines()
             detail = next((line for line in lines if 'error:' in line), 'UI patch failed')
-            raise SystemExit(detail)
+            raise ContextConflict(detail)
     def clean(patch):
         return subprocess.run([*cmd,'--check','-'],input=patch,capture_output=True).returncode==0
     selected=[]
@@ -144,17 +211,15 @@ def integrate(revision=0):
             for kind,base,patch in options:
                 if kind not in BASES: continue
                 if subprocess.run(['git','-C',str(UP),'cat-file','-e',base],capture_output=True).returncode:
-                    origin=git('remote','get-url','origin').removesuffix('.git')
-                    require(origin=='https://github.com/'+UPSTREAM,'Unknown upstream remote')
                     ref=BASES[kind]
                     if ref not in fetch:
-                        git('fetch','--no-tags','--depth=1','origin',ref)
+                        ensure_commit(UP,ref)
                         fetch.add(ref)
                 attempt=subprocess.run([*cmd,'--3way','-'],input=patch,capture_output=True)
                 if attempt.returncode==0: break
                 git('restore','--staged','--worktree','--source=HEAD','--',path)
             else:
-                raise SystemExit('Upstream changes conflict in '+path)
+                raise ContextConflict('Upstream changes conflict in '+path)
         stats[family]=stats.get(family,0)+1
     apply_ui(b''.join(selected))
     for path in sorted(UI):
@@ -297,8 +362,8 @@ def integrate(revision=0):
     extras = [updater,gp+'about.rs']
     patch = checked('revision.patch',extras)
     zh = '轻传维护更新\n' + '\n'.join('- ' + s for s in UI_NOTES)
-    en = ('QingDrop maintenance\n- Open the network submenu to the right unless it would overflow.\n'
-          '- Keep the arrow pointing right. Press Right to enter the submenu and Left to return.')
+    en = ('QingDrop maintenance\n- Aligned the sidebar logo and improved tray text rendering and phone illustrations.\n'
+          '- Retry temporary errors and keep recent NekoDrop release information offline.')
     for key, value in [(b'@REVISION@', floor), (b'@REVISION_ZH@',zh), (b'@REVISION_EN@',en)]:
         require(patch.count(key) == 1, 'Review revision marker')
         if isinstance(value, str):
@@ -311,7 +376,15 @@ def integrate(revision=0):
     apply_ui(checked('flyout.patch',[host]))
     settings = [gp+s+'.rs' for s in ('general','network','pages','preferences')]
     apply_ui(checked('highlight-gpui3.patch' if gpui3 else 'highlight-gpui2.patch',settings))
-    return set(choices)|UI|additional|fixes|review|{f.decode() for f in files+paths}|set(extras+detail+settings)
+    if bind:
+        Adapt.modify(UP, Adapt.DESK, Adapt.attach_close((UP/Adapt.DESK).read_text('utf-8')), git)
+    if rows:
+        Adapt.modify(UP, Adapt.GENERAL, Adapt.put_rows((UP/Adapt.GENERAL).read_text('utf-8'), rows), git)
+    handsets = [gp+'cast_send.rs']+[gp+'device_'+name+'.png' for name in ('oneplus','oppo','realme','samsung','vivo')]
+    apply_ui(checked('handset.patch',handsets))
+    apply_ui(checked('text-quality.patch',[gp+'desk.rs',host]))
+    apply_ui(checked('notes-cache.patch',[gp+'about.rs',gp+'live.rs',gp+'live/upstream.rs']))
+    return set(handsets)|set(choices)|UI|additional|fixes|review|{f.decode() for f in files+paths}|set(extras+detail+settings)
 
 def snapshot():
     with zipfile.ZipFile('source.zip','w',zipfile.ZIP_DEFLATED) as z:

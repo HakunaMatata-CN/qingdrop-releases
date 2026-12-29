@@ -1,0 +1,278 @@
+diff --git a/rust/crates/nekodrop-gpui/src/about.rs b/rust/crates/nekodrop-gpui/src/about.rs
+index 3da3b1a957573871e935c917d5d74fef138ed5f3..208db3cf008b5c7a29821e0234fb299f53dbb644 100644
+--- a/rust/crates/nekodrop-gpui/src/about.rs
++++ b/rust/crates/nekodrop-gpui/src/about.rs
+@@ -287,9 +287,13 @@ impl Ui {
+         });
+         let w = (button_width(cx, &title) + 12.).max(116.);
+         let mut status = self.state.update_status.clone();
+-        if self.state.author_unavailable && self.state.download.is_none() {
++        if self.state.author_notes.stale && self.state.download.is_none() {
+             if !status.is_empty() { status.push('\n'); }
+-            status.push_str(desk::tr("未能读取 NekoDrop 的版本信息，请稍后重试。","Could not check NekoDrop releases. Try again later."));
++            status.push_str(if self.state.author_notes.fetched.is_some() {
++                desk::tr("NekoDrop 暂未刷新，显示上次结果。", "NekoDrop · Last saved results")
++            } else {
++                desk::tr("NekoDrop 版本信息暂时不可用。", "NekoDrop release notes unavailable.")
++            });
+         }
+         let status = forms::wrap_hint(cx, status, 380.);
+         let extra = if status.is_empty() {0.} else {forms::height(cx, &status, 380.) + 6.};
+@@ -362,7 +366,7 @@ impl Ui {
+     fn author_notices(&self, mut root:Div, top:&mut f32, cx:&mut Context<Self>)->Div {
+         use desk::tr;
+         let available = self.state.update_tag.as_deref().and_then(nekodrop_core::updater::NumericVersion::parse);
+-        let visible = self.state.author_releases.iter()
++        let visible = self.state.author_notes.rows.iter()
+             .filter(|r| available.is_none_or(|v| r.version>v) &&
+                 (!r.preview || self.options.get(8).copied().unwrap_or(false)))
+             .collect::<Vec<_>>();
+diff --git a/rust/crates/nekodrop-gpui/src/live.rs b/rust/crates/nekodrop-gpui/src/live.rs
+index 9618897dde38eb2c6b92c3c088754bb4f1d603a4..cd4e63c25214229d267fffb0cb8a27e948293a89 100644
+--- a/rust/crates/nekodrop-gpui/src/live.rs
++++ b/rust/crates/nekodrop-gpui/src/live.rs
+@@ -234,8 +234,7 @@ pub struct Snapshot {
+     pub download: Option<crate::motion::Download>,
+     pub update_tag: Option<String>,
+     pub update_notes: String,
+-    pub author_releases: Arc<Vec<upstream::Notice>>,
+-    pub author_unavailable: bool,
++    pub author_notes: upstream::Notes,
+     pub checking_client: bool,
+     pub exit_for_update: bool,
+     pub saved: u64,
+@@ -1149,6 +1148,7 @@ async fn run(
+     let mut updating = false;
+     let mut checked_preview = settings.preview_updates;
+     let mut generation = 0u64;
++    let mut notes_task: Option<tokio::task::AbortHandle> = None;
+     let mut recheck = false;
+     let mut timer = tokio::time::interval_at(
+         tokio::time::Instant::now() + Duration::from_secs(10),
+@@ -1162,7 +1162,7 @@ async fn run(
+     enum Input {
+         Identity(bool,bool,bool),
+         Updated(String, Option<updater::Release>),
+-        Notices(u64, bool, Option<Vec<upstream::Notice>>),
++        Notices(u64, bool, upstream::Notes),
+         Downloaded(updater::Release, Result<std::path::PathBuf, String>),
+         Progress(updater::DownloadProgress),
+         Command(Option<Action>),
+@@ -1284,8 +1284,7 @@ async fn run(
+             }
+             Input::Notices(id, channel, rows) => {
+                 if generation==id && channel==settings.preview_updates {
+-                    s.author_unavailable = rows.is_none();
+-                    s.author_releases = Arc::new(rows.unwrap_or_default());
++                    s.author_notes = rows;
+                     dirty = true;
+                 }
+             }
+@@ -1466,15 +1465,16 @@ async fn run(
+                             let preview = settings.preview_updates;
+                             checked_preview = preview;
+                             s.checking_client = true;
+-                            s.author_unavailable = false;
++                            if let Some(task) = notes_task.take() { task.abort(); }
++                            let previous = s.author_notes.clone();
+                             generation = generation.wrapping_add(1);
+                             let id = generation;
+                             let notify = tx.clone();
+                             // Do not delay a QingDrop install while checking the author's feed.
+-                            tokio::spawn(async move {
+-                                let rows=upstream::check(preview).await;
++                            notes_task = Some(tokio::spawn(async move {
++                                let rows=upstream::check(preview, previous).await;
+                                 let _=notify.send(Input::Notices(id,preview,rows));
+-                            });
++                            }).abort_handle());
+                             tokio::spawn(async move {
+                                 let result = updater::check_updates(
+                                     preview,
+@@ -1909,8 +1909,8 @@ async fn run(
+                             s.update_notes.clear();
+                             if settings.preview_updates != updated.preview_updates {
+                                 generation = generation.wrapping_add(1);
+-                                s.author_releases = Arc::default();
+-                                s.author_unavailable = false;
++                                if let Some(task) = notes_task.take() { task.abort(); }
++                                s.author_notes = Default::default();
+                             }
+                             s.update_status = L::t("update.channelChanged");
+                             if updated.check_updates { timer.reset_immediately(); }
+diff --git a/rust/crates/nekodrop-gpui/src/live/upstream.rs b/rust/crates/nekodrop-gpui/src/live/upstream.rs
+index 407fcc2d7d88b7b3818e7e8b0d5b2851f808f584..be0beb47190ca4dedb1d9e71bad6611b47b70bc9 100644
+--- a/rust/crates/nekodrop-gpui/src/live/upstream.rs
++++ b/rust/crates/nekodrop-gpui/src/live/upstream.rs
+@@ -3,7 +3,10 @@
+ // or installer fields and can never be handed to the download path.
+ use nekodrop_core::updater::{NumericVersion,build_http_client};
+ use serde_json::Value;
+-use std::time::Duration;
++use std::io::Read;
++use std::path::Path;
++use std::sync::Arc;
++use std::time::{Duration, SystemTime, UNIX_EPOCH};
+ 
+ #[derive(Clone, Debug)]
+ pub(crate) struct Notice {
+@@ -34,18 +37,112 @@ fn parse(data: &Value, installed: &str, previews: bool) -> Option<Vec<Notice>> {
+     Some(rows)
+ }
+ 
+-// Same proxy and trust settings as the client. No use of a third-party
+-// mirror, no persistent device identifiers, no sharing of the updater cache.
+-pub(super) async fn check(previews:bool) -> Option<Vec<Notice>> {
+-    let http = build_http_client(Duration::from_secs(10), "QingDrop-release-notes").ok()?;
++const LIMIT: usize = 4 * 1024 * 1024;
++const RETAIN: u64 = 7 * 24 * 3600;
++
++#[derive(Clone, Default)]
++pub(crate) struct Notes {
++    pub rows: Arc<Vec<Notice>>,
++    pub stale: bool,
++    pub fetched: Option<u64>,
++    previews: bool,
++}
++
++fn now() -> u64 {
++    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
++}
++
++fn recent(stamp: u64, time: u64) -> bool {
++    stamp != 0 && time.checked_sub(stamp).is_some_and(|age| age <= RETAIN)
++}
++
++// Do not persist asset URLs, hashes, uploader details or request headers.
++// Save both channels so a switch can re-filter the same read-only metadata.
++fn save(path: &Path, releases: &Value, fetched: u64) -> Option<()> {
++    let parent = path.parent()?;
++    std::fs::create_dir_all(parent).ok()?;
++    let mut tmp = tempfile::NamedTempFile::new_in(parent).ok()?;
++    let rows: Vec<_> = releases.as_array()?.iter().map(|r| {
++        let assets: Vec<_> = r["assets"].as_array().into_iter().flatten().map(|a|
++            serde_json::json!({"name": a["name"], "size": a["size"], "state": a["state"]})
++        ).collect();
++        serde_json::json!({"tag_name": r["tag_name"], "draft": r["draft"],
++            "prerelease": r["prerelease"], "body": r["body"], "assets": assets})
++    }).collect();
++    let data = serde_json::json!({"fetched": fetched, "rows": rows});
++    let bytes = serde_json::to_vec(&data).ok()?;
++    if bytes.len() > LIMIT { return None; }
++    std::io::Write::write_all(tmp.as_file_mut(), &bytes).ok()?;
++    tmp.persist(path).ok()?;
++    Some(())
++}
++
++fn load(path: &Path, time: u64, installed: &str, previews: bool) -> Option<Notes> {
++    let mut bytes = Vec::new();
++    std::fs::File::open(path).ok()?.take((LIMIT + 1) as u64).read_to_end(&mut bytes).ok()?;
++    if bytes.len() > LIMIT { return None; }
++    let data: Value = serde_json::from_slice(&bytes).ok()?;
++    let fetched = data["fetched"].as_u64()?;
++    if !recent(fetched, time) { return None; }
++    let rows = parse(&data["rows"], installed, previews)?;
++    Some(Notes {rows: Arc::new(rows), fetched: Some(fetched), previews, stale: true})
++}
++
++fn fallback(mut previous: Notes, path: &Path, time: u64, previews: bool) -> Notes {
++    // Preserve the in-memory result even on read-only profiles.
++    if previous.previews == previews && previous.fetched.is_some_and(|at| recent(at, time)) {
++        previous.stale = true;
++        return previous;
++    }
++    load(path, time, nekodrop_core::APP_VERSION, previews)
++        .unwrap_or_else(|| Notes {stale: true, ..Notes::default()})
++}
++
++fn retry_status(status: reqwest::StatusCode) -> bool {
++    status.is_server_error() || status == reqwest::StatusCode::REQUEST_TIMEOUT
++}
++
++// Retry only transient failures. Respect rate limits and the client's proxy/trust settings.
++async fn fetch(http: &reqwest::Client) -> Result<Value, bool> {
+     let mut response = http.get("https://api.github.com/repos/zheznanohana/nekodrop/releases?per_page=50")
+-        .header("Accept","application/vnd.github+json").send().await.ok()?.error_for_status().ok()?;
++        .header("Accept","application/vnd.github+json").send().await
++        .map_err(|e| e.is_timeout() || e.is_connect() || e.is_request())?;
++    let status = response.status();
++    if !status.is_success() {
++        return Err(retry_status(status) && !response.headers().contains_key("retry-after"));
++    }
+     let mut data = Vec::new();
+-    while let Some(chunk) = response.chunk().await.ok()? {
+-        if data.len()+chunk.len()>4*1024*1024 {return None;}
++    while let Some(chunk) = response.chunk().await.map_err(|_| true)? {
++        if data.len() + chunk.len() > LIMIT { return Err(false); }
+         data.extend_from_slice(&chunk);
+     }
+-    parse(&serde_json::from_slice(&data).ok()?,nekodrop_core::APP_VERSION,previews)
++    let releases: Value = serde_json::from_slice(&data).map_err(|e| e.is_eof())?;
++    // An empty/error payload must never replace the last successful response.
++    if !releases.as_array().is_some_and(|rows| rows.iter().any(|r|
++        r["draft"] == false && r["tag_name"].is_string() && r["prerelease"].is_boolean()
++        && r["assets"].is_array()
++    )) { return Err(false); }
++    Ok(releases)
++}
++
++pub(super) async fn check(previews: bool, previous: Notes) -> Notes {
++    let path = nekodrop_core::updater::default_update_cache_path()
++        .with_file_name("author-notes-v1.json");
++    if let Ok(http) = build_http_client(Duration::from_secs(12), "QingDrop-release-notes") {
++        for attempt in 0..2 {
++            match fetch(&http).await {
++                Ok(data) => {
++                    let Some(rows) = parse(&data, nekodrop_core::APP_VERSION, previews) else { break };
++                    let fetched = now();
++                    let _ = save(&path, &data, fetched);
++                    return Notes {rows: Arc::new(rows), fetched: Some(fetched), previews, stale: false};
++                }
++                Err(true) if attempt == 0 => tokio::time::sleep(Duration::from_millis(800)).await,
++                _ => break,
++            }
++        }
++    }
++    fallback(previous, &path, now(), previews)
+ }
+ 
+ #[cfg(test)]
+@@ -56,6 +153,38 @@ mod tests {
+         json!({"tag_name":format!("v{version}"),"prerelease":preview,"draft":false,
+             "body":"更新内容","assets":[{"name":format!("nekodrop-{version}-setup.exe"),"size":101,"state":"uploaded"}]})
+     }
++    #[test]
++    fn saved_notes_are_bounded_refiltered_and_not_installer_metadata() {
++        let dir = tempfile::tempdir().unwrap();
++        let file = dir.path().join("author-notes.json");
++        let mut preview = row("3.8.5", true);
++        preview["assets"][0]["browser_download_url"] = json!("https://example.org/unused.exe");
++        save(&file, &json!([preview, row("3.7.5",false)]), 100).unwrap();
++        assert!(!std::fs::read_to_string(&file).unwrap().contains("unused.exe"));
++        let all = load(&file, 100, "3.7.4", true).unwrap();
++        assert!(all.stale && all.rows.len()==2);
++        let stable = load(&file, 101, "3.7.4", false).unwrap();
++        assert_eq!(stable.rows.len(), 1);
++        assert!(!stable.rows[0].preview);
++        assert!(load(&file, 101, "3.8.5", true).unwrap().rows.is_empty());
++        assert!(load(&file, 99, "3.7.4", true).is_none());
++        assert!(load(&file, 101+RETAIN, "3.7.4", true).is_none());
++        std::fs::write(&file, b"not json").unwrap();
++        assert!(load(&file, 101, "3.7.4", true).is_none());
++        assert_eq!(fallback(all.clone(), &file, 101, true).rows.len(), 2);
++        assert!(fallback(all.clone(), &file, 101, false).rows.is_empty());
++        assert!(fallback(all, &file, 101+RETAIN, true).rows.is_empty());
++    }
++
++    #[test]
++    fn transient_http_errors_retry_but_rate_limits_do_not() {
++        use reqwest::StatusCode as Code;
++        assert!(retry_status(Code::REQUEST_TIMEOUT));
++        assert!(retry_status(Code::BAD_GATEWAY));
++        assert!(!retry_status(Code::FORBIDDEN));
++        assert!(!retry_status(Code::TOO_MANY_REQUESTS));
++    }
++
+     #[test]
+     fn preview_feed_tracks_each_newer_windows_version_without_offering_installers() {
+         let data=json!([row("3.8.1",true),row("3.7.4",false),row("3.8.3",true),row("3.8.2",true),
