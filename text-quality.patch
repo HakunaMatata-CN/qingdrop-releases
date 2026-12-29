@@ -12,7 +12,7 @@ diff --git a/rust/crates/nekodrop-gpui/src/desk.rs b/rust/crates/nekodrop-gpui/s
              .when(!tight, |d| {
                  if L::code().starts_with("zh") {
 diff --git a/rust/crates/nekodrop-win-shell/src/host.rs b/rust/crates/nekodrop-win-shell/src/host.rs
-index de66e31a4720317ec91ac121cb1bde1f7de5acef..81d771ed6925a86cdf285bd66a6f2bc7e60bc365 100644
+index de66e31a4720317ec91ac121cb1bde1f7de5acef..5dc8ccf30c2f5c5dcb2927144967fc3027e9494a 100644
 --- a/rust/crates/nekodrop-win-shell/src/host.rs
 +++ b/rust/crates/nekodrop-win-shell/src/host.rs
 @@ -2010,9 +2010,41 @@ type TrayFont = windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
@@ -114,7 +114,7 @@ index de66e31a4720317ec91ac121cb1bde1f7de5acef..81d771ed6925a86cdf285bd66a6f2bc7
              boxes, rules, width, height })
      }
      fn hit(&self, menu: &TrayMenu, expanded: bool, x: f32, y: f32) -> Option<usize> {
-@@ -2094,7 +2148,16 @@ impl TrayLayout {
+@@ -2094,7 +2148,17 @@ impl TrayLayout {
              row.enabled && (expanded || !row.sub) && contains_point(r,x,y))
      }
      fn draw(&self, env: &D2dEnv, rt: &TrayTarget, menu: &TrayMenu, dark: bool, expanded: bool, hot: Option<usize>) -> windows::core::Result<()> {
@@ -124,6 +124,7 @@ index de66e31a4720317ec91ac121cb1bde1f7de5acef..81d771ed6925a86cdf285bd66a6f2bc7
 +            D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
 +        };
 +        unsafe {
++            rt.SetAntialiasMode(windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
 +            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 +            if let Some(params) = &self.params {
 +                rt.SetTextRenderingParams(params);
@@ -132,23 +133,53 @@ index de66e31a4720317ec91ac121cb1bde1f7de5acef..81d771ed6925a86cdf285bd66a6f2bc7
          let c = |night, day| TrayColor::from_argb(if dark { night } else { day });
          let bg = c(0xff202c39,0xfff9fbfe);
          let edge = c(0xff405062,0xffd5e1ee);
-@@ -2127,7 +2190,6 @@ impl TrayLayout {
+@@ -2125,95 +2189,150 @@ impl TrayLayout {
+             let lit = row.enabled && (hot == Some(i) || (row.id == MENU_MODES && expanded));
+             if lit { fill(snap(x),snap(y),snap(x+w)-snap(x),snap(y+h)-snap(y),6.,hover)?; }
              let cy = y + h / 2.;
-             let cx = x + 17.5;
+-            let cx = x + 17.5;
++            // Align the centre of odd-width strokes with a pixel centre.
++            // Shift the whole symbol together so circles stay concentric.
++            let phase = (1.2_f32 * self.scale).round() % 2. * 0.5 * unit;
++            let axis = |v| snap(v - phase) + phase;
++            let cx = axis(x + 17.5);
++            let iy = axis(cy);
              let ink = if lit {accent} else {muted};
 -            let mut right = 12.;
              match row.id {
                  1 => {
-                     let z = snap(17.);
-@@ -2145,21 +2207,23 @@ impl TrayLayout {
+-                    let z = snap(17.);
++                    let z = snap(16.);
+                     if let Some(map) = brand_frame((z*self.scale).round() as u32)
+                         .and_then(|png| env.decode_bitmap_from_bytes(rt,png)) {
+-                        unsafe { rt.DrawBitmap(&map,Some(&rect_f(snap(cx-z/2.),snap(cy-z/2.),z,z)),1.,
++                        unsafe { rt.DrawBitmap(&map,Some(&rect_f(snap(x+17.5-z/2.),snap(cy-z/2.),z,z)),1.,
+                             D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,None); }
+                     }
+                 }
+                 n if row.checked && (row.sub || n >= 100) => {
+-                    draw_checkmark(env,rt,cx,cy,14.,1.55,accent);
++                    draw_card_mark(env,rt,CardMark::Check,cx,iy,15.,accent)?;
+                 }
+-                8 => draw_card_mark(env,rt,CardMark::Gear,cx,cy,16.,ink)?,
+-                _ => tray_icon(env,rt,row.id,cx,cy,ink)?,
++                8 => draw_card_mark(env,rt,CardMark::Gear,cx,iy,16.,ink)?,
++                _ => tray_icon(env,rt,row.id,cx,iy,ink)?,
              }
              match row.id {
                  2 | 3 => {
 -                    right = 47.;
-                     let l = x + w - 37.;
-                     fill(l,cy-7.,27.,14.,7.,if row.checked {accent} else {muted})?;
-                     if !row.checked { fill(l+unit,cy-7.+unit,27.-unit*2.,14.-unit*2.,7.-unit,if lit {hover} else {bg})?; }
-                     fill(l + if row.checked {16.} else {3.},cy-4.,8.,8.,4.,if row.checked {on} else {muted})?;
+-                    let l = x + w - 37.;
+-                    fill(l,cy-7.,27.,14.,7.,if row.checked {accent} else {muted})?;
+-                    if !row.checked { fill(l+unit,cy-7.+unit,27.-unit*2.,14.-unit*2.,7.-unit,if lit {hover} else {bg})?; }
+-                    fill(l + if row.checked {16.} else {3.},cy-4.,8.,8.,4.,if row.checked {on} else {muted})?;
++                    let (l,t,tw,th) = (snap(x+w-37.),snap(cy-7.),snap(27.),snap(14.));
++                    let r = th/2.;
++                    fill(l,t,tw,th,r,if row.checked {accent} else {muted})?;
++                    if !row.checked { fill(l+unit,t+unit,tw-2.*unit,th-2.*unit,r-unit,if lit {hover} else {bg})?; }
++                    let radius = snap(8.)/2.;
++                    let knob = l + if row.checked { tw-r } else { r };
++                    fill(knob-radius,t+r-radius,2.*radius,2.*radius,radius,if row.checked {on} else {muted})?;
                  }
                  MENU_MODES => {
 -                    right = 33.;
@@ -168,7 +199,153 @@ index de66e31a4720317ec91ac121cb1bde1f7de5acef..81d771ed6925a86cdf285bd66a6f2bc7
          }
          Ok(())
      }
-@@ -2854,6 +2918,12 @@ mod menu_tests {
+ }
+ 
+-// Scale the line art with Direct2D; no dependency on optional Windows icon fonts.
++// Draw each contour once. Stacking dozens of short round-ended lines
++// darkens the joints and produces a beaded edge on fractional DPI screens.
+ fn tray_icon(env: &D2dEnv, rt: &TrayTarget, id: i32, x: f32, y: f32, color: TrayColor) -> windows::core::Result<()> {
+-    use windows::Win32::Graphics::Direct2D::Common::D2D_POINT_2F;
+-    let pen = brush(rt,color)?;
+-    let style = env.round_cap_stroke(false)?;
+-    let p = |(u,v): (f32,f32)| D2D_POINT_2F { x:x+u*0.65, y:y+v*0.65 };
+-    let line = |a,b| unsafe { rt.DrawLine(p(a),p(b),&pen,1.2,Some(&style)); };
+-    let path = |points: &[(f32,f32)]| for pair in points.windows(2) { line(pair[0],pair[1]); };
+-    let arc = |rx:f32,ry:f32,dy:f32,a:f32,b:f32| {
+-        let pt = |n: usize| {
+-            let (s,c) = (a+(b-a)*(n as f32)/32.).to_radians().sin_cos();
+-            (rx*c,dy+ry*s)
+-        };
+-        for n in 0..32 { line(pt(n),pt(n+1)); }
++    use windows::Win32::Graphics::Direct2D::{
++        Common::{D2D1_BEZIER_SEGMENT, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
++                 D2D1_FIGURE_END_OPEN, D2D_POINT_2F, D2D_SIZE_F},
++        D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND,
++        D2D1_ELLIPSE, D2D1_LINE_JOIN_ROUND, D2D1_STROKE_STYLE_PROPERTIES,
++        D2D1_SWEEP_DIRECTION_CLOCKWISE,
+     };
+-    match id {
+-        MENU_SEND => path(&[(9.,-9.),(-9.,-1.5),(-1.5,1.5),(1.5,9.),(9.,-9.),(-1.5,1.5)]),
+-        MENU_RECEIVE => {
+-            line((0.,-9.),(0.,3.)); path(&[(-5.,-2.),(0.,3.),(5.,-2.)]);
+-            path(&[(-8.,2.),(-8.,7.),(-7.,8.),(7.,8.),(8.,7.),(8.,2.)]);
+-        }
+-        MENU_HISTORY => {
+-            arc(9.,9.,0.,180.,500.);
+-            path(&[(-9.,-7.),(-9.,-1.),(-4.,-1.)]);
+-            path(&[(0.,-5.),(0.,0.),(3.,2.)]);
+-        }
+-        2 => {
+-            arc(9.,9.,-1.,133.,407.); arc(5.,5.,-1.,137.,403.);
+-            path(&[(0.,0.),(-3.,9.),(3.,9.),(0.,0.)]);
+-        }
+-        3 => {
+-            path(&[(0.,-10.),(-8.,-7.),(-8.,-1.),(-7.,3.),(-4.,7.),(0.,10.),(4.,7.),(7.,3.),(8.,-1.),(8.,-7.),(0.,-10.)]);
+-            path(&[(-3.5,0.),(-1.,2.5),(3.8,-2.5)]);
+-        }
+-        MENU_MODES => {
+-            arc(9.,9.,0.,0.,360.);arc(3.7,9.,0.,0.,360.);line((-9.,0.),(9.,0.));
+-        }
+-        MENU_CHEVRON => path(&[(-2.6,-4.8),(2.2,0.),(-2.6,4.8)]),
+-        7 => {
+-            for r in [15.,10.,5.] { arc(r,r,8.,228.,312.); }
+-            line((-0.35,7.5),(0.35,7.5));
+-        }
+-        9 => { arc(8.5,8.5,0.,-54.,234.); line((0.,-9.),(0.,0.)); }
+-        10 => {
+-            path(&[(-4.,-7.),(-8.,-7.),(-8.,9.),(8.,9.),(8.,-7.),(4.,-7.)]);
+-            path(&[(-4.,-9.),(4.,-9.),(4.,-5.),(-4.,-5.),(-4.,-9.)]);
+-            for (dx,dy) in [(-3.5,2.),(0.,-1.),(3.5,1.)] { line((dx,dy),(dx,5.)); }
++    let pen = brush(rt, color)?;
++    let k = 16. / 24.;
++    let pt = |u: f32, v: f32| D2D_POINT_2F { x:x+u*k, y:y+v*k };
++    unsafe {
++        let style = env.d2d.CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES {
++            startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND,
++            lineJoin: D2D1_LINE_JOIN_ROUND, ..Default::default()
++        }, None)?;
++        let shape = env.d2d.CreatePathGeometry()?;
++        let sink = shape.Open()?;
++        let start = |u,v| sink.BeginFigure(pt(u,v), D2D1_FIGURE_BEGIN_HOLLOW);
++        let to = |u,v| sink.AddLine(pt(u,v));
++        let curve = |point1,point2,point3| sink.AddBezier(&D2D1_BEZIER_SEGMENT {point1,point2,point3});
++        let end = || sink.EndFigure(D2D1_FIGURE_END_OPEN);
++        let close = || sink.EndFigure(D2D1_FIGURE_END_CLOSED);
++        let arc = |rx:f32, ry:f32, dy:f32, a:f32, b:f32| {
++            let endpoint = |degrees:f32| {
++                let (s,c) = degrees.to_radians().sin_cos();
++                pt(rx*c, dy+ry*s)
++            };
++            sink.BeginFigure(endpoint(a), D2D1_FIGURE_BEGIN_HOLLOW);
++            sink.AddArc(&D2D1_ARC_SEGMENT {
++                point: endpoint(b), size: D2D_SIZE_F {width:rx*k,height:ry*k},
++                rotationAngle:0., sweepDirection:D2D1_SWEEP_DIRECTION_CLOCKWISE,
++                arcSize:if b-a>180. {D2D1_ARC_SIZE_LARGE} else {D2D1_ARC_SIZE_SMALL},
++            });
++            end();
++        };
++        match id {
++            MENU_SEND => {
++                start(9.,-9.); to(-9.,-1.5); to(-1.5,1.5); to(1.5,9.); close();
++                start(-1.5,1.5); to(9.,-9.); end();
++            }
++            MENU_RECEIVE => {
++                start(0.,-9.); to(0.,3.); end();
++                start(-4.5,-1.5); to(0.,3.); to(4.5,-1.5); end();
++                start(-8.5,2.); to(-8.5,6.);
++                curve(pt(-8.5,7.38),pt(-7.38,8.5),pt(-6.,8.5));
++                to(6.,8.5); curve(pt(7.38,8.5),pt(8.5,7.38),pt(8.5,6.));
++                to(8.5,2.); end();
++            }
++            MENU_HISTORY => {
++                arc(9.,9.,0.,188.,502.);
++                start(-9.,-7.); to(-9.,-1.); to(-3.5,-1.); end();
++                start(0.,-5.); to(0.,0.); to(3.5,2.); end();
++            }
++            2 => {
++                arc(9.5,9.5,-1.,137.,403.); arc(5.5,5.5,-1.,140.,400.);
++                start(0.,-1.); to(-3.,9.); to(3.,9.); close();
++            }
++            3 => {
++                start(0.,-10.);
++                curve(pt(-2.,-8.5),pt(-5.,-7.5),pt(-8.,-7.)); to(-8.,-1.);
++                curve(pt(-8.,4.4),pt(-4.,7.7),pt(0.,10.));
++                curve(pt(4.,7.7),pt(8.,4.4),pt(8.,-1.)); to(8.,-7.);
++                curve(pt(5.,-7.5),pt(2.,-8.5),pt(0.,-10.)); close();
++                start(-3.5,0.); to(-1.,2.5); to(3.8,-2.5); end();
++            }
++            MENU_MODES => {
++                for rx in [9.,3.8] {
++                    rt.DrawEllipse(&D2D1_ELLIPSE {
++                        point:pt(0.,0.), radiusX:rx*k, radiusY:9.*k,
++                    }, &pen, 1.2, Some(&style));
++                }
++                start(-9.,0.); to(9.,0.); end();
++            }
++            MENU_CHEVRON => { start(-2.6,-4.8); to(2.2,0.); to(-2.6,4.8); end(); }
++            7 => {
++                for r in [15.,10.,5.] { arc(r,r,8.,228.,312.); }
++                rt.FillEllipse(&D2D1_ELLIPSE {point:pt(0.,7.5),radiusX:0.94,radiusY:0.94}, &pen);
++            }
++            9 => { arc(8.5,8.5,0.,-54.,234.); start(0.,-9.); to(0.,0.); end(); }
++            10 => {
++                start(-4.,-7.); to(-6.,-7.);
++                curve(pt(-7.1,-7.),pt(-8.,-6.1),pt(-8.,-5.)); to(-8.,7.);
++                curve(pt(-8.,8.1),pt(-7.1,9.),pt(-6.,9.)); to(6.,9.);
++                curve(pt(7.1,9.),pt(8.,8.1),pt(8.,7.)); to(8.,-5.);
++                curve(pt(8.,-6.1),pt(7.1,-7.),pt(6.,-7.)); to(4.,-7.); end();
++                start(-4.,-9.); to(4.,-9.); to(4.,-5.); to(-4.,-5.); close();
++                for (dx,dy) in [(-4.,2.),(0.,-1.),(4.,1.)] { start(dx,dy); to(dx,5.); end(); }
++            }
++            _ => return Ok(()),
+         }
+-        _ => {}
++        sink.Close()?;
++        rt.DrawGeometry(&shape, &pen, 1.2, Some(&style));
+     }
+     Ok(())
+ }
+@@ -2854,6 +2973,12 @@ mod menu_tests {
              for (i,&(x,y,w,h)) in l.boxes.iter().enumerate() {
                  let row = &menu.rows[i];
                  assert_eq!(h, if row.id==1 {35.} else {32.});
@@ -181,10 +358,26 @@ index de66e31a4720317ec91ac121cb1bde1f7de5acef..81d771ed6925a86cdf285bd66a6f2bc7
                  assert_eq!(l.hit(&menu,true,x+w/2.,y+h/2.),row.enabled.then_some(i));
                  if row.sub {assert!(l.hit(&menu,false,x+1.,y+1.).is_none());}
              }
-@@ -2874,6 +2944,13 @@ mod menu_tests {
+@@ -2874,6 +2999,29 @@ mod menu_tests {
              }
              let (x,y,w,h) = l.boxes[modes];
              let mid = px(y+h/2.);
++            // Sample visible curved glyphs in both palettes, away from
++            // labels, dividers and the checked state in the submenu.
++            for id in [MENU_RECEIVE, MENU_HISTORY, 2, 3, MENU_MODES, 7, 8, 9, 10] {
++                let row = menu.rows.iter().position(|r|r.id == id && !r.sub).unwrap();
++                let (gx,gy,_,gh) = l.boxes[row];
++                let background = if id == MENU_MODES {lit} else {base};
++                let ink = match (id == MENU_MODES, dark) {
++                    (true,true) => 0xffcc97, (true,false) => 0xa45f15,
++                    (false,true) => 0xd3c1af, (false,false) => 0x806953,
++                };
++                assert!((px(gx+9.)..px(gx+26.)).any(|xx|
++                    (px(gy+gh/2.-8.)..px(gy+gh/2.+8.)).any(|yy| {
++                        let c = pixel(xx,yy);
++                        c != background && c != ink
++                    })), "missing antialiased tray symbol {id} at {k}");
++            }
 +            // Look for actual blended text pixels away from the icon and chevron.
 +            let ink = if dark { 0xfcf4ed } else { 0x402d1c };
 +            assert!((px(x+36.)..px(x+w-33.)).any(|tx|
