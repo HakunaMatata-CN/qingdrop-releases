@@ -1,6 +1,4 @@
 name: QingDrop Windows
-# No push trigger. Allow a set of coordinated UI/packaging changes to land
-# before opting in. Manual runs also retry a previously blocked revision.
 on:
   schedule:
     - cron: '13,43 * * * *'
@@ -8,6 +6,11 @@ on:
     inputs:
       include_preview:
         description: Also check the latest upstream preview in its own channel
+        required: false
+        type: boolean
+        default: false
+      retry_blocked:
+        description: Recheck a version paused after a confirmed failure
         required: false
         type: boolean
         default: false
@@ -21,8 +24,14 @@ jobs:
   resolve:
     if: github.ref == 'refs/heads/main' && github.repository == 'HakunaMatata-CN/qingdrop-releases'
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 10
     outputs:
+      tasks: ${{ steps.releases.outputs.tasks }}
+      prior: ${{ steps.releases.outputs.prior }}
+      ready: ${{ steps.releases.outputs.ready }}
       stable: ${{ steps.releases.outputs.stable }}
       preview: ${{ steps.releases.outputs.preview }}
       upcoming: ${{ steps.releases.outputs.upcoming }}
@@ -30,37 +39,20 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - run: python3 -m unittest -v TestRelease
+      - name: Check selection, reuse and notification rules
+        run: python3 -m unittest -v TestRelease TestPromote TestDelivery TestTrack TestInputs
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        continue-on-error: true
+        with:
+          path: .qd-status.json
+          key: qd-status-v4-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: qd-status-v4-
       - id: releases
-        if: hashFiles('review9.patch', 'review-common.patch') != '' && hashFiles('Firmware.py') != ''
         env:
           GH_TOKEN: ${{ github.token }}
           INCLUDE_PREVIEW: ${{ inputs.include_preview }}
-        run: |
-          python3 - <<'PY'
-          import json, os
-          import Resolve as R
-          rows = R.select(scheduled=os.getenv('INCLUDE_PREVIEW') == 'true')
-          head = R.api(f'{R.UPSTREAM}/git/ref/heads/main')['object']
-          if head['type'] != 'commit' or not R.SHA.fullmatch(head['sha']):
-              raise ValueError('Invalid upstream main ref')
-          outputs = {}
-          for item in rows:
-              version, sha, preview = item['version'], item['sha'], item['preview']
-              if (type(preview) is not bool or not R.VERSION.fullmatch(version)
-                      or not R.SHA.fullmatch(sha)):
-                  raise ValueError('Invalid release identity')
-              key = 'preview' if preview else 'stable'
-              if key in outputs:
-                  raise ValueError('Duplicate channel')
-              outputs[key] = json.dumps(dict(version=version, sha=sha), separators=(',',':'))
-          if all(row['sha'] != head['sha'] for row in rows):
-              outputs['upcoming'] = head['sha']
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
-              for key, value in outputs.items():
-                  print(key + '=' + value, file=out)
-          print('Selected:', outputs)
-          PY
+          RETRY_BLOCKED: ${{ inputs.retry_blocked }}
+        run: python3 Track.py resolve
 
   stable:
     needs: resolve
@@ -89,7 +81,7 @@ jobs:
     uses: ./.github/workflows/series.yml
     with:
       version: main
-      sha: ${{ needs.resolve.outputs.upcoming }}
+      sha: ${{ fromJSON(needs.resolve.outputs.upcoming).sha }}
       preview: false
 
   # Only this fresh runner can publish. It has no upstream checkout, restored
@@ -100,100 +92,62 @@ jobs:
       ${{ !cancelled() && github.ref == 'refs/heads/main' &&
       github.repository == 'HakunaMatata-CN/qingdrop-releases' &&
       needs.resolve.result == 'success' &&
-      ((needs.stable.result == 'success' && needs.stable.outputs.artifact_id != '') ||
-       (needs.preview.result == 'success' && needs.preview.outputs.artifact_id != '')) }}
+      (needs.resolve.outputs.ready == 'true' ||
+       (needs.stable.result == 'success' && needs.stable.outputs.state == 'built' && needs.stable.outputs.artifact_id != '') ||
+       (needs.preview.result == 'success' && needs.preview.outputs.state == 'built' && needs.preview.outputs.artifact_id != '')) }}
     runs-on: ubuntu-latest
+    continue-on-error: true
     permissions:
       actions: read
       contents: write
     timeout-minutes: 25
+    outputs:
+      published: ${{ steps.push.outputs.published }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          sparse-checkout-cone-mode: false
           sparse-checkout: |
             /Resolve.py
+            /BuildInputs.py
             /Publish.py
-          sparse-checkout-cone-mode: false
-      - name: Verify current-run packages and publish their respective channels
+            /Delivery.py
+            /Track.py
+      - id: push
         env:
           GH_TOKEN: ${{ github.token }}
-          STABLE_RELEASE: ${{ needs.resolve.outputs.stable }}
-          STABLE_ID: ${{ needs.stable.result == 'success' && needs.stable.outputs.artifact_id || '' }}
-          STABLE_DIGEST: ${{ needs.stable.outputs.artifact_digest }}
-          PREVIEW_RELEASE: ${{ needs.resolve.outputs.preview }}
-          PREVIEW_ID: ${{ needs.preview.result == 'success' && needs.preview.outputs.artifact_id || '' }}
-          PREVIEW_DIGEST: ${{ needs.preview.outputs.artifact_digest }}
+          TASKS: ${{ needs.resolve.outputs.tasks }}
+          BUILDS: ${{ toJSON(needs) }}
         run: |
-          python3 -I - <<'PY'
-          import hashlib, http.client, json, os, re, shutil, subprocess, sys, tempfile, time, traceback, zipfile
-          from pathlib import Path
-          root = Path.cwd()
-          sys.path.append(str(root))
-          import Publish as P
-          import Resolve as R
+          python3 -I - publish <<'PYTHON'
+          import sys, os, runpy
+          sys.path.append(os.getcwd())
+          runpy.run_module('Track', run_name='__main__')
+          PYTHON
 
-          def release(channel):
-              prefix = channel.upper()
-              aid = os.environ[prefix + '_ID']
-              if not aid:
-                  return
-              target = json.loads(os.environ[prefix + '_RELEASE'])
-              version, sha = target['version'], target['sha']
-              digest = os.environ[prefix + '_DIGEST']
-              P.require(re.fullmatch('[1-9][0-9]*', aid) and re.fullmatch('[0-9a-f]{64}', digest)
-                        and R.VERSION.fullmatch(version) and R.SHA.fullmatch(sha), 'Invalid job output')
-              run = int(os.environ['GITHUB_RUN_ID'])
-              for delay in (0, 2, 5, 15):
-                  time.sleep(delay)
-                  result = R.api(f'{R.OWNER}/actions/runs/{run}/artifacts?per_page=100')
-                  item = next((a for a in result['artifacts'] if a['id'] == int(aid)), None)
-                  if item and item.get('digest'):
-                      break
-              P.require(item, 'Missing current-run artifact')
-
-              origin = item.get('workflow_run') or {}
-              P.require(item['id'] == int(aid) and not item['expired'] and origin.get('id') == run
-                        and origin.get('head_sha') == os.environ['GITHUB_SHA']
-                        and re.fullmatch('qingdrop-' + channel + '-' + re.escape(version) + '-[0-9]+', item['name'])
-                        and item.get('digest') == 'sha256:' + digest, 'Wrong build or digest')
-              # Never unzip into the checkout. Copy only the four data files, with
-              # fixed paths, bounded sizes and no symlinks or executable modes.
-              dest = root / ('release-' + channel)
-              dest.mkdir()
-              os.chdir(dest)
-              Path('out').mkdir()
-              exe = f'out/QingDrop_Windows_{version}.exe'
-              limits = {exe: 512 << 20, exe + '.sha256': 512, 'source.zip': 512 << 20, 'resolved.json': 65536}
-              with tempfile.TemporaryFile() as raw:
-                  subprocess.run(['gh', 'api', f'repos/{R.OWNER}/actions/artifacts/{aid}/zip'],
-                                 stdout=raw, timeout=180, check=True)
-                  raw.seek(0)
-                  P.require(hashlib.file_digest(raw, 'sha256').hexdigest() == digest, 'Artifact checksum mismatch')
-                  with zipfile.ZipFile(raw) as archive:
-                      P.require(sorted(archive.namelist()) == sorted(limits), 'Unexpected artifact members')
-                      for name, limit in limits.items():
-                          info = archive.getinfo(name)
-                          P.require(0 < info.file_size <= limit, 'Invalid release file size')
-                          with archive.open(info) as src, open(name, 'xb') as out:
-                              shutil.copyfileobj(src, out)
-              for wait in (0, 5, 25):
-                  time.sleep(wait)
-                  try:
-                      P.publish(version, sha, 'true' if channel == 'preview' else 'false')
-                      return
-                  except (OSError, http.client.HTTPException):
-                      if wait == 25:
-                          raise
-
-          failed = False
-          for channel in ('stable', 'preview'):
-              try:
-                  release(channel)
-              except Exception:
-                  traceback.print_exc()
-                  failed = True
-              finally:
-                  os.chdir(root)
-          sys.exit(int(failed))
-          PY
+  report:
+    needs: [resolve, stable, preview, upcoming, publish]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' && needs.resolve.outputs.tasks != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - id: verdict
+        env:
+          TASKS: ${{ needs.resolve.outputs.tasks }}
+          PRIOR: ${{ needs.resolve.outputs.prior }}
+          BUILDS: ${{ toJSON(needs) }}
+          PUBLISHED: ${{ needs.publish.outputs.published }}
+        run: python3 Track.py report
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: steps.verdict.outputs.save == 'true'
+        continue-on-error: true
+        with:
+          path: .qd-status.json
+          key: qd-status-v4-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Manual review required
+        if: steps.verdict.outputs.alert == 'true'
+        run: exit 1

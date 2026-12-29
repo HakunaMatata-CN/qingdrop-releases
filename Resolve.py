@@ -1,5 +1,8 @@
 """Select published upstream Windows releases and resolve their immutable Git commits."""
 import os, json, re
+import http.client
+import time
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 OWNER = 'HakunaMatata-CN/qingdrop-releases'
@@ -46,8 +49,31 @@ def api(path):
     headers = {'Accept':'application/vnd.github+json', 'User-Agent':'QingDrop-Windows'}
     if os.environ.get('GH_TOKEN'):
         headers['Authorization'] = 'Bearer ' + os.environ['GH_TOKEN']
-    with urlopen(Request('https://api.github.com/repos/' + path, headers=headers), timeout=35) as f:
-        return json.load(f)
+    req = Request('https://api.github.com/repos/' + path, headers=headers)
+    for delay in (2, 7, None):
+        try:
+            with urlopen(req, timeout=25) as f:
+                return json.load(f)
+        except HTTPError as exc:
+            if exc.code not in (408, 429, 500, 502, 503, 504) or delay is None:
+                raise
+            hint = (exc.headers or {}).get('Retry-After')
+            if hint:
+                if not hint.isdecimal() or int(hint)>30:
+                    raise
+                delay = max(delay, int(hint))
+        except (OSError, http.client.HTTPException, json.JSONDecodeError):
+            if delay is None:
+                raise
+        time.sleep(delay)
+
+def same_inputs(current, previous):
+    from BuildInputs import product_files
+    if not SHA.fullmatch(current) or not SHA.fullmatch(previous):
+        raise ValueError('Invalid comparison commit')
+    def files(ref):
+        return product_files(api(f'{OWNER}/git/trees/{ref}?recursive=1'))
+    return current == previous or files(current) == files(previous)
 
 def resolve(version):
     delivery = distribution(version)

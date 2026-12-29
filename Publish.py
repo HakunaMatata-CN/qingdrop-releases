@@ -7,7 +7,9 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import zipfile
+from contextlib import chdir
 from pathlib import Path
 from urllib.error import HTTPError
 import Resolve as R
@@ -109,7 +111,10 @@ def write(method, suffix, data):
             'Accept':'application/vnd.github+json',
             'Content-Type':'application/octet-stream' if upload else 'application/json'})
         response = conn.getresponse()
-        data = json.loads(response.read())
+        payload = response.read()
+        if response.status in (408, 429, 500, 502, 503, 504):
+            raise OSError(f'GitHub {method} returned {response.status}')
+        data = json.loads(payload)
         require(response.status == (201 if method == 'POST' else 200),
                 f'GitHub {method} {suffix} returned {response.status}: ' + str(data.get('message',''))[:160])
         return data
@@ -195,16 +200,102 @@ def validate(version, sha, preview, overlay):
     require(row and R.resolve(R.product(version)) == dict(version=version, sha=sha), 'Upstream channel, commit or latest version changed')
     return row, existing
 
-def publish(version, sha, channel):
-    require(channel in ('true', 'false') and R.VERSION.fullmatch(version) and R.SHA.fullmatch(sha),
-            'Invalid release request')
-    preview = channel == 'true'
-    tag = 'v'+version
+def release_checkout():
     overlay = os.environ['GITHUB_SHA']
     require(os.environ['GH_TOKEN'] and os.environ['GITHUB_REPOSITORY'].lower() == R.OWNER.lower()
             and os.environ['GITHUB_REF'] == 'refs/heads/main' and R.SHA.fullmatch(overlay)
             and subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip() == overlay,
             'Wrong repository, branch, or checkout')
+    return overlay
+
+def promotion_files(version):
+    exe = f'QingDrop_Windows_{version}.exe'
+    return {exe: (Path('out') / exe, 512 << 20), exe+'.sha256': (Path('out') / (exe+'.sha256'), 511),
+            'source.zip': (Path('source.zip'), 512 << 20), 'resolved.json': (Path('resolved.json'), 65535)}
+
+def promotion_source(version, sha, local_row, overlay):
+    """An existing public preview owns its tag. Refuse incompatible replacements."""
+    require(R.VERSION.fullmatch(version) and R.SHA.fullmatch(sha) and R.SHA.fullmatch(overlay)
+            and R.distribution(R.product(version)) == version, 'Invalid preview identity')
+    tag = 'v'+version
+    require(local_row and R.public(local_row) and local_row['prerelease']
+            and local_row['tag_name'] == tag
+            and local_row.get('author', {}).get('login') == 'github-actions[bot]'
+            and local_row.get('name') == '轻传 QingDrop '+tag+' · 预发布版', 'Unrelated preview release')
+    identity(local_row)
+    body = clean(local_row.get('body'))
+    marker = re.search(r'\n<!-- QingDrop upstream=([a-f0-9]{40}) overlay=([a-f0-9]{40}) -->\Z', body)
+    require(marker and body.count('<!-- QingDrop ') == 1 and marker[1] == sha
+            and marker[2] == local_row.get('target_commitish'), 'Preview source differs')
+    old = marker[2]
+    files = promotion_files(version)
+    hashes = remote_assets(local_row)
+    require(hashes.keys() == files.keys() and
+            all(type(a['size']) is int and a['size'] <= files[a['name']][1] for a in local_row['assets'])
+            and body.startswith('SHA-256: '+hashes[f'QingDrop_Windows_{version}.exe']+'\n'),
+            'Preview attachments differ')
+    check_tag(tag, old, required=True)
+    require(overlay == old or R.same_inputs(overlay, old), 'QingDrop build inputs changed after preview')
+    return old
+
+def _download_preview(asset, destination):
+    # The isolated publisher runs on Ubuntu. Limit writes even if a server
+    # ignores the advertised size. Never execute a file or use its URL.
+    import resource
+    aid, size = identity(asset), asset['size']
+    def cap():
+        resource.setrlimit(resource.RLIMIT_FSIZE, (size, size))
+    with destination.open('xb') as stream:
+        try:
+            subprocess.run(['gh', 'api', '--hostname', 'github.com',
+                            '-H', 'Accept: application/octet-stream',
+                            f'repos/{R.OWNER}/releases/assets/{aid}'], stdout=stream,
+                           preexec_fn=cap, check=True, timeout=180)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            raise OSError('Preview asset download failed') from exc
+    require(destination.stat().st_size == size, 'Preview download size mismatch')
+
+def promote(version, sha):
+    """Verify the original public bytes, then change only the release metadata."""
+    require(R.VERSION.fullmatch(version) and R.SHA.fullmatch(sha), 'Invalid promotion request')
+    overlay = release_checkout()
+    def snapshot():
+        row, listed = validate(version, sha, False, overlay)
+        if row is None:
+            return None
+        require(listed, 'Missing preview')
+        rid = identity(listed)
+        direct = R.api(f'{R.OWNER}/releases/{rid}')
+        old = promotion_source(version, sha, direct, overlay)
+        require(identity(direct) == rid, 'Release ID changed')
+        ids = {a['name']:identity(a) for a in direct['assets']}
+        require(len(set(ids.values())) == len(ids), 'Ambiguous preview assets')
+        return row, direct, (rid, old, ids, remote_assets(direct))
+    start = snapshot()
+    if start is None:
+        return
+    _, direct, signature = start
+    rid, old, _, hashes = signature
+    files = promotion_files(version)
+    with tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+        Path('out').mkdir()
+        for asset in direct['assets']:
+            _download_preview(asset, files[asset['name']][0])
+        require(artifacts(version, sha, old)[1] == hashes, 'Preview content mismatch')
+    current = snapshot()
+    if current is None:
+        return
+    require(current[2] == signature, 'Preview changed during verification')
+    tag = 'v'+version
+    finish(rid, dict(tag_name=tag, target_commitish=old, name='轻传 QingDrop '+tag,
+           prerelease=False, body=notes(current[0], sha, old, hashes)), hashes)
+
+def publish(version, sha, channel):
+    require(channel in ('true', 'false') and R.VERSION.fullmatch(version) and R.SHA.fullmatch(sha),
+            'Invalid release request')
+    preview = channel == 'true'
+    tag = 'v'+version
+    overlay = release_checkout()
     files, hashes = artifacts(version, sha, overlay)
     row, existing = validate(version, sha, preview, overlay)
     if row is None:
@@ -212,18 +303,8 @@ def publish(version, sha, channel):
         return
     title = '轻传 QingDrop ' + tag + (' · 预发布版' if preview else '')
     if existing and not existing['draft']:
-        # Promote the exact original bytes; never replace a public asset,
-        # even if rebuilding the same source produces a different timestamp.
-        old = remote_assets(existing)
-        body = existing['body']
-        marker = re.search(r'<!-- QingDrop upstream=([a-f0-9]{40}) overlay=([a-f0-9]{40}) -->', body)
-        require(not preview and R.public(existing) and existing['prerelease'] and marker
-                and marker[1] == sha and set(old) == set(hashes)
-                and body.startswith('SHA-256: ' + old[files[0].name]), 'Unsafe preview promotion')
-        check_tag(tag, marker[2], required=True)
-        finish(identity(existing), dict(tag_name=tag, target_commitish=marker[2],
-               name=title, prerelease=False, body=notes(row, sha, marker[2], old)), old)
-        return
+        # If a preview appeared during a build, require the same checks.
+        return promote(version, sha)
     check_tag(tag, overlay)
     meta = dict(tag_name=tag, target_commitish=overlay, draft=True, name=title,
                 prerelease=preview, body=notes(row, sha, overlay, hashes))

@@ -12,6 +12,17 @@ on:
         required: true
         type: boolean
     outputs:
+      reason:
+        description: Short explanation of a patch conflict
+        value: ${{ jobs.probe.outputs.reason }}
+      state:
+        description: Classified result for the tracking workflow
+        value: >-
+          ${{ jobs.probe.outputs.verdict == 'conflict' && 'conflict' ||
+          jobs.probe.outputs.verdict == 'ui' && 'compatible' ||
+          jobs.probe.outputs.verdict != 'build' && 'runner' ||
+          jobs.verify.outputs.passed != 'true' && (jobs.verify.outputs.phase || 'runner') ||
+          jobs.package.outputs.passed != 'true' && (jobs.package.outputs.phase || 'runner') || 'built' }}
       artifact_id:
         description: Verified installer and accompanying source archive
         value: ${{ jobs.package.outputs.artifact_id }}
@@ -27,44 +38,27 @@ env:
   PYTHONUTF8: '1'
   UPSTREAM_SHA: ${{ inputs.sha }}
   VERSION: ${{ inputs.version }}
-  # A preview can be promoted on the same commit. Its verdict is separate.
-  SCOPE: qd-v3-${{ github.sha }}-${{ inputs.sha }}-${{ inputs.version }}-${{ inputs.preview }}-
 
 jobs:
   probe:
     if: github.ref == 'refs/heads/main' && github.repository == 'HakunaMatata-CN/qingdrop-releases'
+    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 12
     outputs:
       verdict: ${{ steps.check.outputs.verdict }}
       reason: ${{ steps.check.outputs.reason }}
     steps:
-      - name: Look for a completed check of this exact pair of commits
-        if: github.event_name != 'workflow_dispatch' && github.run_attempt == '1'
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: .qd-verdict
-          key: ${{ env.SCOPE }}${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ${{ env.SCOPE }}
-      - id: prior
-        run: |
-          if [[ -f .qd-verdict ]] && grep -qxE 'compatible|conflict|failed' .qd-verdict; then
-            echo "Already checked $VERSION $UPSTREAM_SHA: $(cat .qd-verdict)" >> "$GITHUB_STEP_SUMMARY"
-            echo "done=true" >> "$GITHUB_OUTPUT"
-          fi
-      - if: steps.prior.outputs.done != 'true'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - if: steps.prior.outputs.done != 'true'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: zheznanohana/nekodrop
           ref: ${{ inputs.sha }}
           path: U
           persist-credentials: false
       - id: check
-        if: steps.prior.outputs.done != 'true'
         run: |
           python3 - <<'PY'
           import os, subprocess, traceback
@@ -98,9 +92,13 @@ jobs:
 
   verify:
     needs: probe
-    if: needs.probe.outputs.verdict == 'build' || needs.probe.outputs.verdict == 'ui'
+    if: needs.probe.outputs.verdict == 'build'
+    continue-on-error: true
     runs-on: windows-2022
     timeout-minutes: 90
+    outputs:
+      passed: ${{ steps.verified.outputs.passed }}
+      phase: ${{ steps.tests.outcome == 'failure' && 'test' || 'runner' }}
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -113,27 +111,18 @@ jobs:
           path: U
           persist-credentials: false
       - name: Prepare release checks
-        if: inputs.version != 'main'
         run: python Prepare.py Test $env:VERSION $env:UPSTREAM_SHA
-      - name: Apply UI to unpublished upstream without assuming a release version
-        if: inputs.version == 'main'
-        shell: python
+      - name: Prepare Inno Setup
         run: |
-          import os, shutil, sys
-          sys.path.insert(0, os.getcwd())
-          import Prepare as p
-          p.require(p.git('rev-parse','HEAD') == os.environ['UPSTREAM_SHA'], 'Unexpected upstream checkout')
-          p.integrate()
-          for src, dst in p.ASSETS.items():
-              shutil.copyfile(p.ROOT / src, p.UP / dst)
-      - if: inputs.version != 'main'
-        run: choco install innosetup --no-progress -y
-      - if: inputs.version != 'main'
-        run: ./DesktopCheck.ps1
-      - if: inputs.version != 'main'
-        run: ./TestUnlock.ps1
-      - if: inputs.version != 'main'
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+          choco install innosetup --no-progress -y
+          if ($LASTEXITCODE -ne 0) {
+            Start-Sleep -Seconds 10
+            choco install innosetup --no-progress -y
+          }
+          exit $LASTEXITCODE
+      - run: ./DesktopCheck.ps1
+      - run: ./TestUnlock.ps1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
@@ -144,21 +133,23 @@ jobs:
           shared-key: qingdrop-tests
           cache-bin: 'false'
           cache-workspace-crates: 'false'
-      - if: inputs.version != 'main'
+      - id: tests
         run: ./Test.ps1
-      - name: Check unpublished UI and desktop integration on Windows
-        if: inputs.version == 'main'
-        working-directory: U/rust
-        run: cargo test --locked -p nekodrop-gpui -p nekodrop-win-shell --no-fail-fast
+      - name: Windows checks passed
+        id: verified
+        run: echo "passed=true" >> "$env:GITHUB_OUTPUT"
 
   # No intermediate binaries or prior artifacts. Only the four final files
   # leave this read-only runner after every check and client self-test passes.
   package:
     needs: verify
-    if: success() && inputs.version != 'main'
+    if: success() && needs.verify.outputs.passed == 'true'
     outputs:
+      passed: ${{ steps.complete.outputs.passed }}
+      phase: ${{ steps.native.outcome == 'failure' && 'compile' || steps.pack.outcome == 'failure' && 'package' || 'runner' }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
       artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
+    continue-on-error: true
     runs-on: windows-2022
     timeout-minutes: 180
     steps:
@@ -173,8 +164,22 @@ jobs:
           path: U
           persist-credentials: false
       - run: python Prepare.py Build $env:VERSION $env:UPSTREAM_SHA
-      - run: choco install innosetup --no-progress -y
-      - run: rustup target add i686-pc-windows-msvc
+      - name: Prepare Inno Setup
+        run: |
+          choco install innosetup --no-progress -y
+          if ($LASTEXITCODE -ne 0) {
+            Start-Sleep -Seconds 10
+            choco install innosetup --no-progress -y
+          }
+          exit $LASTEXITCODE
+      - name: Prepare x86 target
+        run: |
+          rustup target add i686-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) {
+            Start-Sleep -Seconds 10
+            rustup target add i686-pc-windows-msvc
+          }
+          exit $LASTEXITCODE
       - run: ./scripts/fetch-deps.ps1
         working-directory: U
       - run: ./scripts/build-appleid.ps1 -Phase Prepare -Stage build/ci-apple
@@ -189,7 +194,8 @@ jobs:
           shared-key: qingdrop-trials
           cache-bin: 'false'
           cache-workspace-crates: 'false'
-      - name: Compile native components after all shared inputs are ready
+      - id: native
+        name: Compile native components after all shared inputs are ready
         working-directory: U
         shell: python
         run: |
@@ -242,112 +248,20 @@ jobs:
           foreach ($part in 'gpui','mcp','engine','plugin-host','huaweishare','flclash-shim') {
             Copy-Item -LiteralPath "rust/target/release/nekodrop-$part.exe" -Destination build/ci-client/
           }
-      - run: ./Build.ps1
+      - id: pack
+        run: ./Build.ps1
       - id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: qingdrop-${{ inputs.preview && 'preview' || 'stable' }}-${{ inputs.version }}-${{ github.run_attempt }}
+          name: qingdrop-${{ inputs.preview && 'preview' || 'stable' }}-${{ inputs.version }}-${{ inputs.sha }}-${{ github.run_attempt }}
           path: |
             out/QingDrop_Windows_${{ inputs.version }}.exe
             out/QingDrop_Windows_${{ inputs.version }}.exe.sha256
             source.zip
             resolved.json
           compression-level: 0
-          retention-days: 3
+          retention-days: 7
           if-no-files-found: error
-
-  # Save a small, non-executable verdict even when tests failed. This also
-  # makes a conflict red on its first occurrence, then quiet until the next
-  # upstream or QingDrop revision. Dispatch manually to recheck immediately.
-  remember:
-    needs: [probe, verify, package]
-    if: ${{ !cancelled() && needs.probe.outputs.verdict != '' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - id: verdict
-        env:
-          RESULT: ${{ needs.probe.outputs.verdict }}
-          TESTS: ${{ needs.verify.result }}
-          PACKAGE: ${{ needs.package.result }}
-          PREVIEW: ${{ inputs.preview && 'true' || 'false' }}
-          REASON: ${{ needs.probe.outputs.reason }}
-        run: |
-          if [[ "$VERSION" == main ]]; then
-            channel="未发布主分支"
-          elif [[ "$PREVIEW" == true ]]; then
-            channel="预览版 $VERSION"
-          else
-            channel="稳定版 $VERSION"
-          fi
-          state=failed
-          case "$RESULT" in
-            conflict) state=conflict ;;
-            ui|build)
-              if [[ "$TESTS" == success ]]; then
-                if [[ "$VERSION" == main ]]; then
-                  if [[ "$PACKAGE" == skipped ]]; then state=compatible; fi
-                elif [[ "$PACKAGE" == success ]]; then
-                  state=built
-                fi
-              fi ;;
-            *) exit 1 ;;
-          esac
-          echo "$state" > .qd-verdict
-          echo "state=$state" >> "$GITHUB_OUTPUT"
-          if [[ "$state" == conflict ]]; then
-            fingerprint=$(printf '%s' "$REASON" | sed -E 's/:[0-9]+//g; s/[a-f0-9]{40}/commit/g' | sha256sum | cut -c1-64)
-            echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
-          fi
-          echo "CHANNEL=$channel" >> "$GITHUB_ENV"
-          {
-            echo "### 轻传 · $channel"
-            echo "上游 [${UPSTREAM_SHA:0:10}](https://github.com/zheznanohana/nekodrop/commit/$UPSTREAM_SHA)"
-            case "$state" in
-              compatible) echo "界面兼容检查通过，无安装包。" ;;
-              conflict)
-                echo "界面或适配补丁有冲突，需要人工核对。"
-                printf '\n    %s\n' "$REASON" ;;
-              failed) echo "检查或构建未通过，请查看本次运行的首个失败步骤。" ;;
-              built) echo "已通过验证。仅由独立的 Ubuntu 任务核对并发布。" ;;
-            esac
-          } >> "$GITHUB_STEP_SUMMARY"
-      # Never cache the build as published. Resolve checks GitHub releases.
-      # If publication was interrupted, revalidate on the next pass.
-      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        if: steps.verdict.outputs.state != 'built'
-        with:
-          path: .qd-verdict
-          key: ${{ env.SCOPE }}${{ github.run_id }}-${{ github.run_attempt }}
-      # A new upstream commit is always probed, but an unchanged conflict
-      # should not produce another failure e-mail for every new commit.
-      - id: seen
-        if: steps.verdict.outputs.state == 'conflict'
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: .qd-verdict
-          key: qd-conflict-v3-${{ github.sha }}-${{ steps.verdict.outputs.fingerprint }}
-          lookup-only: true
-      - if: steps.verdict.outputs.state == 'conflict' && steps.seen.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: .qd-verdict
-          key: qd-conflict-v3-${{ github.sha }}-${{ steps.verdict.outputs.fingerprint }}
-      - name: Flag a new conflict or failed build
-        env:
-          REASON: ${{ needs.probe.outputs.reason }}
-          SEEN: ${{ steps.seen.outputs.cache-hit }}
-        run: |
-          case "$(cat .qd-verdict)" in
-            conflict)
-              if [[ "$SEEN" == true && "$GITHUB_EVENT_NAME" != workflow_dispatch && "$GITHUB_RUN_ATTEMPT" == 1 ]]; then
-                echo "已报告过相同冲突，保留旧版。" >> "$GITHUB_STEP_SUMMARY"
-                exit 0
-              fi
-              reason="${REASON//%/%25}"
-              echo "::error title=轻传界面兼容冲突 · $CHANNEL::上游 ${UPSTREAM_SHA:0:10} — $reason"
-              exit 1 ;;
-            failed)
-              echo "::error title=轻传兼容验证或构建失败 · $CHANNEL::上游 ${UPSTREAM_SHA:0:10}，请查看第一个失败步骤。"
-              exit 1 ;;
-          esac
+      - name: Package uploaded
+        id: complete
+        run: echo "passed=true" >> "$env:GITHUB_OUTPUT"

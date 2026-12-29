@@ -175,7 +175,7 @@ class Publication(unittest.TestCase):
             self.assertNotIn(data.name, [a['name'] for a in row['assets']])
             if not self.calls or self.calls[-1] != 'upload':
                 self.calls.append('upload')
-            item = dict(name=data.name, size=data.stat().st_size, state='uploaded',
+            item = dict(id=100+len(row['assets']), name=data.name, size=data.stat().st_size, state='uploaded',
                         digest='sha256:'+P.digest(data))
             row['assets'].append(item)
             return item
@@ -234,7 +234,15 @@ class Publication(unittest.TestCase):
         self.assertEqual(len(self.calls),3)
         self.upstream[0]['prerelease'] = False
         self.assertEqual(R.select(True),[dict(version='3.7.2',sha=SHA,preview=False)])
-        self.run_release('false')
+        # A preview that appears during a build must be verified from the
+        # original release files, even when current checksums agree.
+        files = P.promotion_files('3.7.2')
+        content = {k:path.read_bytes() for k,(path,_) in files.items()}
+        def download(asset, destination):
+            destination.write_bytes(content[asset['name']])
+        with patch.object(P, '_download_preview', side_effect=download) as fetch:
+            self.run_release('false')
+            self.assertEqual(fetch.call_count, 4)
         self.assertFalse(self.local[0]['prerelease'])
         self.assertEqual(self.calls,['create','upload','edit','edit'])
 
